@@ -10323,6 +10323,35 @@
           "Name": "square",
           "Noise": "1"
       }
+    },
+    {
+      "Iso3D": {
+          "Name": [ "Apollonian_Descartes_optimized"],
+          "Description": [ "Optimized 3D Apollonian Descartes-reflection folding using Const and psh()/get(); tetrahedral seed; recursive eval(). Optimizations: all four tetrahedral-sphere distances derived from the single central distance get(0) via shared sums (2A = sqrt(2), 3A^2 = 1.5) instead of three fresh squares per sphere; terminal signed distance via a single sqrt of the minimum distance (sqrt is monotone) instead of four sqrt()+subtractions; F inlined into Fxyz (one fewer function call per point); dead R Const removed; slot 5 no longer stored, Vect reduced 6 -> 5."],
+          "Component": [ "ApollonianDescartesEvalOpt"],
+          "Const": [ "MAXD=3",
+              "R2=(1+sqrt(6)/2)*(1+sqrt(6)/2)",
+              "A=1/sqrt(2)",
+              "S2=sqrt(2)",
+              "EPS=1/1000000"],
+          "Funct": [ "P=psh(0,x*x+y*y+z*z+EPS)*psh(1,get(0)-S2*(x+y+z)+1.5)*psh(2,get(0)+S2*(-x+y+z)+1.5)*psh(3,get(0)+S2*(x-y+z)+1.5)*psh(4,get(0)+S2*(x+y-z)+1.5)*if(t>=MAXD,sqrt(min(get(1),min(get(2),min(get(3),get(4)))))-1,if(get(0)>R2,-R2/get(0)*eval(R2*x/get(0),R2*y/get(0),R2*z/get(0),t+1),if(get(1)<1,-1/get(1)*eval(A+(x-A)/get(1),A+(y-A)/get(1),A+(z-A)/get(1),t+1),if(get(2)<1,-1/get(2)*eval(A+(x-A)/get(2),-A+(y+A)/get(2),-A+(z+A)/get(2),t+1),if(get(3)<1,-1/get(3)*eval(-A+(x+A)/get(3),A+(y-A)/get(3),-A+(z+A)/get(3),t+1),if(get(4)<1,-1/get(4)*eval(-A+(x+A)/get(4),-A+(y+A)/get(4),A+(z-A)/get(4),t+1),sqrt(min(get(1),min(get(2),min(get(3),get(4)))))-1))))))"],
+          "Fxyz": [ "if(x*x+y*y+z*z<R2,if(z>=0,P(x,y,z,0),1),1)"],
+          "Grid": [ "500"],
+          "Vect": [ "5"],
+          "Xmax": [ "2.5"],
+          "Xmin": [ "-2.5"],
+          "Ymax": [ "2.5"],
+          "Ymin": [ "-2.5"],
+          "Zmax": [ "2.5"],
+          "Zmin": [ "-2.5"]
+      },
+      "Sliders": {
+          "Max": [ "7"],
+          "Min": [ "1"],
+          "Name": [ "MAXD"],
+          "Position": [ "4"],
+          "Step": [ "1"]
+      }
     }],
   "TexturesList": [
     {
