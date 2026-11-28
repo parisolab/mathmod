@@ -10279,6 +10279,50 @@
         "Name": "PendantColorsParam",
         "Noise": "1"
       }
+    },
+    {
+      "Iso3D": {
+        "Name": [ "Apollonian_Glass_Smooth_Buffer"],
+        "Description": [ "3D Apollonian sphere packing bowl with 100% glass-smooth spheres and climbing bead collars.",
+          "Uses a 0.03 surface buffer on primary spheres and 0.48 central inversion radius to prevent surface blistering."],
+        "Component": [ "ApollonianGlassSmoothBuffer"],
+        "Const": [ "MAXD=7",
+            "R=1+1/sqrt(2)",
+            "K2=2*(1+1/sqrt(2))*(1+1/sqrt(2))",
+            "r1=1/sqrt(2)",
+            "r0=1-1/sqrt(2)",
+            "RMIN=0.009",
+            "EPS=1/1000000"],
+        "Funct": [ "BASE=psh(4,sqrt(get(0)*get(0)+get(1)*get(1)+get(2)*get(2))-r0)*psh(5,sqrt((get(0)-1)*(get(0)-1)+get(1)*get(1)+get(2)*get(2))-r1)*psh(6,sqrt(get(0)*get(0)+(get(1)-1)*(get(1)-1)+get(2)*get(2))-r1)*psh(7,sqrt(get(0)*get(0)+get(1)*get(1)+(get(2)-1)*(get(2)-1))-r1)*psh(8,min(get(4),min(get(5),min(get(6),get(7)))))*if(get(4)<=get(8)+EPS,psh(4,0)*psh(5,0)*psh(6,0)*psh(7,r0),if(get(5)<=get(8)+EPS,psh(4,if(x<0,-1,1))*psh(5,0)*psh(6,0)*psh(7,r1),if(get(6)<=get(8)+EPS,psh(4,0)*psh(5,if(y<0,-1,1))*psh(6,0)*psh(7,r1),psh(4,0)*psh(5,0)*psh(6,if(z<0,-1,1))*psh(7,r1))))",
+            "SOLVE=psh(0,abs(x)+EPS)*psh(1,abs(y)+EPS)*psh(2,abs(z)+EPS)*psh(3,(get(0)-R)*(get(0)-R)+(get(1)-R)*(get(1)-R)+(get(2)-R)*(get(2)-R)+EPS)*if(t<MAXD,if(min(get(0)*get(0)+get(1)*get(1)+get(2)*get(2)-r0*r0,min((get(0)-1)*(get(0)-1)+get(1)*get(1)+get(2)*get(2)-0.5,min(get(0)*get(0)+(get(1)-1)*(get(1)-1)+get(2)*get(2)-0.5,if(if(t>0,1,z<0),get(0)*get(0)+get(1)*get(1)+(get(2)-1)*(get(2)-1)-0.5,1))))<=0.008,BASE(x,y,z,t),if(get(3)<K2,eval(R+(get(0)-R)*K2/get(3),R+(get(1)-R)*K2/get(3),R+(get(2)-R)*K2/get(3),t+1)*psh(8,(get(4)-R)*(get(4)-R)+(get(5)-R)*(get(5)-R)+(get(6)-R)*(get(6)-R)-get(7)*get(7))*psh(4,if(x<0,-1,1)*(R+(get(4)-R)*K2/get(8)))*psh(5,if(y<0,-1,1)*(R+(get(5)-R)*K2/get(8)))*psh(6,if(z<0,-1,1)*(R+(get(6)-R)*K2/get(8)))*psh(7,get(7)*K2/abs(get(8))),if(get(0)*get(0)+get(1)*get(1)+get(2)*get(2)<0.495,psh(8,get(0)*get(0)+get(1)*get(1)+get(2)*get(2)+EPS)*eval(get(0)*0.5/get(8),get(1)*0.5/get(8),get(2)*0.5/get(8),t+1)*psh(8,get(4)*get(4)+get(5)*get(5)+get(6)*get(6)-get(7)*get(7))*psh(4,if(x<0,-1,1)*(get(4)*0.5/get(8)))*psh(5,if(y<0,-1,1)*(get(5)*0.5/get(8)))*psh(6,if(z<0,-1,1)*(get(6)*0.5/get(8)))*psh(7,get(7)*0.5/abs(get(8))),BASE(x,y,z,t)))),BASE(x,y,z,t))",
+            "RCOL=0.68+0.26*cos(2.35*log(get(7)+EPS)+0.65)",
+            "GCOL=0.46+0.24*cos(2.35*log(get(7)+EPS)-0.45)",
+            "BCOL=0.38+0.25*cos(2.35*log(get(7)+EPS)-1.95)"],
+        "Fxyz": [ "SOLVE(x,y,z,0)*max(sqrt(x*x+y*y+z*z)-(R-0.01),if(if(get(7)>0.6,get(6)<0.5,if(get(7)>=RMIN,get(6)<=0.15+0.56*(1-exp(-2.5*(get(4)*get(4)+get(5)*get(5)))),0)),sqrt((x-get(4))*(x-get(4))+(y-get(5))*(y-get(5))+(z-get(6))*(z-get(6)))-get(7),0.5))"],
+        "Grid": [ "550"],
+        "Vect": [ "9"],
+        "Xmax": [ "1.8"],
+        "Xmin": [ "-1.8"],
+        "Ymax": [ "1.8"],
+        "Ymin": [ "-1.8"],
+        "Zmax": [ "0.9"],
+        "Zmin": [ "-1.8"]
+      },
+      "Sliders": {
+          "Max": [ "8"],
+          "Min": [ "1"],
+          "Name": [ "MAXD"],
+          "Position": [ "6"],
+          "Step": [ "1"]
+      },
+      "Texture": {
+          "Colors": [ "R=SOLVE(x,y,z,0)*RCOL(x,y,z,0)",
+              "G=SOLVE(x,y,z,0)*GCOL(x,y,z,0)",
+              "B=SOLVE(x,y,z,0)*BCOL(x,y,z,0)",
+              "T=1"],
+          "Name": "square",
+          "Noise": "1"
+      }
     }],
   "TexturesList": [
     {
