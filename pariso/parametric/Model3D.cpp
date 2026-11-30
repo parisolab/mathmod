@@ -769,6 +769,38 @@ ErrorMessage  ParMasterThread::parse_expression()
                     myParserW[i].AddFunction(FunctNames[j], Fct[j]);
             }
         }
+        // Add defined functions :
+        if(RGBT_STR!= "")
+            for(int i=0; i<4; i++)
+                for(uint j=0; j<FunctSize; j++)
+                {
+                    RgbtParser[i].AddFunction(FunctNames[j], Fct[j]);
+                    for (uint m=0; m<ImportedInternalFunctions.size(); m++)
+                        RgbtParser[i].AddFunction(ImportedInternalFunctions[m].name,
+                                                  ImportedInternalFunctions[m].ptr,
+                                                  ImportedInternalFunctions[m].param);
+                }
+        // Add defined functions :
+        if(VRGBT_STR != "")
+        {
+            for(uint j=0; j<FunctSize; j++)
+            {
+                GradientParser->AddFunction(FunctNames[j], Fct[j]);
+                for (uint m=0; m<ImportedInternalFunctions.size(); m++)
+                    GradientParser->AddFunction(ImportedInternalFunctions[m].name,
+                                                ImportedInternalFunctions[m].ptr,
+                                                ImportedInternalFunctions[m].param);
+            }
+            for(int i=0; i<4; i++)
+                for(uint j=0; j<FunctSize; j++)
+                {
+                    VRgbtParser[i].AddFunction(FunctNames[j], Fct[j]);
+                    for (uint m=0; m<ImportedInternalFunctions.size(); m++)
+                        VRgbtParser[i].AddFunction(ImportedInternalFunctions[m].name,
+                                                   ImportedInternalFunctions[m].ptr,
+                                                   ImportedInternalFunctions[m].param);
+                }
+        }
     }
     else
     {
