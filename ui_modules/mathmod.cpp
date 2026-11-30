@@ -1127,6 +1127,155 @@ void MathMod::BuildWireframeBuffers(ObjectProperties *scene, bool buildWire, boo
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, vbo[1]);
 }
 
+// Build the batched hexagon-mesh buffers from the triangle mesh.
+//
+// Every HEX_DOWNSAMPLE-th triangle of the original mesh is turned into one
+// hexagon, so the number of hexagons is ~1/HEX_DOWNSAMPLE of the number of
+// triangles (the original mesh units). A hexagon is a flat ring in the
+// plane of its source triangle, centered on the triangle centroid, with a
+// radius proportional to the triangle's average vertex distance, and 6 edges
+// stored as GL_LINES index pairs (12 indices per hexagon). Corner positions
+// are generated (not shared with the mesh vertices), so the hexagon corners
+// live in a dedicated interleaved vertex buffer (same 10-float layout as the
+// mesh, position at float offset 7) and the edges in an element buffer.
+void MathMod::BuildHexagons(ObjectProperties *scene)
+{
+    constexpr uint HEX_DOWNSAMPLE = 3;   // one hexagon per 3 triangles (~1/3)
+    constexpr float HEX_RADIUS_FACTOR = 0.8f;
+    const uint ntri = scene->PolyNumber / 3;
+    const uint* src = scene->PolyIndices_localPt;
+    const float* verts = scene->ArrayNorVer_localPt;
+    hexVertBuf.clear();
+    hexIdxBuf.clear();
+    hexVertBuf.reserve((size_t)ntri / HEX_DOWNSAMPLE * 6 * 10);
+    hexIdxBuf.reserve((size_t)ntri / HEX_DOWNSAMPLE * 12);
+    uint nextHexVertex = 0;
+    for (uint t = 0; t < ntri; t += HEX_DOWNSAMPLE)
+    {
+        const uint i0 = src[3 * t + 0];
+        const uint i1 = src[3 * t + 1];
+        const uint i2 = src[3 * t + 2];
+        const float* v0 = verts + i0 * 10 + 7;
+        const float* v1 = verts + i1 * 10 + 7;
+        const float* v2 = verts + i2 * 10 + 7;
+        // Edges of the triangle
+        float ex = v1[0] - v0[0], ey = v1[1] - v0[1], ez = v1[2] - v0[2];
+        float fx = v2[0] - v0[0], fy = v2[1] - v0[1], fz = v2[2] - v0[2];
+        // Triangle normal = cross(edge, edge)
+        float nx = ey * fz - ez * fy;
+        float ny = ez * fx - ex * fz;
+        float nz = ex * fy - ey * fx;
+        float nl = sqrt(nx * nx + ny * ny + nz * nz);
+        if (nl < 1e-12f)
+            continue;   // degenerate triangle: no meaningful plane
+        nx /= nl; ny /= nl; nz /= nl;
+        // In-plane frame: u along the first edge, v perpendicular to u
+        float el = sqrt(ex * ex + ey * ey + ez * ez);
+        if (el < 1e-12f)
+            continue;
+        float ux = ex / el, uy = ey / el, uz = ez / el;
+        float vx = ny * uz - nz * uy;
+        float vy = nz * ux - nx * uz;
+        float vz = nx * uy - ny * ux;
+        float vl = sqrt(vx * vx + vy * vy + vz * vz);
+        if (vl < 1e-12f)
+            continue;
+        vx /= vl; vy /= vl; vz /= vl;
+        // Centroid and average vertex distance
+        float cx = (v0[0] + v1[0] + v2[0]) / 3.0f;
+        float cy = (v0[1] + v1[1] + v2[1]) / 3.0f;
+        float cz = (v0[2] + v1[2] + v2[2]) / 3.0f;
+        float d0 = sqrt((v0[0]-cx)*(v0[0]-cx) + (v0[1]-cy)*(v0[1]-cy) + (v0[2]-cz)*(v0[2]-cz));
+        float d1 = sqrt((v1[0]-cx)*(v1[0]-cx) + (v1[1]-cy)*(v1[1]-cy) + (v1[2]-cz)*(v1[2]-cz));
+        float d2 = sqrt((v2[0]-cx)*(v2[0]-cx) + (v2[1]-cy)*(v2[1]-cy) + (v2[2]-cz)*(v2[2]-cz));
+        float r = HEX_RADIUS_FACTOR * (d0 + d1 + d2) / 3.0f;
+        if (r < 1e-12f)
+            continue;
+        // Six corners of the hexagon (flat ring in the triangle plane)
+        for (int k = 0; k < 6; k++)
+        {
+            float ang = (float)(k * 60) * (float)PI / 180.0f;
+            float ca = cos(ang), sa = sin(ang);
+            float px = cx + r * (ca * ux + sa * vx);
+            float py = cy + r * (ca * uy + sa * vy);
+            float pz = cz + r * (ca * uz + sa * vz);
+            // 10-float interleaved layout (same as the mesh):
+            // 4 floats color, 3 floats normal, 3 floats position
+            hexVertBuf.push_back(1.0f);   // R
+            hexVertBuf.push_back(1.0f);   // G
+            hexVertBuf.push_back(1.0f);   // B
+            hexVertBuf.push_back(1.0f);   // A
+            hexVertBuf.push_back(nx);     // normal X
+            hexVertBuf.push_back(ny);     // normal Y
+            hexVertBuf.push_back(nz);     // normal Z
+            hexVertBuf.push_back(px);     // position X
+            hexVertBuf.push_back(py);     // position Y
+            hexVertBuf.push_back(pz);     // position Z
+        }
+        // Six edges as index pairs (12 indices)
+        for (int k = 0; k < 6; k++)
+        {
+            uint next = (k + 1) % 6;
+            hexIdxBuf.push_back(nextHexVertex + k);
+            hexIdxBuf.push_back(nextHexVertex + next);
+        }
+        nextHexVertex += 6;
+    }
+    if (hexIdxBuf.empty())
+    {
+        hexIndexCount = 0;
+        hexVertCount = 0;
+    }
+    else
+    {
+        if (hexVbo == 0)
+            glGenBuffers(1, &hexVbo);
+        if (hexIndexVbo == 0)
+            glGenBuffers(1, &hexIndexVbo);
+        glBindBuffer(GL_ARRAY_BUFFER, hexVbo);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)hexVertBuf.size() * sizeof(float),
+                     hexVertBuf.data(), GL_DYNAMIC_DRAW);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, hexIndexVbo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)hexIdxBuf.size() * sizeof(uint),
+                     hexIdxBuf.data(), GL_DYNAMIC_DRAW);
+        hexVertCount = (uint)(hexVertBuf.size() / 10);
+        hexIndexCount = (uint)hexIdxBuf.size();
+    }
+    // Restore the main buffer bindings for the rest of the frame.
+    if (vbo[0] != 0)
+        glBindBuffer(GL_ARRAY_BUFFER, vbo[0]);
+    if (vbo[1] != 0)
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, vbo[1]);
+}
+
+void MathMod::DrawHexagons(ObjectProperties *scene)
+{
+    if (hexIndexCount == 0 || hexVbo == 0 || hexIndexVbo == 0)
+        return;
+    glUniform4fv(uniformGridColor, 1, scene->gridcol);
+    glUniform1i(uniformdrawgridColor, 1);
+    glUniform1i(uniformThereisRGBA, 0);
+    glUniform1i(uniformHSVactive, 0);
+    glLineWidth(0.4);
+    // Draw the hexagon ring as GL_LINES over the hexagon corner buffer. The
+    // interleaved layout is identical to the mesh layout (position at float
+    // offset 7), so the same attribute layout is used.
+    glBindBuffer(GL_ARRAY_BUFFER, hexVbo);
+    glVertexAttribPointer(attribVertexPosition, 3, GL_FLOAT, false, 10 * sizeof(GL_FLOAT), (void*)(7 * sizeof(GL_FLOAT)));
+    glVertexAttribPointer(attribVertexColor, 4, GL_FLOAT, false, 10 * sizeof(GL_FLOAT), (void*)0);
+    glVertexAttribPointer(attribVertexNormal, 3, GL_FLOAT, false, 10 * sizeof(GL_FLOAT), (void*)(4 * sizeof(GL_FLOAT)));
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, hexIndexVbo);
+    glDrawElements(GL_LINES, hexIndexCount, GL_UNSIGNED_INT, (void*)0);
+    // Restore the main mesh buffer bindings and attribute layouts.
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, vbo[1]);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo[0]);
+    glVertexAttribPointer(attribVertexPosition, 3, GL_FLOAT, false, 10 * sizeof(GL_FLOAT), (void*)(7 * sizeof(GL_FLOAT)));
+    glVertexAttribPointer(attribVertexColor, 4, GL_FLOAT, false, 10 * sizeof(GL_FLOAT), (void*)0);
+    glVertexAttribPointer(attribVertexNormal, 3, GL_FLOAT, false, 10 * sizeof(GL_FLOAT), (void*)(4 * sizeof(GL_FLOAT)));
+    glUniform1i(uniformdrawgridColor, 0);
+    glUniform1i(uniformThereisRGBA, 1);
+}
+
 void MathMod::EnsureWireframeBuffers(ObjectProperties *scene, bool force)
 {
     // Does this scene have CND triangles drawn as line loops?
@@ -1140,15 +1289,19 @@ void MathMod::EnsureWireframeBuffers(ObjectProperties *scene, bool force)
             }
     const bool wireActive = (scene->triangles == 1) || cndDrawn;
     const bool minActive  = (scene->mesh == 1);
-    if (!wireActive && !minActive)
+    const bool hexActive  = (scene->hexagons == 1);
+    if (!wireActive && !minActive && !hexActive)
         return;
     // A buffer is fresh when we were not forced to rebuild it, it exists, and
     // (for the minimal-topology buffer) it was built for the current draw type.
     const bool wireFresh = !force && wireCount != 0;
     const bool minFresh  = !force && minTopoCount != 0 && minTopoTypeDrawing == scene->typedrawing;
-    if (wireFresh && minFresh)
+    const bool hexFresh  = !force && hexIndexCount != 0;
+    if (wireFresh && minFresh && hexFresh)
         return;
     BuildWireframeBuffers(scene, wireActive && !wireFresh, minActive && !minFresh);
+    if (hexActive && !hexFresh)
+        BuildHexagons(scene);
 }
 
 void MathMod::CreateShaderProgram()
@@ -1999,13 +2152,15 @@ void MathMod::draw(ObjectProperties *scene)
         // The mesh was replaced: the batched wireframe index buffers now hold
         // indices for the previous mesh. Invalidate them so they are rebuilt
         // the next time a wireframe display mode (triangles grid, minimal
-        // topology, CND line loops) is active - the mode may have been off at
-        // the moment of the mesh change, in which case the force-rebuild in
-        // EnsureWireframeBuffers() returns early and the buffers would stay
-        // stale.
+        // topology, hexagon mesh, CND line loops) is active - the mode may
+        // have been off at the moment of the mesh change, in which case the
+        // force-rebuild in EnsureWireframeBuffers() returns early and the
+        // buffers would stay stale.
         wireCount = 0;
         minTopoCount = 0;
         minTopoTypeDrawing = 0;
+        hexIndexCount = 0;
+        hexVertCount = 0;
     }
     glUseProgram(shaderprogramId);
     // clear buffer
@@ -2172,6 +2327,10 @@ void MathMod::draw(ObjectProperties *scene)
     // Draw Minimal topology for isosurfaces:
     if (scene->mesh == 1 && scene->componentsinfos.updateviewer)
         DrawMinimalTopology(scene);
+
+    // Draw Hexagon mesh:
+    if (scene->hexagons == 1 && scene->componentsinfos.updateviewer)
+        DrawHexagons(scene);
 
     if (scene->activarecnd && scene->componentsinfos.updateviewer)
         for (uint i = 0; i < scene->componentsinfos.NbComponentsType.size(); i++)
@@ -2776,6 +2935,12 @@ void MathMod::slot_uv4D_clicked()
 void MathMod::slot_triangles_clicked()
 {
     LocalScene.triangles *= -1;
+    update();
+}
+
+void MathMod::slot_hexagons_clicked()
+{
+    LocalScene.hexagons *= -1;
     update();
 }
 
