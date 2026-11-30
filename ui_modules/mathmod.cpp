@@ -1996,6 +1996,16 @@ void MathMod::draw(ObjectProperties *scene)
     {
         CopyData(scene);
         scene->componentsinfos.Interleave = false;
+        // The mesh was replaced: the batched wireframe index buffers now hold
+        // indices for the previous mesh. Invalidate them so they are rebuilt
+        // the next time a wireframe display mode (triangles grid, minimal
+        // topology, CND line loops) is active - the mode may have been off at
+        // the moment of the mesh change, in which case the force-rebuild in
+        // EnsureWireframeBuffers() returns early and the buffers would stay
+        // stale.
+        wireCount = 0;
+        minTopoCount = 0;
+        minTopoTypeDrawing = 0;
     }
     glUseProgram(shaderprogramId);
     // clear buffer
