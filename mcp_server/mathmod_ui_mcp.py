@@ -45,10 +45,10 @@ mcp = FastMCP(
         "(ui_run/ui_stop), move sliders (ui_set_slider) and apply slider "
         "presets (ui_apply_slider_set), edit the script editor text "
         "(ui_fill_editor), control the view (render mode, axes, planes, "
-        "bounding box, uv, component selection, scale, grid resolution), "
-        "use undo/redo history, and capture the 3D viewport as a PNG "
-        "(ui_screenshot). The app must be running; if it is not, tools "
-        "return a connection error."
+        "bounding box, uv, component selection, scale, grid resolution, "
+        "camera pan/reset), use undo/redo history, and capture the 3D "
+        "viewport as a PNG (ui_screenshot). The app must be running; if "
+        "it is not, tools return a connection error."
     ),
 )
 
@@ -109,7 +109,8 @@ def ui_state() -> str:
     """Snapshot of the MathMod UI: current model, available models, script
     editor text, model sliders (name/value/min/max), parameters list,
     message area, computation flags + progress, t slider, thread count,
-    viewport grid/box info, and currently visible windows."""
+    viewport grid/box info (including the camera pan: pan_x, pan_y and
+    camera_distance), and currently visible windows."""
     return _fmt(_request("GET", "/state"))
 
 
@@ -284,6 +285,24 @@ def ui_init_matrix() -> str:
     return _post_action("init_matrix")
 
 
+@mcp.tool()
+def ui_reset_camera() -> str:
+    """Re-center the view on the mathematical object's center (same as "
+    "double-pressing the middle mouse button): clears the camera pan. "
+    "The surface stays placed at the axis center and the rotation stays "
+    "relative to the object center."""
+    return _post_action("reset_camera")
+
+
+@mcp.tool()
+def ui_set_camera_pan(x: float, y: float) -> str:
+    """Set the camera pan in screen space (same as dragging with the "
+    "middle mouse button). The pan is applied independently of the "
+    "object's rotation; the surface stays placed at the axis center. "
+    "Use ui_reset_camera to re-center the view."""
+    return _post_action("set_camera_pan", {"x": x, "y": y})
+
+
 # ---------------------------------------------------------------------------
 # Undo / redo history
 # ---------------------------------------------------------------------------
@@ -373,7 +392,8 @@ def ui_action(action: str, params_json: str = "{}") -> str:
     undo{}, redo{}, clear_history{}, select_component{name,side?},
     toggle_component_visibility{}, apply_slider_set{name},
     set_iso_grid{value}, set_param_grid{value}, reset_t{},
-    set_scale{x,y,z}, init_matrix{}. `params_json` is the JSON object for
+    set_scale{x,y,z}, init_matrix{}, reset_camera{},
+    set_camera_pan{x,y}. `params_json` is the JSON object for
     'params'. Prefer the dedicated ui_* tools when one exists."""
     try:
         params = json.loads(params_json or "{}")

@@ -115,13 +115,13 @@ processes only). The MCP server forwards each tool call as one HTTP request:
 | `GET /state` | UI snapshot (model, sliders, messages, progress, windows, …) |
 | `POST /action` | `{"action":"...","params":{...}}` |
 
-## Tools (32)
+## Tools (34)
 
 ### State & models
 
 | Tool | Purpose |
 |---|---|
-| `ui_state` | Snapshot: current model + available models, script editor text, sliders, message area, `computing_iso/par`, progress, t slider, threads, viewport, components, predefined sets, view-toggle states, grid resolution, scale, undo history, visible windows |
+| `ui_state` | Snapshot: current model + available models, script editor text, sliders, message area, `computing_iso/par`, progress, t slider, threads, viewport (incl. camera pan), components, predefined sets, view-toggle states, grid resolution, scale, undo history, visible windows |
 | `ui_select_model(name)` | Load a model from the current collection (like the model combo) |
 | `ui_load_file(path)` | Load a `.js` collection file directly (like File > Load json script, no dialog) |
 
@@ -154,6 +154,8 @@ processes only). The MCP server forwards each tool call as one HTTP request:
 | `ui_toggle_uv` / `ui_toggle_uv4d` | Show/hide (u,v) parameter coordinates |
 | `ui_set_scale(x, y, z)` | Display scale factors (app's Scale tool) |
 | `ui_init_matrix` | Reset the 4D rotation matrix + re-run |
+| `ui_reset_camera` | Re-center the view on the object's center (clears the camera pan; same as double-pressing the middle mouse button) |
+| `ui_set_camera_pan(x, y)` | Set the camera pan in screen space (same as middle-button drag; rotation-independent) |
 | `ui_select_component(name, side?)` | Select a component (name or index; `side` = `iso`/`param` for ParIso models) |
 | `ui_toggle_component_visibility` | Show/hide the current component |
 | `ui_toggle_object_tree` | Show/hide the current-object tree |
@@ -171,7 +173,7 @@ processes only). The MCP server forwards each tool call as one HTTP request:
 |---|---|
 | `ui_screenshot(path?)` | Save the 3D viewport as PNG; returns the file path |
 | `ui_open_dialog(which)` | Open `editor` / `select_options` / `add_param` / `about` window |
-| `ui_action(action, params_json)` | Generic escape hatch for any of the 30 actions |
+| `ui_action(action, params_json)` | Generic escape hatch for any of the 32 actions |
 
 ## Setup
 
