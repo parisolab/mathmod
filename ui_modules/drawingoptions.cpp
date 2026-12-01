@@ -4116,10 +4116,6 @@ void DrawingOptions::on_actionMesh_triggered()
 {
     MathmodRef->Mesh();
 }
-void DrawingOptions::on_actionHexagons_triggered()
-{
-    MathmodRef->slot_hexagons_clicked();
-}
 QJsonObject DrawingOptions::Modeltype(const QJsonObject &jsObj)
 {
     QJsonObject tmp;

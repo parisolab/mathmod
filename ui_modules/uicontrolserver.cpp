@@ -616,10 +616,8 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
             win->MathmodRef->fill();
         else if (mode == "mesh")
             win->MathmodRef->Mesh();
-        else if (mode == "hexagons")
-            win->MathmodRef->slot_hexagons_clicked();
         else
-            return errJson("params.mode must be one of: triangles, normals, fill, mesh, hexagons");
+            return errJson("params.mode must be one of: triangles, normals, fill, mesh");
         out["status"] = "ok";
         out["mode"] = mode;
         return out;

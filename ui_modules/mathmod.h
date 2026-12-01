@@ -239,17 +239,6 @@ public:
     int minTopoTypeDrawing = 0;   // scene->typedrawing the minTopo buffer was built for
     std::vector<uint> wireBuf;
     std::vector<uint> minTopoBuf;
-    // Batched hexagon mesh: every k-th triangle of the triangle mesh is turned
-    // into a hexagon (corner positions are generated, not shared with the mesh
-    // vertices). hexVbo holds the hexagon corners (10-float interleaved layout,
-    // position at float offset 7) and hexIndexVbo holds the GL_LINES index pairs
-    // between corners (6 edges per hexagon = 12 indices).
-    GLuint hexVbo = 0;
-    GLuint hexIndexVbo = 0;
-    uint hexVertCount = 0;
-    uint hexIndexCount = 0;
-    std::vector<float> hexVertBuf;
-    std::vector<uint> hexIdxBuf;
     // Reusable scratch for SortTransparentIndices (grown as needed, so the
     // per-rotation-frame sort performs no heap allocations).
     std::vector<TriangleDepth> sortTriBuf;
@@ -281,7 +270,6 @@ public slots:
     void slot_uv4D_clicked();
     void Mesh();
     void slot_triangles_clicked();
-    void slot_hexagons_clicked();
     int ParseIso();
     int ParsePar();
     void ShowErrormessage();
@@ -304,12 +292,9 @@ public slots:
     // (Re)build the batched wireframe index buffers from the CPU-side index
     // arrays (see the wireVbo/minTopoVbo members below).
     void BuildWireframeBuffers(ObjectProperties *scene, bool buildWire, bool buildMin);
-    // Build the batched hexagon-mesh buffers from the triangle mesh (every
-    // k-th triangle becomes one hexagon). See the hexVbo/hexIndexVbo members.
-    void BuildHexagons(ObjectProperties *scene);
-    // Make sure the batched wireframe/hexagon buffers exist for the active
-    // display modes; force=true rebuilds them (after a mesh change or a
-    // transparency sort that reordered the indices).
+    // Make sure the batched wireframe buffers exist for the active display
+    // modes; force=true rebuilds them (after a mesh change or a transparency
+    // sort that reordered the indices).
     void EnsureWireframeBuffers(ObjectProperties *scene, bool force);
     void CreateShaderProgram();
     void draw(ObjectProperties *);
@@ -317,7 +302,6 @@ public slots:
     void CopyData(ObjectProperties *);
     void DrawMinimalTopology(ObjectProperties *);
     void DrawTrianglMesh(ObjectProperties *);
-    void DrawHexagons(ObjectProperties *);
     void DrawParisoCND(ObjectProperties *, uint);
     void DrawNormals(ObjectProperties *);
     void DrawAxe();
