@@ -250,6 +250,18 @@ public:
     uint hexIndexCount = 0;
     std::vector<float> hexVertBuf;
     std::vector<uint> hexIdxBuf;
+    // Batched Voronoi mesh: every k adjacent triangles become one true
+    // Voronoi cell (the 2D Voronoi region of the cluster centroid in the
+    // cluster's local tangent plane, bounded by the perpendicular bisectors
+    // to the other cluster centroids). voroVbo holds the cell corners (10-float
+    // interleaved layout, position at float offset 7) and voroIndexVbo holds
+    // the GL_LINES index pairs between cell corners (one pair per cell edge).
+    GLuint voroVbo = 0;
+    GLuint voroIndexVbo = 0;
+    uint voroVertCount = 0;
+    uint voroIndexCount = 0;
+    std::vector<float> voroVertBuf;
+    std::vector<uint> voroIdxBuf;
     // Reusable scratch for SortTransparentIndices (grown as needed, so the
     // per-rotation-frame sort performs no heap allocations).
     std::vector<TriangleDepth> sortTriBuf;
@@ -282,6 +294,7 @@ public slots:
     void Mesh();
     void slot_triangles_clicked();
     void slot_hexagons_clicked();
+    void slot_voronoi_clicked();
     int ParseIso();
     int ParsePar();
     void ShowErrormessage();
@@ -307,6 +320,10 @@ public slots:
     // Build the batched hexagon-mesh buffers from the triangle mesh (every
     // k-th triangle becomes one hexagon). See the hexVbo/hexIndexVbo members.
     void BuildHexagons(ObjectProperties *scene);
+    // Build the batched Voronoi-mesh buffers from the triangle mesh (every
+    // k adjacent triangles become one Voronoi cell). See the
+    // voroVbo/voroIndexVbo members.
+    void BuildVoronoi(ObjectProperties *scene);
     // Make sure the batched wireframe/hexagon buffers exist for the active
     // display modes; force=true rebuilds them (after a mesh change or a
     // transparency sort that reordered the indices).
@@ -318,6 +335,7 @@ public slots:
     void DrawMinimalTopology(ObjectProperties *);
     void DrawTrianglMesh(ObjectProperties *);
     void DrawHexagons(ObjectProperties *);
+    void DrawVoronoi(ObjectProperties *);
     void DrawParisoCND(ObjectProperties *, uint);
     void DrawNormals(ObjectProperties *);
     void DrawAxe();

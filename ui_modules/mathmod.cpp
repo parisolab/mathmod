@@ -1276,6 +1276,347 @@ void MathMod::DrawHexagons(ObjectProperties *scene)
     glUniform1i(uniformThereisRGBA, 1);
 }
 
+// --- Voronoi mesh ---------------------------------------------------------
+// Every VORONOI_DOWNSAMPLE consecutive triangles become one true Voronoi
+// cell: the 2D Voronoi region of the cluster centroid in the cluster's local
+// tangent plane, bounded by the perpendicular bisectors to the other cluster
+// centroids (Sutherland-Hodgman half-plane intersection). Each cell is drawn
+// as a closed ring of GL_LINES at the cluster centroid.
+namespace {
+
+struct VoronoiVec2 {
+    float x, y;
+};
+
+// Sutherland-Hodgman clip of the bounding box against the half-planes of all
+// other sites. The central site is at the origin of the local frame, so each
+// half-plane is  x . o_j <= rhs[j],  where rhs[j] is the full 3D squared
+// distance between the cluster centroids (/ 2):  |c_j - c|^2 / 2. Returns the
+// polygon (empty if degenerate).
+std::vector<VoronoiVec2> VoronoiCell2D(const std::vector<VoronoiVec2> &sites, int centralIdx,
+                                       const std::vector<float> &rhs,
+                                       float minX, float minY, float maxX, float maxY)
+{
+    std::vector<VoronoiVec2> poly = {
+        {minX, minY}, {maxX, minY}, {maxX, maxY}, {minX, maxY}
+    };
+    for (int j = 0; j < (int)sites.size(); j++)
+    {
+        if (j == centralIdx)
+            continue;
+        const VoronoiVec2 &o = sites[j];
+        const float dx = o.x;
+        const float dy = o.y;
+        const float rad = rhs[j];
+        std::vector<VoronoiVec2> next;
+        for (size_t i = 0; i < poly.size(); i++)
+        {
+            const VoronoiVec2 &p = poly[i];
+            const VoronoiVec2 &q = poly[(i + 1) % poly.size()];
+            const float dp = p.x * dx + p.y * dy - rad;
+            const float dq = q.x * dx + q.y * dy - rad;
+            const bool pin = dp <= 0.0f;
+            const bool qin = dq <= 0.0f;
+            if (pin)
+                next.push_back(p);
+            if (pin != qin)
+            {
+                const float t = dp / (dp - dq);
+                next.push_back({p.x + t * (q.x - p.x), p.y + t * (q.y - p.y)});
+            }
+        }
+        poly = next;
+        if (poly.empty())
+            return poly;
+    }
+    return poly;
+}
+
+}   // namespace
+
+void MathMod::BuildVoronoi(ObjectProperties *scene)
+{
+    constexpr uint VORONOI_DOWNSAMPLE = 4;   // one cell per 4 triangles (~1/4)
+    constexpr float VORONOI_BOX_MARGIN = 0.5f;   // box expansion (fraction of spread)
+    const uint ntri = scene->PolyNumber / 3;
+    const float *verts = scene->ArrayNorVer_localPt;
+    const uint *src = scene->PolyIndices_localPt;
+    voroVertBuf.clear();
+    voroIdxBuf.clear();
+
+    // Pass 1: per-triangle centroid and mean vertex normal.
+    struct TriInfo { float cx, cy, cz, nx, ny, nz; };
+    std::vector<TriInfo> triInfo(ntri);
+    for (uint t = 0; t < ntri; t++)
+    {
+        const float *v0 = verts + (size_t)src[3 * t + 0] * 10;
+        const float *v1 = verts + (size_t)src[3 * t + 1] * 10;
+        const float *v2 = verts + (size_t)src[3 * t + 2] * 10;
+        float cx = (v0[7] + v1[7] + v2[7]) / 3.0f;
+        float cy = (v0[8] + v1[8] + v2[8]) / 3.0f;
+        float cz = (v0[9] + v1[9] + v2[9]) / 3.0f;
+        float nx = (v0[4] + v1[4] + v2[4]) / 3.0f;
+        float ny = (v0[5] + v1[5] + v2[5]) / 3.0f;
+        float nz = (v0[6] + v1[6] + v2[6]) / 3.0f;
+        const float nl = sqrt(nx * nx + ny * ny + nz * nz);
+        if (nl < 1e-12f)
+        {
+            nx = 0.0f; ny = 1.0f; nz = 0.0f;
+        }
+        else
+        {
+            nx /= nl; ny /= nl; nz /= nl;
+        }
+        triInfo[t] = {cx, cy, cz, nx, ny, nz};
+    }
+
+    // Pass 2: cluster every VORONOI_DOWNSAMPLE consecutive triangles.
+    struct Cluster { float cx, cy, cz, nx, ny, nz; };
+    std::vector<Cluster> clusters;
+    clusters.reserve((ntri + VORONOI_DOWNSAMPLE - 1) / VORONOI_DOWNSAMPLE);
+    for (uint i = 0; i < ntri; i += VORONOI_DOWNSAMPLE)
+    {
+        const uint end = std::min(i + VORONOI_DOWNSAMPLE, ntri);
+        float cx = 0.0f, cy = 0.0f, cz = 0.0f;
+        float nx = 0.0f, ny = 0.0f, nz = 0.0f;
+        uint cnt = 0;
+        for (uint j = i; j < end; j++)
+        {
+            cx += triInfo[j].cx; cy += triInfo[j].cy; cz += triInfo[j].cz;
+            nx += triInfo[j].nx; ny += triInfo[j].ny; nz += triInfo[j].nz;
+            cnt++;
+        }
+        if (cnt == 0)
+            continue;
+        const float inv = 1.0f / (float)cnt;
+        cx *= inv; cy *= inv; cz *= inv;
+        nx *= inv; ny *= inv; nz *= inv;
+        const float nl = sqrt(nx * nx + ny * ny + nz * nz);
+        if (nl < 1e-12f)
+        {
+            nx = 0.0f; ny = 1.0f; nz = 0.0f;
+        }
+        else
+        {
+            nx /= nl; ny /= nl; nz /= nl;
+        }
+        clusters.push_back({cx, cy, cz, nx, ny, nz});
+    }
+
+    const int nClusters = (int)clusters.size();
+    // Local tangent frame per cluster + projected centroids of ALL clusters
+    // into that frame (the central cluster projects to the origin).
+    struct Frame { float ux, uy, uz, vx, vy, vz; };
+    std::vector<Frame> frames(nClusters);
+    std::vector<std::vector<VoronoiVec2>> proj(nClusters);
+    for (int c = 0; c < nClusters; c++)
+    {
+        const Cluster &cl = clusters[c];
+        // u = normalize(cross(n, least-aligned axis)) - guarantees |u| ~ 1.
+        const float ax = fabsf(cl.nx), ay = fabsf(cl.ny), az = fabsf(cl.nz);
+        float aX = 0.0f, aY = 0.0f, aZ = 0.0f;
+        if (ax <= ay && ax <= az) aX = 1.0f;
+        else if (ay <= az) aY = 1.0f;
+        else aZ = 1.0f;
+        float ux = cl.ny * aZ - cl.nz * aY;
+        float uy = cl.nz * aX - cl.nx * aZ;
+        float uz = cl.nx * aY - cl.ny * aX;
+        float ul = sqrt(ux * ux + uy * uy + uz * uz);
+        if (ul < 1e-12f)
+        {
+            // Safe fallback (should not happen with the least-aligned axis).
+            ux = 1.0f; uy = 0.0f; uz = 0.0f;
+            ul = 1.0f;
+        }
+        ux /= ul; uy /= ul; uz /= ul;
+        // v = cross(n, u) (unit length: n and u are unit and perpendicular).
+        float vx = cl.ny * uz - cl.nz * uy;
+        float vy = cl.nz * ux - cl.nx * uz;
+        float vz = cl.nx * uy - cl.ny * ux;
+        frames[c] = {ux, uy, uz, vx, vy, vz};
+        proj[c].reserve(nClusters);
+        for (int j = 0; j < nClusters; j++)
+        {
+            const float dx = clusters[j].cx - cl.cx;
+            const float dy = clusters[j].cy - cl.cy;
+            const float dz = clusters[j].cz - cl.cz;
+            proj[c].push_back({dx * ux + dy * uy + dz * uz,
+                              dx * vx + dy * vy + dz * vz});
+        }
+    }
+
+    // Full 3D squared distance matrix between cluster centroids (used for
+    // the correct bisector half-plane radius; the projected 2D distance is
+    // NOT the right radius).
+    std::vector<std::vector<float>> dist2(nClusters, std::vector<float>(nClusters, 0.0f));
+    for (int i = 0; i < nClusters; i++)
+        for (int j = 0; j < nClusters; j++)
+        {
+            const float dx = clusters[j].cx - clusters[i].cx;
+            const float dy = clusters[j].cy - clusters[i].cy;
+            const float dz = clusters[j].cz - clusters[i].cz;
+            dist2[i][j] = dx * dx + dy * dy + dz * dz;
+        }
+
+    // Emit one cell ring per cluster.
+    voroVertBuf.reserve((size_t)nClusters * 8 * 10);
+    voroIdxBuf.reserve((size_t)nClusters * 16);
+    uint nextVertex = 0;
+    for (int c = 0; c < nClusters; c++)
+    {
+        const Cluster &cl = clusters[c];
+        const Frame &fr = frames[c];
+        const std::vector<VoronoiVec2> &sites = proj[c];
+        // Correct bisector half-plane radius per other site: full 3D squared
+        // distance (/ 2), not the projected 2D distance.
+        std::vector<float> rhs(nClusters, 0.0f);
+        for (int j = 0; j < nClusters; j++)
+            rhs[j] = 0.5f * dist2[c][j];
+        // Bounding box of the projected sites (the central site is (0,0)).
+        float minX = 0.0f, minY = 0.0f, maxX = 0.0f, maxY = 0.0f;
+        for (int j = 0; j < nClusters; j++)
+        {
+            const float x = sites[j].x, y = sites[j].y;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+        }
+        const float spread = std::max(maxX - minX, maxY - minY);
+        const float margin = VORONOI_BOX_MARGIN * spread + 1e-3f;
+        minX -= margin; maxX += margin;
+        minY -= margin; maxY += margin;
+        std::vector<VoronoiVec2> cell = VoronoiCell2D(sites, c, rhs, minX, minY, maxX, maxY);
+        // Boundary cluster: the cell is unbounded and was clipped to the box
+        // (corners on the box edge). Recompute it with a LOCAL box around the
+        // central cluster so the cell stays near the cluster (a local "cap")
+        // instead of spanning the whole surface.
+        const float BOX_EPS = 1e-3f;
+        bool boxClipped = false;
+        for (const auto &p : cell)
+        {
+            if (p.x <= minX + BOX_EPS || p.x >= maxX - BOX_EPS ||
+                p.y <= minY + BOX_EPS || p.y >= maxY - BOX_EPS)
+            {
+                boxClipped = true;
+                break;
+            }
+        }
+        if (boxClipped && cell.size() >= 3)
+        {
+            // ~2x the distance to the nearest other cluster.
+            float nearest = -1.0f;
+            for (int j = 0; j < nClusters; j++)
+            {
+                if (j == c)
+                    continue;
+                const float d = sqrt(dist2[c][j]);
+                if (nearest < 0.0f || d < nearest)
+                    nearest = d;
+            }
+            if (nearest <= 0.0f)
+                nearest = spread > 0.0f ? spread : 1.0f;
+            const float localR = 2.0f * nearest + 1e-3f;
+            cell = VoronoiCell2D(sites, c, rhs, -localR, -localR, localR, localR);
+        }
+        // Remove consecutive duplicate points (degenerate edges) and a
+        // trailing duplicate of the first point.
+        std::vector<VoronoiVec2> clean;
+        for (const auto &p : cell)
+        {
+            if (clean.empty() ||
+                fabsf(p.x - clean.back().x) > 1e-6f ||
+                fabsf(p.y - clean.back().y) > 1e-6f)
+                clean.push_back(p);
+        }
+        if (clean.size() > 1 &&
+            fabsf(clean.front().x - clean.back().x) <= 1e-6f &&
+            fabsf(clean.front().y - clean.back().y) <= 1e-6f)
+            clean.pop_back();
+        const int n = (int)clean.size();
+        if (n < 3)
+            continue;
+        const uint startVertex = nextVertex;
+        for (int k = 0; k < n; k++)
+        {
+            const float px = cl.cx + clean[k].x * fr.ux + clean[k].y * fr.vx;
+            const float py = cl.cy + clean[k].x * fr.uy + clean[k].y * fr.vy;
+            const float pz = cl.cz + clean[k].x * fr.uz + clean[k].y * fr.vz;
+            // 10-float interleaved layout (same as the mesh):
+            // 4 floats color, 3 floats normal, 3 floats position
+            voroVertBuf.push_back(1.0f);
+            voroVertBuf.push_back(1.0f);
+            voroVertBuf.push_back(1.0f);
+            voroVertBuf.push_back(1.0f);
+            voroVertBuf.push_back(cl.nx);
+            voroVertBuf.push_back(cl.ny);
+            voroVertBuf.push_back(cl.nz);
+            voroVertBuf.push_back(px);
+            voroVertBuf.push_back(py);
+            voroVertBuf.push_back(pz);
+        }
+        for (int k = 0; k < n; k++)
+        {
+            voroIdxBuf.push_back(startVertex + k);
+            voroIdxBuf.push_back(startVertex + (k + 1) % n);
+        }
+        nextVertex += n;
+    }
+    if (voroIdxBuf.empty())
+    {
+        voroIndexCount = 0;
+        voroVertCount = 0;
+    }
+    else
+    {
+        if (voroVbo == 0)
+            glGenBuffers(1, &voroVbo);
+        if (voroIndexVbo == 0)
+            glGenBuffers(1, &voroIndexVbo);
+        glBindBuffer(GL_ARRAY_BUFFER, voroVbo);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)voroVertBuf.size() * sizeof(float),
+                     voroVertBuf.data(), GL_DYNAMIC_DRAW);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, voroIndexVbo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)voroIdxBuf.size() * sizeof(uint),
+                     voroIdxBuf.data(), GL_DYNAMIC_DRAW);
+        voroVertCount = (uint)(voroVertBuf.size() / 10);
+        voroIndexCount = (uint)voroIdxBuf.size();
+    }
+    // Restore the main buffer bindings for the rest of the frame.
+    if (vbo[0] != 0)
+        glBindBuffer(GL_ARRAY_BUFFER, vbo[0]);
+    if (vbo[1] != 0)
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, vbo[1]);
+}
+
+void MathMod::DrawVoronoi(ObjectProperties *scene)
+{
+    if (voroIndexCount == 0 || voroVbo == 0 || voroIndexVbo == 0)
+        return;
+    glUniform4fv(uniformGridColor, 1, scene->gridcol);
+    glUniform1i(uniformdrawgridColor, 1);
+    glUniform1i(uniformThereisRGBA, 0);
+    glUniform1i(uniformHSVactive, 0);
+    glLineWidth(0.4);
+    // Draw the Voronoi cell rings as GL_LINES over the cell corner buffer.
+    // The interleaved layout is identical to the mesh layout (position at
+    // float offset 7), so the same attribute layout is used.
+    glBindBuffer(GL_ARRAY_BUFFER, voroVbo);
+    glVertexAttribPointer(attribVertexPosition, 3, GL_FLOAT, false, 10 * sizeof(GL_FLOAT), (void*)(7 * sizeof(GL_FLOAT)));
+    glVertexAttribPointer(attribVertexColor, 4, GL_FLOAT, false, 10 * sizeof(GL_FLOAT), (void*)0);
+    glVertexAttribPointer(attribVertexNormal, 3, GL_FLOAT, false, 10 * sizeof(GL_FLOAT), (void*)(4 * sizeof(GL_FLOAT)));
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, voroIndexVbo);
+    glDrawElements(GL_LINES, voroIndexCount, GL_UNSIGNED_INT, (void*)0);
+    // Restore the main mesh buffer bindings and attribute layouts.
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, vbo[1]);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo[0]);
+    glVertexAttribPointer(attribVertexPosition, 3, GL_FLOAT, false, 10 * sizeof(GL_FLOAT), (void*)(7 * sizeof(GL_FLOAT)));
+    glVertexAttribPointer(attribVertexColor, 4, GL_FLOAT, false, 10 * sizeof(GL_FLOAT), (void*)0);
+    glVertexAttribPointer(attribVertexNormal, 3, GL_FLOAT, false, 10 * sizeof(GL_FLOAT), (void*)(4 * sizeof(GL_FLOAT)));
+    glUniform1i(uniformdrawgridColor, 0);
+    glUniform1i(uniformThereisRGBA, 1);
+}
+
 void MathMod::EnsureWireframeBuffers(ObjectProperties *scene, bool force)
 {
     // Does this scene have CND triangles drawn as line loops?
@@ -1290,18 +1631,22 @@ void MathMod::EnsureWireframeBuffers(ObjectProperties *scene, bool force)
     const bool wireActive = (scene->triangles == 1) || cndDrawn;
     const bool minActive  = (scene->mesh == 1);
     const bool hexActive  = (scene->hexagons == 1);
-    if (!wireActive && !minActive && !hexActive)
+    const bool voroActive = (scene->voronoi == 1);
+    if (!wireActive && !minActive && !hexActive && !voroActive)
         return;
     // A buffer is fresh when we were not forced to rebuild it, it exists, and
     // (for the minimal-topology buffer) it was built for the current draw type.
     const bool wireFresh = !force && wireCount != 0;
     const bool minFresh  = !force && minTopoCount != 0 && minTopoTypeDrawing == scene->typedrawing;
     const bool hexFresh  = !force && hexIndexCount != 0;
-    if (wireFresh && minFresh && hexFresh)
+    const bool voroFresh = !force && voroIndexCount != 0;
+    if (wireFresh && minFresh && hexFresh && voroFresh)
         return;
     BuildWireframeBuffers(scene, wireActive && !wireFresh, minActive && !minFresh);
     if (hexActive && !hexFresh)
         BuildHexagons(scene);
+    if (voroActive && !voroFresh)
+        BuildVoronoi(scene);
 }
 
 void MathMod::CreateShaderProgram()
@@ -2152,7 +2497,7 @@ void MathMod::draw(ObjectProperties *scene)
         // The mesh was replaced: the batched wireframe index buffers now hold
         // indices for the previous mesh. Invalidate them so they are rebuilt
         // the next time a wireframe display mode (triangles grid, minimal
-        // topology, hexagon mesh, CND line loops) is active - the mode may
+        // topology, hexagon mesh, Voronoi mesh, CND line loops) is active - the mode may
         // have been off at the moment of the mesh change, in which case the
         // force-rebuild in EnsureWireframeBuffers() returns early and the
         // buffers would stay stale.
@@ -2161,6 +2506,8 @@ void MathMod::draw(ObjectProperties *scene)
         minTopoTypeDrawing = 0;
         hexIndexCount = 0;
         hexVertCount = 0;
+        voroIndexCount = 0;
+        voroVertCount = 0;
     }
     glUseProgram(shaderprogramId);
     // clear buffer
@@ -2331,6 +2678,10 @@ void MathMod::draw(ObjectProperties *scene)
     // Draw Hexagon mesh:
     if (scene->hexagons == 1 && scene->componentsinfos.updateviewer)
         DrawHexagons(scene);
+
+    // Draw Voronoi mesh:
+    if (scene->voronoi == 1 && scene->componentsinfos.updateviewer)
+        DrawVoronoi(scene);
 
     if (scene->activarecnd && scene->componentsinfos.updateviewer)
         for (uint i = 0; i < scene->componentsinfos.NbComponentsType.size(); i++)
@@ -2941,6 +3292,12 @@ void MathMod::slot_triangles_clicked()
 void MathMod::slot_hexagons_clicked()
 {
     LocalScene.hexagons *= -1;
+    update();
+}
+
+void MathMod::slot_voronoi_clicked()
+{
+    LocalScene.voronoi *= -1;
     update();
 }
 

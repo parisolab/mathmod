@@ -254,7 +254,8 @@ def ui_toggle_bounding_box() -> str:
 def ui_set_render_mode(mode: str) -> str:
     """Set the OpenGL render mode. `mode` is one of: triangles (wireframe "
     "triangles), normals (surface normals), fill (filled polygons), mesh "
-    "(mesh lines), hexagons (mesh formed by hexagons)."""
+    "(mesh lines), hexagons (mesh formed by hexagons), voronoi (true "
+    "Voronoi mesh)."""
     return _post_action("render_mode", {"mode": mode})
 
 
