@@ -4120,10 +4120,6 @@ void DrawingOptions::on_actionHexagons_triggered()
 {
     MathmodRef->slot_hexagons_clicked();
 }
-void DrawingOptions::on_actionVoronoi_triggered()
-{
-    MathmodRef->slot_voronoi_clicked();
-}
 QJsonObject DrawingOptions::Modeltype(const QJsonObject &jsObj)
 {
     QJsonObject tmp;

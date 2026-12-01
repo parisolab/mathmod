@@ -11615,7 +11615,6 @@ li.checked::marker { content: &quot;\2612&quot;; }
     <addaction name="actionTriangles"/>
     <addaction name="actionMesh"/>
     <addaction name="actionHexagons"/>
-    <addaction name="actionVoronoi"/>
     <addaction name="actionFill"/>
     <addaction name="actionInfos"/>
     <addaction name="separator"/>
@@ -11682,8 +11681,6 @@ li.checked::marker { content: &quot;\2612&quot;; }
    <addaction name="actionMesh"/>
    <addaction name="separator"/>
    <addaction name="actionHexagons"/>
-   <addaction name="separator"/>
-   <addaction name="actionVoronoi"/>
    <addaction name="separator"/>
    <addaction name="actionFill"/>
    <addaction name="separator"/>
@@ -11757,24 +11754,6 @@ li.checked::marker { content: &quot;\2612&quot;; }
    </property>
    <property name="toolTip">
     <string>Hexagons</string>
-   </property>
-  </action>
-  <action name="actionVoronoi">
-   <property name="checkable">
-    <bool>true</bool>
-   </property>
-   <property name="checked">
-    <bool>false</bool>
-   </property>
-   <property name="icon">
-    <iconset resource="../myressources.qrc">
-     <normaloff>:/images/mac/polygons.png</normaloff>:/images/mac/polygons.png</iconset>
-   </property>
-   <property name="text">
-    <string>Voronoi</string>
-   </property>
-   <property name="toolTip">
-    <string>Voronoi</string>
    </property>
   </action>
   <action name="actionFill">

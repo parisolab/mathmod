@@ -63,7 +63,7 @@ class DrawingOptions;
  *   toggle_axes{}               show/hide the coordinate axes
  *   toggle_planes{}             show/hide the bounding planes
  *   toggle_bounding_box{}       show/hide the bounding box
- *   render_mode{mode}           triangles | normals | fill | mesh | hexagons | voronoi
+ *   render_mode{mode}           triangles | normals | fill | mesh | hexagons
  *   toggle_uv{}                 show/hide uv coordinates (parametric)
  *   toggle_uv4d{}               show/hide uv coordinates (4D)
  *   undo{}                      restore previous model state

@@ -149,7 +149,7 @@ processes only). The MCP server forwards each tool call as one HTTP request:
 
 | Tool | Purpose |
 |---|---|
-| `ui_set_render_mode(mode)` | `triangles` / `normals` / `fill` / `mesh` / `hexagons` / `voronoi` |
+| `ui_set_render_mode(mode)` | `triangles` / `normals` / `fill` / `mesh` / `hexagons` |
 | `ui_toggle_axes` / `ui_toggle_planes` / `ui_toggle_bounding_box` | Show/hide axes, bounding planes, bounding box |
 | `ui_toggle_uv` / `ui_toggle_uv4d` | Show/hide (u,v) parameter coordinates |
 | `ui_set_scale(x, y, z)` | Display scale factors (app's Scale tool) |

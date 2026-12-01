@@ -399,7 +399,6 @@ struct ObjectProperties
     bool updategl = true;
     int triangles = -1;
     int hexagons = -1;
-    int voronoi = -1;
     int infos = -1;
     int frame = -1;
     int infosdetails[3]={1, 1, 1};
