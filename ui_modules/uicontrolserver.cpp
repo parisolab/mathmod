@@ -318,6 +318,10 @@ QJsonObject UiControlServer::stateSnapshot() const
     viewport["box_max"] = QJsonArray({win->MathmodRef->BoxMaxX,
                                       win->MathmodRef->BoxMaxY,
                                       win->MathmodRef->BoxMaxZ});
+    // Middle-button camera pan (screen-space, rotation-independent).
+    viewport["pan_x"] = win->MathmodRef->panX;
+    viewport["pan_y"] = win->MathmodRef->panY;
+    viewport["camera_distance"] = win->MathmodRef->cameraDistance;
     st["viewport"] = viewport;
 
     // Component combo boxes and the current model's component names.
@@ -872,6 +876,45 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
         return out;
     }
 
+    if (action == "reset_camera")
+    {
+        // Re-center the view on the mathematical object's center (same as
+        // double-pressing the middle mouse button): clear the camera pan.
+        // The surface stays placed at the axis center and the rotation stays
+        // relative to the object center.
+        MathMod *mm = win->MathmodRef;
+        mm->panX = 0.0f;
+        mm->panY = 0.0f;
+        mm->panStartX = 0.0f;
+        mm->panStartY = 0.0f;
+        mm->lastMiddlePress = false;
+        mm->lastMiddlePressTime = 0;
+        mm->update();
+        out["status"] = "ok";
+        out["pan_x"] = 0.0f;
+        out["pan_y"] = 0.0f;
+        return out;
+    }
+
+    if (action == "set_camera_pan")
+    {
+        if (!params.contains("x") || !params.contains("y"))
+            return errJson("params.x and params.y are required");
+        const double px = params["x"].toDouble();
+        const double py = params["y"].toDouble();
+        MathMod *mm = win->MathmodRef;
+        mm->panX = float(px);
+        mm->panY = float(py);
+        // Make a subsequent middle-button drag start from this pan.
+        mm->panStartX = float(px);
+        mm->panStartY = float(py);
+        mm->update();
+        out["status"] = "ok";
+        out["pan_x"] = float(px);
+        out["pan_y"] = float(py);
+        return out;
+    }
+
     QJsonObject e = errJson("unknown action: " + action);
     e["actions"] = QJsonArray({"select_model", "run", "stop", "set_slider",
                                "set_t", "set_threads", "fill_editor",
@@ -884,6 +927,7 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
                                "toggle_component_visibility",
                                "apply_slider_set", "set_iso_grid",
                                "set_param_grid", "reset_t", "set_scale",
-                               "init_matrix"});
+                               "init_matrix", "reset_camera",
+                               "set_camera_pan"});
     return e;
 }

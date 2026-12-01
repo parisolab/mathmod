@@ -2014,6 +2014,15 @@ void MathMod::draw(ObjectProperties *scene)
     matrixViewx.setToIdentity();
     matrixViewx.translate(0.0, 0.0, -cameraDistance);
     matrixViewx.rotate(rotation);
+    // Pan the camera in screen space: set the translation column directly so
+    // the pan is applied in the final screen space, independent of the object
+    // rotation (the surface stays placed at the axis center and the rotation
+    // stays relative to the object center).
+    QVector4D panTrans = matrixViewx.column(3);
+    panTrans.setX(panX);
+    panTrans.setY(panY);
+    panTrans.setZ(-cameraDistance);
+    matrixViewx.setColumn(3, panTrans);
     matrixModelViewProjectionx = matrixProjectionx * matrixViewx;
     matrixNormalx=matrixViewx;
     matrixNormalx.setColumn(3, QVector4D(0,0,0,1));
@@ -2254,16 +2263,65 @@ void MathMod::timerEvent(QTimerEvent *)
     update();
 }
 
-void MathMod::mouseReleaseEvent(QMouseEvent *)
+void MathMod::mouseReleaseEvent(QMouseEvent *e)
 {
     if(LocalScene.anim != 1)
         oldRotation = rotation;
+    if (e->button() == Qt::LeftButton)
+    {
+        mouseLeftDown = false;
+        btgauche = 0;
+    }
+    if (e->button() == Qt::RightButton)
+    {
+        mouseRightDown = false;
+        btdroit = 0;
+    }
+    if (e->button() == Qt::MiddleButton)
+    {
+        mouseMiddleDown = false;
+        btmilieu = 0;
+    }
 }
 
 void MathMod::mousePressEvent(QMouseEvent *e)
 {
     // Save mouse press position
     mousePressPosition = QVector2D(e->pos());
+    if (e->button() == Qt::MiddleButton)
+    {
+        // Middle button: pan the camera (the surface stays placed at the axis
+        // center and the rotation stays relative to the object center).
+        btmilieu = 1;
+        mouseMiddleDown = true;
+        // Ensure no rotation/zoom is active while the middle button is dragged.
+        mouseLeftDown = false;
+        mouseRightDown = false;
+        btgauche = 0;
+        btdroit = 0;
+        panStartX = panX;
+        panStartY = panY;
+        // Double-press detection: two consecutive middle-button presses.
+        qint64 now = QDateTime::currentMSecsSinceEpoch();
+        bool doublePress = lastMiddlePress && (now - lastMiddlePressTime < 350);
+        lastMiddlePressTime = now;
+        lastMiddlePress = true;
+        if (doublePress)
+        {
+            // Re-center the view on the mathematical object's center.
+            panX = 0.0f;
+            panY = 0.0f;
+            panStartX = 0.0f;
+            panStartY = 0.0f;
+            // A double-press consumed the pair: reset so the next two presses
+            // start a fresh pair.
+            lastMiddlePress = false;
+            lastMiddlePressTime = 0;
+        }
+        update();
+        return;
+    }
+    lastMiddlePress = false;
     if(LocalScene.anim != 1)
         rotation = oldRotation;
     if (e->button() == Qt::LeftButton)
@@ -2286,10 +2344,7 @@ void MathMod::mousePressEvent(QMouseEvent *e)
         btdroit = 0;
         mouseRightDown =false;
     }
-    if (e->button() == Qt::MiddleButton)
-        btmilieu = 1;
-    else
-        btmilieu = 0;
+    btmilieu = 0;
 
     mouseY = e->pos().y()/2;
 }
@@ -2313,6 +2368,18 @@ void MathMod::mouseMoveEvent(QMouseEvent *e)
     {
         cameraDistance -= (e->pos().y()/2 - mouseY) * 0.02f;
         mouseY = e->pos().y()/2;
+    }
+    if(mouseMiddleDown)
+    {
+        // Pan the camera with the mouse drag (1:1 with the pointer). The camera
+        // moves up/down and left/right in the same direction as the drag,
+        // independent of the object's rotation (the surface stays placed at the
+        // axis center).
+        QVector2D diff = QVector2D(e->pos()) - mousePressPosition;
+        const float fov = 60.0f * 3.14159265358979323846f / 180.0f;
+        const float worldPerPixel = 2.0f * cameraDistance * tanf(fov / 2.0f) / (screenHeight ? screenHeight : 1);
+        panX = panStartX - diff.x() * worldPerPixel;
+        panY = panStartY + diff.y() * worldPerPixel;
     }
     update();
 }

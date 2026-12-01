@@ -44,6 +44,7 @@
 #include <QMatrix4x4>
 #include <QPainter>
 #include <QGesture>
+#include <QDateTime>
 #include <vector>
 #include <cstdint>
 
@@ -208,6 +209,15 @@ public:
     GLint attribVertexTexCoord;
     QVector2D mousePressPosition;
     qreal angularSpeed = 0;
+    // Middle-button camera-pan state: pressing the middle button and dragging
+    // pans the camera (the surface stays placed at the axis center and the
+    // rotation stays relative to the object center). Double-pressing the middle
+    // button re-centers the view on the mathematical object's center.
+    float panX = 0.0f, panY = 0.0f;
+    float panStartX = 0.0f, panStartY = 0.0f;
+    bool mouseMiddleDown = false;
+    qint64 lastMiddlePressTime = 0;
+    bool lastMiddlePress = false;
     QMatrix4x4 matrixViewx;
     QQuaternion rotation= QQuaternion::fromAxisAndAngle(QVector3D(1.0,0.0,0.0), 270)*
             QQuaternion::fromAxisAndAngle(QVector3D(0.0,0.0,1.0), 225)*

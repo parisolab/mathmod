@@ -77,6 +77,9 @@ class DrawingOptions;
  *   reset_t{}                   reset the t slider to its minimum
  *   set_scale{x,y,z}            display scale factors
  *   init_matrix{}               reset the 4D rotation matrix + re-run
+ *   reset_camera{}              re-center the view on the object's center
+ *                               (clears the middle-button camera pan)
+ *   set_camera_pan{x,y}         set the camera pan (screen-space, rotation-independent)
  *
  * Threading: the server lives on the GUI thread and uses non-blocking
  * I/O (readyRead), so the UI is never stalled waiting on a socket.
