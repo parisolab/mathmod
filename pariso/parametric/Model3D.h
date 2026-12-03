@@ -119,6 +119,10 @@ public:
     double tetaxy, tetaxz, tetayz, tetaxw, tetayw, tetazw;
     int tetaxy_ok, tetaxz_ok, tetayz_ok, tetaxw_ok, tetayw_ok, tetazw_ok, param4D;
     static std::vector<float>  ExtraDimensionVector;
+    // Image-as-texture UVs, 2 floats (u,v) per vertex, parallel to
+    // NormVertexTabVector (one pair per grid vertex, plus one pair per
+    // CND-appended clipping vertex). Built in ParamBuild/CNDCalculation.
+    std::vector<float> uvCoords;
 public:
     Par3D(uint nbThreads, uint nbGrid, int *);
     ~Par3D()  override;

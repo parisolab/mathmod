@@ -149,6 +149,7 @@ public slots:
     void UpdatePar3DModelDetailsPage(TreeStruct &);
     void UpdatePar4DModelDetailsPage(TreeStruct &);
     void UpdateIsoModelDetailsPage(TreeStruct &);
+    void UpdateImageTextureComponentCombo();
     void UpdateTreeObject();
     void on_updateButton_clicked();
     void on_updateJObject(QJsonObject &);
@@ -275,6 +276,11 @@ public slots:
     void on_actionColorTrianglesWavefront_obj_triggered();
     void on_ShowtextureScript_clicked();
     void on_pushButton_5_clicked();
+    void on_checkBoxImageTexture_toggled(bool);
+    void on_pushButtonChooseImage_clicked();
+    void on_pushButtonClearImage_clicked();
+    void on_comboBoxImageProjection_activated(int);
+    void on_comboBoxImageTextureComponent_currentIndexChanged(int);
     void on_C1ScrollBar_valueChanged(int);
     void on_C2ScrollBar_valueChanged(int);
     void on_C3ScrollBar_valueChanged(int);

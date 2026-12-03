@@ -844,6 +844,27 @@ void MathMod::DrawPariso(ObjectProperties *scene, uint ParisoTypeIndex)
 
     if (scene->componentsinfos.ThereisCND[ParisoTypeIndex])
     {
+        // CND path: the whole object is drawn as 3 triangle blocks (the blocks
+        // span all of the object's components), so the image texture is
+        // applied to the whole object using the first textured component of
+        // this object. The uniform is reset at the end of this call so that
+        // the wireframe/axes/plan draws that follow keep the existing coloring.
+        uint firstTextured = 0;
+        bool hasFirstTextured = false;
+        for (uint c = 0; c < scene->componentsinfos.NbComponentsType[ParisoTypeIndex]; c++)
+        {
+            uint cmpIndex = idx + c;
+            if (IsComponentTextured(cmpIndex))
+            {
+                firstTextured = cmpIndex;
+                hasFirstTextured = true;
+                break;
+            }
+        }
+        if (hasFirstTextured)
+            BindImageTextureForComponent(firstTextured);
+        else
+            glUniform1i(uniformUseImageTexture, 0);
         size_t Offset0 = start_triangle*sizeof( GL_FLOAT);
         glDrawElements(
             GL_TRIANGLES,
@@ -875,7 +896,7 @@ void MathMod::DrawPariso(ObjectProperties *scene, uint ParisoTypeIndex)
     {
         for (uint i = 0; i < scene->componentsinfos.NbComponentsType[ParisoTypeIndex]; i++)
         {
-            uint cmpIndex = (ParisoTypeIndex==1) ? (scene->componentsinfos.NbComponentsType[0]+i):i;
+            uint cmpIndex = idx + i;
             if (scene->componentsinfos.ShowParIsoCmp[cmpIndex])
             {
                 if (!scene->componentsinfos.ThereisRGBA[ParisoTypeIndex])
@@ -893,6 +914,8 @@ void MathMod::DrawPariso(ObjectProperties *scene, uint ParisoTypeIndex)
                 {
                     glUniform1i(uniformThereisRGBA, 0);
                 }
+                // Per-component image texture (one image per component).
+                BindImageTextureForComponent(cmpIndex);
                 size_t Offset = scene->componentsinfos.ParisoTriangle[2*(i+idx)]*sizeof( GL_FLOAT);
                 glDrawElements(
                     GL_TRIANGLES,
@@ -900,6 +923,10 @@ void MathMod::DrawPariso(ObjectProperties *scene, uint ParisoTypeIndex)
             }
         }
     }
+    // Reset the image texture uniform so the wireframe/axes/plan draws that
+    // follow this call keep the existing coloring.
+    glUniform1i(uniformUseImageTexture, 0);
+    glBindTexture(GL_TEXTURE_2D, 0);
     glDisable(GL_POLYGON_OFFSET_FILL);
 }
 
@@ -1191,10 +1218,13 @@ void MathMod::CreateShaderProgram()
             attribute vec3 vertexPosition;
             attribute vec3 vertexNormal;
             attribute vec4 vertexColor;
+            attribute vec2 vertexUV;
             // varyings (output)
             varying vec3 esVertex, esNormal;
             varying vec4 color;
             varying vec4 v_position;
+            varying vec2 v_uv;
+            varying vec3 v_objectPos;
             void main()
             {
                 // One model-view transform per vertex: reused for the varying and
@@ -1205,6 +1235,8 @@ void MathMod::CreateShaderProgram()
                 esNormal = vec3(matrixNormal * vec4(vertexNormal, 1.0));
 //esNormal = vec3(matrixNormal * vec4(vertexNormal, 0.0));
                 color = vertexColor;
+                v_uv = vertexUV;
+                v_objectPos = vertexPosition;
                 if(glFrontFacing_1 == 0)
                 {
                     v_position = -mvPosition;
@@ -1290,10 +1322,15 @@ void MathMod::CreateShaderProgram()
             uniform int drawgridColor;
             uniform float shininess;
             uniform int glFrontFacing_2;
+            uniform sampler2D imageTexture;
+            uniform int useImageTexture;
+            uniform int imageTextureProjection;
             // varyings
             varying vec3 esVertex, esNormal;
             varying vec4 color;
             varying vec4 v_position;
+            varying vec2 v_uv;
+            varying vec3 v_objectPos;
 
             // All components are in the range [0…1], including hue.
             vec3 hsv2rgb(vec3 c)
@@ -1359,6 +1396,26 @@ void MathMod::CreateShaderProgram()
                 }
                 if(hsvactive == 1)
                     color1 = vec4(hsv2rgb(color1.xyz), color1.w);
+                // Image-as-texture: sample the image. Grid-color draws
+                // (wireframes) keep the grid color instead of the image.
+                if(useImageTexture == 1 && drawgridColor == 0)
+                {
+                    vec2 texUV = v_uv;
+                    if(imageTextureProjection == 1)
+                    {
+                        // Spherical projection: equirectangular mapping of the
+                        // object-space position (object is centered at the origin).
+                        float len = length(v_objectPos);
+                        if(len > 1e-6)
+                        {
+                            vec3 p = v_objectPos / len;
+                            float theta = atan(p.y, p.x);           // longitude: -pi..pi
+                            float phi = acos(clamp(p.z, -1.0, 1.0)); // latitude: 0..pi
+                            texUV = vec2(theta / (2.0 * 3.141592653589793) + 0.5, phi / 3.141592653589793);
+                        }
+                    }
+                    color1 = texture2D(imageTexture, texUV);
+                }
                 vec3 view = normalize(-esVertex);
                 vec3 halfv = normalize(light + view);
 
@@ -1539,6 +1596,11 @@ void MathMod::CreateShaderProgram()
     attribVertexPosition             = glGetAttribLocation(shaderprogramId, "vertexPosition");
     attribVertexNormal               = glGetAttribLocation(shaderprogramId, "vertexNormal");
     attribVertexColor                = glGetAttribLocation(shaderprogramId, "vertexColor");
+    attribVertexUV                   = glGetAttribLocation(shaderprogramId, "vertexUV");
+    uniformImageTexture              = glGetUniformLocation(shaderprogramId, "imageTexture");
+    uniformUseImageTexture           = glGetUniformLocation(shaderprogramId, "useImageTexture");
+    uniformImageTextureProjection    = glGetUniformLocation(shaderprogramId, "imageTextureProjection");
+    glUniform1i(uniformUseImageTexture, 0);
     glUniform4fv(uniformLightPosition, 1, lightPosition);
     glUniform4fv(uniformLightAmbient, 1, lightAmbient);
     glUniform4fv(uniformLightDiffuse, 1, lightDiffuse);
@@ -1926,11 +1988,74 @@ void MathMod::plan()
     glUniform1i(uniformThereisRGBA, 1);
 }
 
+void MathMod::RebuildImageTextureUVs(ObjectProperties *scene)
+{
+    uvCoords.clear();
+    if (scene == nullptr)
+        return;
+    const uint meshVerts = scene->VertxNumber;
+    // The UV array must always be in-bounds for the full vertex array (the
+    // vertexUV attribute is enabled for every draw). Parametric surfaces copy
+    // their per-vertex UVs; isosurfaces use a flat planar projection of the
+    // (object-space) vertex positions, normalized to [0,1] by the vertex
+    // bounding box (orthographic projection onto the XY plane).
+    const bool isParametric = (scene->typedrawing == -1);
+    const float *src = (isParametric && ParObjet != nullptr) ? ParObjet->uvCoords.data() : nullptr;
+    const size_t srcCount = (isParametric && ParObjet != nullptr) ? ParObjet->uvCoords.size() : 0;
+    uvCoords.reserve(2 * size_t(meshVerts) + 2 * (12 + 60 + 36));
+    if (isParametric)
+    {
+        for (uint i = 0; i < meshVerts; i++)
+        {
+            if (2 * size_t(i) + 1 < srcCount)
+            {
+                uvCoords.push_back(src[2 * i]);
+                uvCoords.push_back(src[2 * i + 1]);
+            }
+            else
+            {
+                uvCoords.push_back(0.0f);
+                uvCoords.push_back(0.0f);
+            }
+        }
+    }
+    else
+    {
+        float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
+        for (uint i = 0; i < meshVerts; i++)
+        {
+            const float x = scene->ArrayNorVer_localPt[10 * i + 7];
+            const float y = scene->ArrayNorVer_localPt[10 * i + 8];
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+        }
+        const float rangeX = maxX - minX;
+        const float rangeY = maxY - minY;
+        for (uint i = 0; i < meshVerts; i++)
+        {
+            const float x = scene->ArrayNorVer_localPt[10 * i + 7];
+            const float y = scene->ArrayNorVer_localPt[10 * i + 8];
+            const float u = (rangeX > 1e-6f) ? (x - minX) / rangeX : 0.5f;
+            const float v = (rangeY > 1e-6f) ? (y - minY) / rangeY : 0.5f;
+            uvCoords.push_back(u);
+            uvCoords.push_back(v);
+        }
+    }
+    // Reserve space for the cube/axes vertices (UVs are unused for those
+    // draws but the GL buffer must be in-bounds for the full vertex array).
+    for (int k = 0; k < (12 + 60 + 36) * 2; k++)
+        uvCoords.push_back(0.0f);
+}
+
 void MathMod::CopyData(ObjectProperties *scene)
 {
     static int firstaction=0;
     static uint previousVertxNumber=0;
     static uint previousPolyNumberNbPolygnNbVertexPtMin=0;
+    static uint previousUVVertxNumber=0;
+    RebuildImageTextureUVs(scene);
     if(firstaction==0)
     {
         vbo[0]=vbo[1]=0;
@@ -1953,6 +2078,14 @@ void MathMod::CopyData(ObjectProperties *scene)
         glVertexAttribPointer(attribVertexPosition, 3, GL_FLOAT, false, 10*sizeof( GL_FLOAT), (void*)vOffset);
         glVertexAttribPointer(attribVertexColor,4, GL_FLOAT, false, 10*sizeof( GL_FLOAT), (void*)cOffset);
         glVertexAttribPointer(attribVertexNormal, 3, GL_FLOAT, false, 10*sizeof( GL_FLOAT), (void*)nOffset);
+        // Image-as-texture UV attribute (one (u,v) pair per vertex)
+        glGenBuffers(1, &m_uvVbo);
+        glBindBuffer(GL_ARRAY_BUFFER, m_uvVbo);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(GL_FLOAT)*(int)uvCoords.size(), uvCoords.empty()?nullptr:uvCoords.data(), GL_STATIC_DRAW);
+        glEnableVertexAttribArray(attribVertexUV);
+        glVertexAttribPointer(attribVertexUV, 2, GL_FLOAT, false, 2*sizeof(GL_FLOAT), (void*)0);
+        glBindBuffer(GL_ARRAY_BUFFER, vbo[0]);
+        previousUVVertxNumber = scene->VertxNumber;
         previousVertxNumber = scene->VertxNumber;
         previousPolyNumberNbPolygnNbVertexPtMin = (scene->PolyNumber + scene->NbPolygnNbVertexPtMinSize);
         firstaction++;
@@ -1983,6 +2116,190 @@ void MathMod::CopyData(ObjectProperties *scene)
             glBufferSubData(GL_ELEMENT_ARRAY_BUFFER,0, sizeof(GLuint)*(scene->PolyNumber + scene->NbPolygnNbVertexPtMinSize), scene->PolyIndices_localPt);
             previousPolyNumberNbPolygnNbVertexPtMin =  (scene->PolyNumber + scene->NbPolygnNbVertexPtMinSize);
         }
+
+        // Image-as-texture UV buffer: re-allocate when the mesh grew,
+        // otherwise update in place (same pattern as the vertex buffer).
+        glBindBuffer(GL_ARRAY_BUFFER, m_uvVbo);
+        if ((scene->VertxNumber > previousUVVertxNumber) && (scene->VertxNumber > 0))
+        {
+            glBufferData(GL_ARRAY_BUFFER, sizeof(GL_FLOAT)*(int)uvCoords.size(), uvCoords.empty()?nullptr:uvCoords.data(), GL_STATIC_DRAW);
+        }
+        else
+        {
+            glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(GL_FLOAT)*(int)uvCoords.size(), uvCoords.empty()?nullptr:uvCoords.data());
+        }
+        glBindBuffer(GL_ARRAY_BUFFER, vbo[0]);
+        previousUVVertxNumber = scene->VertxNumber;
+    }
+}
+
+bool MathMod::LoadImageTexture(const QString &path, uint component)
+{
+    if (component >= m_imageTextureComponents.size())
+        return false;
+    QImage img(path);
+    if (img.isNull())
+        return false;   // file not loadable: keep the previous image
+    auto &slot = m_imageTextureComponents[component];
+    slot.image = img.convertToFormat(QImage::Format_RGBA8888);
+    slot.path = path;
+    slot.dirty = true;
+    // The old GL texture handle is reused on upload; reset the dirty flag only
+    // once the image is uploaded.
+    imageTextureEnabled = true;
+    // Detect whether the image carries transparent pixels so the surface is
+    // treated as transparent (back-to-front sorted) when it does.
+    slot.hasAlpha = false;
+    const int width = slot.image.width();
+    const int height = slot.image.height();
+    if (width > 0 && height > 0)
+    {
+        const int stride = slot.image.bytesPerLine();
+        const uchar *bits = slot.image.constBits();
+        for (int y = 0; y < height && !slot.hasAlpha; y++)
+        {
+            const uchar *row = bits + size_t(y) * stride;
+            for (int x = 0; x < width; x++)
+            {
+                if (row[x * 4 + 3] < 255)
+                {
+                    slot.hasAlpha = true;
+                    break;
+                }
+            }
+        }
+    }
+    update();
+    return true;
+}
+
+void MathMod::ClearImageTexture(uint component)
+{
+    if (component >= m_imageTextureComponents.size())
+        return;
+    auto &slot = m_imageTextureComponents[component];
+    // The GL texture handle is intentionally kept (it is deleted lazily in
+    // EnsureImageTextureUploaded(), which runs with a current GL context).
+    slot.dirty = false;
+    slot.hasAlpha = false;
+    slot.path.clear();
+    slot.image = QImage();
+    update();
+}
+
+void MathMod::EnableImageTexture(bool enabled)
+{
+    imageTextureEnabled = enabled && HasImageTexture();
+    update();
+}
+
+void MathMod::ResizeImageTextureComponents(uint count)
+{
+    if (count < m_imageTextureComponents.size())
+    {
+        // Drop the excess slots. Their GL textures are kept alive until the
+        // next EnsureImageTextureUploaded() call (GL context available there).
+        for (uint i = count; i < m_imageTextureComponents.size(); i++)
+        {
+            if (m_imageTextureComponents[i].glTexture != 0)
+                m_imageTexturePendingDeletes.push_back(m_imageTextureComponents[i].glTexture);
+        }
+        m_imageTextureComponents.resize(count);
+        return;
+    }
+    while (m_imageTextureComponents.size() < count)
+        m_imageTextureComponents.push_back(ImageTextureComponent());
+}
+
+void MathMod::BindImageTextureForComponent(uint component)
+{
+    if (imageTextureEnabled && component < m_imageTextureComponents.size())
+    {
+        const auto &slot = m_imageTextureComponents[component];
+        if (!slot.image.isNull() && slot.glTexture != 0)
+        {
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, slot.glTexture);
+            glUniform1i(uniformImageTexture, 0);
+            glUniform1i(uniformUseImageTexture, 1);
+            glUniform1i(uniformImageTextureProjection, imageTextureProjection);
+            return;
+        }
+    }
+    glUniform1i(uniformUseImageTexture, 0);
+}
+
+bool MathMod::HasImageTexture() const
+{
+    for (const auto &slot : m_imageTextureComponents)
+        if (!slot.image.isNull())
+            return true;
+    return false;
+}
+
+bool MathMod::AnyImageTextureHasAlpha() const
+{
+    for (const auto &slot : m_imageTextureComponents)
+        if (slot.hasAlpha)
+            return true;
+    return false;
+}
+
+bool MathMod::IsComponentTextured(uint component) const
+{
+    if (!imageTextureEnabled || component >= m_imageTextureComponents.size())
+        return false;
+    const auto &slot = m_imageTextureComponents[component];
+    return !slot.image.isNull() && slot.glTexture != 0;
+}
+
+QString MathMod::ImageTexturePathForComponent(uint component) const
+{
+    if (component >= m_imageTextureComponents.size())
+        return QString();
+    return m_imageTextureComponents[component].path;
+}
+
+void MathMod::SetImageTextureProjection(int projection)
+{
+    imageTextureProjection = (projection == 1) ? 1 : 0;
+    update();
+}
+
+void MathMod::EnsureImageTextureUploaded()
+{
+    // Upload the images to the GPU lazily so the upload happens with a current
+    // GL context (draw() is called from paintGL()). Each image is re-uploaded
+    // only when it changed (dirty flag).
+    for (GLuint pending : m_imageTexturePendingDeletes)
+        glDeleteTextures(1, &pending);
+    m_imageTexturePendingDeletes.clear();
+    for (auto &slot : m_imageTextureComponents)
+    {
+        if (slot.image.isNull())
+        {
+            if (slot.glTexture != 0)
+            {
+                glDeleteTextures(1, &slot.glTexture);
+                slot.glTexture = 0;
+            }
+            continue;
+        }
+        if (!slot.dirty && slot.glTexture != 0)
+            continue;
+        if (slot.glTexture == 0)
+            glGenTextures(1, &slot.glTexture);
+        glBindTexture(GL_TEXTURE_2D, slot.glTexture);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, slot.image.bytesPerLine() / 4);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, slot.image.width(), slot.image.height(),
+                     0, GL_RGBA, GL_UNSIGNED_BYTE, slot.image.bits());
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        slot.dirty = false;
     }
 }
 
@@ -1990,6 +2307,18 @@ void MathMod::draw(ObjectProperties *scene)
 {
     if(!PutObjectInsideCubeOk)
         return;
+
+    // Keep the per-component image-texture slots in sync with the scene:
+    // grow with empty slots, or drop slots (and their images) when the
+    // script now has fewer components.
+    uint totalComponents = 0;
+    for (uint i = 0; i < scene->componentsinfos.NbComponentsType.size(); i++)
+        totalComponents += scene->componentsinfos.NbComponentsType[i];
+    ResizeImageTextureComponents(totalComponents);
+
+    // Ensure the images are uploaded (GL context available here). The
+    // useImageTexture uniform is reset after glUseProgram below.
+    EnsureImageTextureUploaded();
 
     const bool meshChanged = scene->componentsinfos.Interleave;
     if (meshChanged)
@@ -2008,6 +2337,9 @@ void MathMod::draw(ObjectProperties *scene)
         minTopoTypeDrawing = 0;
     }
     glUseProgram(shaderprogramId);
+    // The image texture uniform starts disabled for the frame; DrawPariso
+    // enables it per component (per image) for the surface fill.
+    glUniform1i(uniformUseImageTexture, 0);
     // clear buffer
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     // set modelview matrix
@@ -2082,6 +2414,10 @@ void MathMod::draw(ObjectProperties *scene)
                 transparent = true;
                 break;
             }
+    // An image texture with transparent pixels makes the surface transparent
+    // too (back-to-front sorted), independent of the vertex/front/back colors.
+    if (!transparent && imageTextureEnabled && AnyImageTextureHasAlpha())
+        transparent = true;
     bool indicesResorted = false;
     if (transparent)
     {

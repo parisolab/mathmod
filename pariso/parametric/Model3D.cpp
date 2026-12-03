@@ -1800,6 +1800,8 @@ uint Par3D::CNDCalculation(uint & NbTriangleIsoSurfaceTmp, struct ComponentInfos
                         Alfa += 1;
                     }
                 }
+                // Number of Bprime steps (fraction of the A->B segment travelled)
+                const uint AlfaB = Alfa;
                 /// Cprime
                 Cprime[0] = double(NormVertexTabVector[10*Aindex+7]);
                 Cprime[1] = double(NormVertexTabVector[10*Aindex+8]);
@@ -1854,6 +1856,25 @@ uint Par3D::CNDCalculation(uint & NbTriangleIsoSurfaceTmp, struct ComponentInfos
                 NormVertexTabVector.push_back(float(Cprime[0]));
                 NormVertexTabVector.push_back(float(Cprime[1]));
                 NormVertexTabVector.push_back(float(Cprime[2]));
+                // Image-as-texture UVs for the two clipping vertices. Bprime sits
+                // along the A->B segment (AlfaB steps of (B-A)/20) and Cprime along
+                // the A->C segment (Alfa steps of (C-A)/20), so the UVs are linearly
+                // interpolated between the parents.
+                if (uvCoords.size() >= 2 * (uint(Cindex) + 1))
+                {
+                    const float uA = uvCoords[2 * Aindex];
+                    const float vA = uvCoords[2 * Aindex + 1];
+                    const float uB = uvCoords[2 * Bindex];
+                    const float vB = uvCoords[2 * Bindex + 1];
+                    const float uC = uvCoords[2 * Cindex];
+                    const float vC = uvCoords[2 * Cindex + 1];
+                    const float fracB = float(AlfaB) / 20.0f;
+                    const float fracC = float(Alfa) / 20.0f;
+                    uvCoords.push_back(uA + fracB * (uB - uA));
+                    uvCoords.push_back(vA + fracB * (vB - vA));
+                    uvCoords.push_back(uA + fracC * (uC - uA));
+                    uvCoords.push_back(vA + fracC * (vC - vA));
+                }
                 NbVertexTmp += 2;
                 //***********
                 //Add triangles:
@@ -2255,6 +2276,11 @@ void  Par3D::ParamBuild(
     componentsPt->ParametricGrid.clear();
     clear(components);
     components->ParisoCondition = componentsPt->ParisoCondition;
+    // Fresh build vs. morph-continuation (vertices are preserved and only the
+    // current component is re-evaluated in place). UV coordinates are only
+    // rebuilt/re-appended on a fresh build; in the continuation case the
+    // existing uvCoords entries are preserved.
+    const bool freshBuild = !(componentsPt->pariso && componentsPt->ParisoCurrentComponentIndex>0);
     if(((componentsPt->pariso && componentsPt->ParisoCurrentComponentIndex>0)))
     {
         NbVertexTmp = uint(NormVertexTabVector.size()/10);
@@ -2274,6 +2300,7 @@ void  Par3D::ParamBuild(
         NormVertexTabVector.clear();
         IndexPolyTabVector.clear();
         IndexPolyTabMinVector.clear();
+        uvCoords.clear();
     }
     ExtraDimensionVector.clear(); // capacity is re-used by the resize below
     components->NbComponentsType.push_back(masterthread->componentsNumber);
@@ -2338,6 +2365,26 @@ void  Par3D::ParamBuild(
         components->ParisoTriangle.push_back(6*NextPosition); //save the starting position of this component
         Nbply= ((Ugrid-CutU)*(Vgrid-CutV)==0)? 0:(Ugrid  - CutU -1)*(Vgrid - CutV -1);
         components->ParisoTriangle.push_back(2*Nbply); //save the number of Polygones of this component
+
+        // Image-as-texture UVs for this component's grid vertices. Vertex i of the
+        // grid is indexed as (u_idx)*Vgrid + (v_idx) with u_idx in [0,Ugrid) and
+        // v_idx in [0,Vgrid). Only rebuilt on a fresh build (morph-continuation
+        // preserves the existing uvCoords).
+        if(freshBuild)
+        {
+            const uint compStart = components->ParisoVertex[2 * fctnb];
+            const uint compEnd = components->ParisoVertex[2 * fctnb + 1];
+            for(uint i = compStart; i <= compEnd; i++)
+            {
+                const uint local = i - compStart;
+                const uint u_idx = local / Vgrid;
+                const uint v_idx = local % Vgrid;
+                const float u = (Ugrid > 1) ? float(u_idx) / float(Ugrid - 1) : 0.0f;
+                const float v = (Vgrid > 1) ? float(v_idx) / float(Vgrid - 1) : 0.0f;
+                uvCoords.push_back(u);
+                uvCoords.push_back(v);
+            }
+        }
 
         NextPosition   += Nbply;
         NbVertexTmp    += (Ugrid)*(Vgrid);

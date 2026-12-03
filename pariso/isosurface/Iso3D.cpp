@@ -1100,6 +1100,7 @@ ErrorMessage IsoMasterThread::ParserIso()
             if((UsedFunct[i*FunctSize+j]=(ImplicitStructs[i].fxyz.find(FunctNames[j]) != std::string::npos)))
             {
                 implicitFunctionParser[i].AddFunction(FunctNames[j], Fct[j]);
+                // No verification if CND active ?
                 ParisoConditionParser[i].AddFunction(FunctNames[j], Fct[j]);
             }
         }
@@ -1589,6 +1590,7 @@ void Iso3D::IsoBuild (
             // Recalculate some tables values:
             ReinitVarTablesWhenMorphActiv(fctnb);
         }
+
         masterthread->start();
         for(uint nbthreads=0; nbthreads+1 < WorkerThreadsNumber; nbthreads++)
             workerthreads[nbthreads].start();

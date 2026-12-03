@@ -66,6 +66,9 @@ DrawingOptions::~DrawingOptions()
 DrawingOptions::DrawingOptions(QWidget *parent) : QMainWindow(parent)
 {
     ui.setupUi(this);
+    // Populate the image-texture projection combo once (Flat = current behavior).
+    ui.comboBoxImageProjection->addItem("Flat");
+    ui.comboBoxImageProjection->addItem("Spherical");
     IndexcurrentComponent = -1;
     IsolistItemRef = nullptr;
     select.selectedoptions.showall = false;
@@ -408,6 +411,7 @@ void DrawingOptions::UpdatePar4DModelDetailsPage(TreeStruct &currentstruct)
     ui.ParamComponent_2->insertItems(0, currentstruct.Component);
     ui.stackedProperties->setCurrentIndex(3);
     UpdateDescription(0, PAR_4D_TYPE, currentstruct);
+    UpdateImageTextureComponentCombo();
 }
 
 void DrawingOptions::UpdatePar3DModelDetailsPage(TreeStruct &currentstruct)
@@ -420,6 +424,7 @@ void DrawingOptions::UpdatePar3DModelDetailsPage(TreeStruct &currentstruct)
     ui.ShowParComp->setChecked(true);
     ui.ShowParComp->setText("Show");
     UpdateDescription(0, PAR_TYPE, currentstruct);
+    UpdateImageTextureComponentCombo();
 }
 
 void DrawingOptions::UpdateIsoModelDetailsPage(TreeStruct &currentstruct)
@@ -432,6 +437,7 @@ void DrawingOptions::UpdateIsoModelDetailsPage(TreeStruct &currentstruct)
     ui.ShowIsoComp->setChecked(true);
     ui.ShowIsoComp->setText("Show");
     UpdateDescription(0, ISO_TYPE, currentstruct);
+    UpdateImageTextureComponentCombo();
 }
 
 void DrawingOptions::UpdateScriptEditorAndTreeObject()
@@ -4641,6 +4647,97 @@ void DrawingOptions::on_pushButton_5_clicked()
         on_comboBoxPigment_activated(ui.comboBoxPigment->currentIndex());
     }
 }
+
+void DrawingOptions::on_checkBoxImageTexture_toggled(bool checked)
+{
+    if (checked)
+    {
+        // No image loaded yet: ask the user for one.
+        if (!MathmodRef->HasImageTexture())
+        {
+            ui.checkBoxImageTexture->setChecked(false);
+            on_pushButtonChooseImage_clicked();
+            return;
+        }
+        MathmodRef->EnableImageTexture(true);
+    }
+    else
+    {
+        MathmodRef->EnableImageTexture(false);
+    }
+}
+
+void DrawingOptions::on_pushButtonChooseImage_clicked()
+{
+    if (ui.comboBoxImageTextureComponent->count() <= 0)
+        return;
+    QString fileName = QFileDialog::getOpenFileName(
+        this,
+        "Choose Image Texture",
+        "",
+        "Images (*.png *.jpg *.jpeg *.bmp *.gif *.ppm *.pgm *.pbm *.pam *.pnm *.pfm *.psd *.svg);;All files (*)");
+    if (fileName.isEmpty())
+        return;
+    uint component = uint(ui.comboBoxImageTextureComponent->currentIndex());
+    if (!MathmodRef->LoadImageTexture(fileName, component))
+        return;   // file not loadable: keep the previous image
+    ui.labelImageTexturePath->setText(MathmodRef->ImageTexturePathForComponent(component));
+    ui.checkBoxImageTexture->setChecked(true);
+}
+
+void DrawingOptions::on_pushButtonClearImage_clicked()
+{
+    if (ui.comboBoxImageTextureComponent->count() <= 0)
+        return;
+    uint component = uint(ui.comboBoxImageTextureComponent->currentIndex());
+    MathmodRef->ClearImageTexture(component);
+    if (!MathmodRef->HasImageTexture())
+        ui.checkBoxImageTexture->setChecked(false);
+    const QString path = MathmodRef->ImageTexturePathForComponent(component);
+    ui.labelImageTexturePath->setText(path.isEmpty() ? "(no image)" : path);
+}
+
+void DrawingOptions::on_comboBoxImageProjection_activated(int index)
+{
+    MathmodRef->SetImageTextureProjection(index);
+}
+
+void DrawingOptions::on_comboBoxImageTextureComponent_currentIndexChanged(int index)
+{
+    if (index < 0)
+    {
+        ui.labelImageTexturePath->setText("");
+        return;
+    }
+    const QString path = MathmodRef->ImageTexturePathForComponent(uint(index));
+    ui.labelImageTexturePath->setText(path.isEmpty() ? "(no image)" : path);
+}
+
+void DrawingOptions::UpdateImageTextureComponentCombo()
+{
+    // Build the global list of component names for the current script (the
+    // same order as the componentsinfos.NbComponentsType entries).
+    QStringList names;
+    if (MathmodRef->RootObjet.CurrentJsonObject["ParIso"].isArray())
+    {
+        for (const auto &ts : MathmodRef->RootObjet.CurrentParisoTreestruct)
+            names.append(ts.Component);
+    }
+    else
+    {
+        names.append(MathmodRef->RootObjet.CurrentTreestruct.Component);
+    }
+    const int previous = ui.comboBoxImageTextureComponent->currentIndex();
+    ui.comboBoxImageTextureComponent->clear();
+    ui.comboBoxImageTextureComponent->addItems(names);
+    if (previous >= 0 && previous < names.size())
+        ui.comboBoxImageTextureComponent->setCurrentIndex(previous);
+    else
+        ui.comboBoxImageTextureComponent->setCurrentIndex(names.size() > 0 ? 0 : -1);
+    MathmodRef->ResizeImageTextureComponents(uint(names.size()));
+    on_comboBoxImageTextureComponent_currentIndexChanged(ui.comboBoxImageTextureComponent->currentIndex());
+}
+
 void DrawingOptions::on_C1ScrollBar_valueChanged(int val)
 {
     CScrollBar_valueChanged(val, 0);

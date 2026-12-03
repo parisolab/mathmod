@@ -33,6 +33,7 @@
 #include <QTimer>
 #include <math.h>
 #include <qpixmap.h>
+#include <QImage>
 #include <qthread.h>
 #include <stdlib.h>
 #include "../json_parser/parisodef.h"
@@ -207,6 +208,32 @@ public:
     GLint attribVertexNormal;
     GLint attribVertexColor;
     GLint attribVertexTexCoord;
+    GLint attribVertexUV;
+    // Image-as-texture state (parametric surfaces and isosurfaces, one image
+    // per component): the image is stored as a QImage and uploaded to the GPU
+    // lazily (in draw()) once the GL context is available. m_uvVbo holds one
+    // (u,v) pair per vertex.
+    struct ImageTextureComponent
+    {
+        QImage image;
+        QString path;
+        GLuint glTexture = 0;
+        bool dirty = false;
+        bool hasAlpha = false;
+    };
+    std::vector<ImageTextureComponent> m_imageTextureComponents;
+    // GL textures of dropped slots, deleted lazily in EnsureImageTextureUploaded().
+    std::vector<GLuint> m_imageTexturePendingDeletes;
+    GLuint m_uvVbo = 0;
+    std::vector<float> uvCoords;
+    GLint uniformImageTexture = -1;
+    GLint uniformUseImageTexture = -1;
+    bool imageTextureEnabled = false;
+    // Image-texture projection: 0 = FLAT (parametric UVs, or a planar
+    // projection of the vertex positions for isosurfaces), 1 = SPHERICAL
+    // (equirectangular mapping from the object-space position).
+    int imageTextureProjection = 0;
+    GLint uniformImageTextureProjection = -1;
     QVector2D mousePressPosition;
     qreal angularSpeed = 0;
     // Middle-button camera-pan state: pressing the middle button and dragging
@@ -262,6 +289,22 @@ public:
     void ParisoObjectProcess();
     void Initparametricpage();
     void updateGL();
+    // Image-as-texture (parametric surfaces and isosurfaces, one image per
+    // component): load/clear/toggle and lazy GPU upload of the images. The UV
+    // array is built from the mesh and uploaded to m_uvVbo on every mesh
+    // change (in CopyData).
+    void ResizeImageTextureComponents(uint count);
+    bool LoadImageTexture(const QString &path, uint component);
+    void ClearImageTexture(uint component);
+    void EnableImageTexture(bool enabled);
+    void EnsureImageTextureUploaded();
+    void RebuildImageTextureUVs(ObjectProperties *scene);
+    void SetImageTextureProjection(int projection);
+    void BindImageTextureForComponent(uint component);
+    bool HasImageTexture() const;
+    bool AnyImageTextureHasAlpha() const;
+    bool IsComponentTextured(uint component) const;
+    QString ImageTexturePathForComponent(uint component) const;
 public slots:
     void fill();
     void draw_norm_clicked();
