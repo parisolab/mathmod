@@ -756,6 +756,15 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
         return out;
     }
 
+    if (action == "deselect_component")
+    {
+        // Clear the compound selection: the yellow mesh lines disappear and
+        // the colors/image-texture compound combos revert to the default.
+        win->deselectCompoundSelection();
+        out["status"] = "ok";
+        return out;
+    }
+
     if (action == "toggle_component_visibility")
     {
         // A model's top-level object carries exactly one surface block
@@ -924,6 +933,7 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
                                "toggle_bounding_box", "render_mode",
                                "toggle_uv", "toggle_uv4d", "undo", "redo",
                                "clear_history", "select_component",
+                               "deselect_component",
                                "toggle_component_visibility",
                                "apply_slider_set", "set_iso_grid",
                                "set_param_grid", "reset_t", "set_scale",
