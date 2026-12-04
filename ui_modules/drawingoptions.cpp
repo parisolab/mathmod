@@ -412,6 +412,7 @@ void DrawingOptions::UpdatePar4DModelDetailsPage(TreeStruct &currentstruct)
     ui.stackedProperties->setCurrentIndex(3);
     UpdateDescription(0, PAR_4D_TYPE, currentstruct);
     UpdateImageTextureComponentCombo();
+    UpdateColorComponentCombo();
 }
 
 void DrawingOptions::UpdatePar3DModelDetailsPage(TreeStruct &currentstruct)
@@ -425,6 +426,7 @@ void DrawingOptions::UpdatePar3DModelDetailsPage(TreeStruct &currentstruct)
     ui.ShowParComp->setText("Show");
     UpdateDescription(0, PAR_TYPE, currentstruct);
     UpdateImageTextureComponentCombo();
+    UpdateColorComponentCombo();
 }
 
 void DrawingOptions::UpdateIsoModelDetailsPage(TreeStruct &currentstruct)
@@ -438,6 +440,7 @@ void DrawingOptions::UpdateIsoModelDetailsPage(TreeStruct &currentstruct)
     ui.ShowIsoComp->setText("Show");
     UpdateDescription(0, ISO_TYPE, currentstruct);
     UpdateImageTextureComponentCombo();
+    UpdateColorComponentCombo();
 }
 
 void DrawingOptions::UpdateScriptEditorAndTreeObject()
@@ -3336,17 +3339,17 @@ void DrawingOptions::onblue_2valueChanged(int value)
 
 void DrawingOptions::on_red_ParIso_valueChanged(int value)
 {
-    MathmodRef->red(value, IndexcurrentComponent);
+    MathmodRef->red(value, ui.comboBoxColorComponent->currentIndex());
 }
 
 void DrawingOptions::on_green_ParIso_valueChanged(int value)
 {
-    MathmodRef->green(value, IndexcurrentComponent);
+    MathmodRef->green(value, ui.comboBoxColorComponent->currentIndex());
 }
 
 void DrawingOptions::on_blue_ParIso_valueChanged(int value)
 {
-    MathmodRef->blue(value, IndexcurrentComponent);
+    MathmodRef->blue(value, ui.comboBoxColorComponent->currentIndex());
 }
 
 void DrawingOptions::removeat(int idx, QJsonObject& QObj, QString str)
@@ -4570,10 +4573,98 @@ void DrawingOptions::on_pushButton_4_clicked()
 void DrawingOptions::on_color_5_activated(int index)
 {
     MathmodRef->colorstypeParIso(index);
+    RefreshColorSliders();
 }
 void DrawingOptions::on_transparent_ParIso_valueChanged(int value)
 {
-    MathmodRef->transparency(value, IndexcurrentComponent);
+    MathmodRef->transparency(value, ui.comboBoxColorComponent->currentIndex());
+}
+
+void DrawingOptions::RefreshColorSliders()
+{
+    // Refresh the Colors tab sliders from the stored colors of the selected
+    // component (or the global grid/background color when Grid/BackGround is
+    // the selected target).
+    const int index = ui.comboBoxColorComponent->currentIndex();
+    const int colortype = ui.color_5->currentIndex();
+    auto &scene = MathmodRef->LocalScene;
+    float r = 0.0f, g = 0.0f, b = 0.0f, t = 1.0f;
+    if (colortype == 0) // Front Surface (per component)
+    {
+        if (index < 0 || index >= 100)
+            return;
+        int base = index * 4;
+        r = scene.frontcols[base + 0];
+        g = scene.frontcols[base + 1];
+        b = scene.frontcols[base + 2];
+        t = scene.frontcols[base + 3];
+    }
+    else if (colortype == 1) // Back Surface (per component)
+    {
+        if (index < 0 || index >= 100)
+            return;
+        int base = index * 4;
+        r = scene.backcols[base + 0];
+        g = scene.backcols[base + 1];
+        b = scene.backcols[base + 2];
+        t = scene.backcols[base + 3];
+    }
+    else if (colortype == 2) // Grid (global)
+    {
+        r = scene.gridcol[0];
+        g = scene.gridcol[1];
+        b = scene.gridcol[2];
+        t = scene.gridcol[3];
+    }
+    else // BackGround (global)
+    {
+        r = scene.groundcol[0];
+        g = scene.groundcol[1];
+        b = scene.groundcol[2];
+        t = scene.groundcol[3];
+    }
+    ui.red_ParIso->blockSignals(true);
+    ui.green_ParIso->blockSignals(true);
+    ui.blue_ParIso->blockSignals(true);
+    ui.transparent_ParIso->blockSignals(true);
+    ui.red_ParIso->setValue(int(r * 255.0f + 0.5f));
+    ui.green_ParIso->setValue(int(g * 255.0f + 0.5f));
+    ui.blue_ParIso->setValue(int(b * 255.0f + 0.5f));
+    ui.transparent_ParIso->setValue(int(t * 255.0f + 0.5f));
+    ui.red_ParIso->blockSignals(false);
+    ui.green_ParIso->blockSignals(false);
+    ui.blue_ParIso->blockSignals(false);
+    ui.transparent_ParIso->blockSignals(false);
+}
+
+void DrawingOptions::on_comboBoxColorComponent_currentIndexChanged(int index)
+{
+    RefreshColorSliders();
+}
+
+void DrawingOptions::UpdateColorComponentCombo()
+{
+    // Build the global list of component names for the current script (the
+    // same order as the componentsinfos.NbComponentsType entries and the
+    // image-texture component combo).
+    QStringList names;
+    if (MathmodRef->RootObjet.CurrentJsonObject["ParIso"].isArray())
+    {
+        for (const auto &ts : MathmodRef->RootObjet.CurrentParisoTreestruct)
+            names.append(ts.Component);
+    }
+    else
+    {
+        names.append(MathmodRef->RootObjet.CurrentTreestruct.Component);
+    }
+    const int previous = ui.comboBoxColorComponent->currentIndex();
+    ui.comboBoxColorComponent->clear();
+    ui.comboBoxColorComponent->addItems(names);
+    if (previous >= 0 && previous < names.size())
+        ui.comboBoxColorComponent->setCurrentIndex(previous);
+    else
+        ui.comboBoxColorComponent->setCurrentIndex(names.size() > 0 ? 0 : -1);
+    RefreshColorSliders();
 }
 void DrawingOptions::on_comboBoxTexture_activated(int index)
 {

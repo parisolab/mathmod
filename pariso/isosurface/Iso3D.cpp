@@ -1468,6 +1468,9 @@ void Iso3D::copycomponent(struct ComponentInfos* copy, struct ComponentInfos* or
     copy->NbTrianglesNoCND            = origin->NbTrianglesNoCND;
     copy->NbTrianglesNotVerifyCND     = origin->NbTrianglesNotVerifyCND;
     copy->NbTrianglesBorderCND        = origin->NbTrianglesBorderCND;
+    copy->NbTrianglesNoCND_perComp     = origin->NbTrianglesNoCND_perComp;
+    copy->NbTrianglesVerifyCND_perComp = origin->NbTrianglesVerifyCND_perComp;
+    copy->NbTrianglesNotVerifyCND_perComp = origin->NbTrianglesNotVerifyCND_perComp;
     for(int i=0; i<2; i++)
     {
         copy->NoiseParam[i]  = origin->NoiseParam[i];
@@ -2183,6 +2186,26 @@ uint Iso3D::CNDCalculation(uint & NbTriangleIsoSurfaceTmp, struct ComponentInfos
         NewIndexPolyTabVector.reserve(3*NbTriangleIsoSurfaceTmp); // exact final size
         uint k, l, M, N;
         k = l = M = N = 0;
+        // Per-component triangle counts per CND block (indexed [comp]). Used to
+        // draw each component with its own colors/texture. Border triangles are
+        // left uniform (drawn as line loops) so no per-component count is kept.
+        const uint lastType = uint(comp->NbComponentsType.size() - 1);
+        const uint nbCmp = comp->NbComponentsType[lastType];
+        std::vector<uint> perCompNoCND(nbCmp, 0);
+        std::vector<uint> perCompVerify(nbCmp, 0);
+        std::vector<uint> perCompNotVerify(nbCmp, 0);
+        // Component of a triangle: use the first vertex that resolves to a
+        // valid component (clipping vertices do not resolve via CNDtoUse).
+        auto componentOfTriangle = [&](uint tri) -> uint
+        {
+            for (uint v = 0; v < 3; v++)
+            {
+                uint c = CNDtoUse(IndexPolyTabVector[3 * tri + v], comp);
+                if (c < nbCmp)
+                    return c;
+            }
+            return 0;
+        };
 
         // In case we have a ParIso object, this will save the triangle arrangement for the parametric CND
         for(uint i=0; i<starttri; i++)
@@ -2200,6 +2223,7 @@ uint Iso3D::CNDCalculation(uint & NbTriangleIsoSurfaceTmp, struct ComponentInfos
                 NewIndexPolyTabVector.push_back(IndexPolyTabVector[3*i  ]);
                 NewIndexPolyTabVector.push_back(IndexPolyTabVector[3*i+1]);
                 NewIndexPolyTabVector.push_back(IndexPolyTabVector[3*i+2]);
+                perCompNoCND[componentOfTriangle(i)]++;
                 N++;
             }
 
@@ -2209,6 +2233,7 @@ uint Iso3D::CNDCalculation(uint & NbTriangleIsoSurfaceTmp, struct ComponentInfos
                 NewIndexPolyTabVector.push_back(IndexPolyTabVector[3*i  ]);
                 NewIndexPolyTabVector.push_back(IndexPolyTabVector[3*i+1]);
                 NewIndexPolyTabVector.push_back(IndexPolyTabVector[3*i+2]);
+                perCompVerify[componentOfTriangle(i)]++;
                 k++;
             }
 
@@ -2218,6 +2243,7 @@ uint Iso3D::CNDCalculation(uint & NbTriangleIsoSurfaceTmp, struct ComponentInfos
                 NewIndexPolyTabVector.push_back(IndexPolyTabVector[3*i  ]);
                 NewIndexPolyTabVector.push_back(IndexPolyTabVector[3*i+1]);
                 NewIndexPolyTabVector.push_back(IndexPolyTabVector[3*i+2]);
+                perCompNotVerify[componentOfTriangle(i)]++;
                 l++;
             }
 
@@ -2238,6 +2264,9 @@ uint Iso3D::CNDCalculation(uint & NbTriangleIsoSurfaceTmp, struct ComponentInfos
         comp->NbTrianglesVerifyCND.push_back(k);
         comp->NbTrianglesNotVerifyCND.push_back(l);
         comp->NbTrianglesBorderCND.push_back(M);
+        comp->NbTrianglesNoCND_perComp.push_back(perCompNoCND);
+        comp->NbTrianglesVerifyCND_perComp.push_back(perCompVerify);
+        comp->NbTrianglesNotVerifyCND_perComp.push_back(perCompNotVerify);
         comp->ThereisCND.push_back(true);
         // PointVerifyCond / TypeIsoSurfaceTriangleListeCNDVector are freed by their destructors
     }
@@ -2247,6 +2276,9 @@ uint Iso3D::CNDCalculation(uint & NbTriangleIsoSurfaceTmp, struct ComponentInfos
         comp->NbTrianglesVerifyCND.push_back(0);
         comp->NbTrianglesNotVerifyCND.push_back(0);
         comp->NbTrianglesBorderCND.push_back(0);
+        comp->NbTrianglesNoCND_perComp.push_back(std::vector<uint>());
+        comp->NbTrianglesVerifyCND_perComp.push_back(std::vector<uint>());
+        comp->NbTrianglesNotVerifyCND_perComp.push_back(std::vector<uint>());
         comp->ThereisCND.push_back(false);
         for(uint i= startpoint; i < NbVertexTmp; i++)
         {

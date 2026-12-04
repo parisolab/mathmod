@@ -121,8 +121,13 @@ public:
     static std::vector<float>  ExtraDimensionVector;
     // Image-as-texture UVs, 2 floats (u,v) per vertex, parallel to
     // NormVertexTabVector (one pair per grid vertex, plus one pair per
-    // CND-appended clipping vertex). Built in ParamBuild/CNDCalculation.
+    // CND-appended clipping vertex). Built in CalculateColorsPoints.
     std::vector<float> uvCoords;
+    // Per-clipped-triangle parent info, recorded by CNDCalculation and used by
+    // CalculateColorsPoints to interpolate UVs for the two clipping vertices
+    // (Bprime along A->B, Cprime along A->C).
+    struct ClippedUVInfo { uint Aindex, Bindex, Cindex, AlfaB, Alfa; };
+    std::vector<ClippedUVInfo> clippedUVInfos;
 public:
     Par3D(uint nbThreads, uint nbGrid, int *);
     ~Par3D()  override;

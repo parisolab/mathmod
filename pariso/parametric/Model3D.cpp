@@ -1508,6 +1508,52 @@ void Par3D::CalculateColorsPoints(struct ComponentInfos *comp, uint index)
     val[11] = masterthread->stepMorph;
     val[0] = val[1] = val[2] = 0.0;
 
+    // Image-as-texture UVs (grid + clipping vertices). Only built on a fresh
+    // build; the morph-continuation case preserves the existing uvCoords.
+    if (!(comp->pariso && comp->ParisoCurrentComponentIndex > 0))
+    {
+        uint idx = 0;
+        for (uint i = 0; i < comp->NbComponentsType.size() - 1; i++)
+            idx += comp->NbComponentsType[i];
+        const uint nbCmp = comp->NbComponentsType[comp->NbComponentsType.size() - 1];
+        // Grid vertices (one (u,v) pair per grid vertex, per component).
+        for (uint c = 0; c < nbCmp; c++)
+        {
+            const uint compStart = comp->ParisoVertex[2 * (idx + c)];
+            const uint compEnd = comp->ParisoVertex[2 * (idx + c) + 1];
+            const uint ugrid = masterthread->gridnotnull ? masterthread->grid[2 * c] : Ugrid;
+            const uint vgrid = masterthread->gridnotnull ? masterthread->grid[2 * c + 1] : Vgrid;
+            for (uint i = compStart; i <= compEnd; i++)
+            {
+                const uint local = i - compStart;
+                const uint u_idx = local / vgrid;
+                const uint v_idx = local % vgrid;
+                const float u = (ugrid > 1) ? float(u_idx) / float(ugrid - 1) : 0.0f;
+                const float v = (vgrid > 1) ? float(v_idx) / float(vgrid - 1) : 0.0f;
+                uvCoords.push_back(u);
+                uvCoords.push_back(v);
+            }
+        }
+        // Clipping-vertex UVs (Bprime along A->B with AlfaB steps of (B-A)/20,
+        // Cprime along A->C with Alfa steps of (C-A)/20).
+        const uint gridEnd = comp->ParisoVertex[2 * (idx + nbCmp - 1) + 1];
+        for (uint i = gridEnd + 1; i < NbVertexTmp; i++)
+        {
+            const uint j = i - (gridEnd + 1);
+            const ClippedUVInfo &info = clippedUVInfos[j / 2];
+            const bool isBprime = (j % 2 == 0);
+            const float frac = isBprime ? float(info.AlfaB) / 20.0f : float(info.Alfa) / 20.0f;
+            const uint parent = isBprime ? info.Bindex : info.Cindex;
+            const uint aIndex = info.Aindex;
+            const float uA = uvCoords[2 * aIndex];
+            const float vA = uvCoords[2 * aIndex + 1];
+            const float uP = uvCoords[2 * parent];
+            const float vP = uvCoords[2 * parent + 1];
+            uvCoords.push_back(uA + frac * (uP - uA));
+            uvCoords.push_back(vA + frac * (vP - vA));
+        }
+    }
+
     ValCol.resize(masterthread->VRgbtSize);
     if(comp->ThereisRGBA[index] == true &&  comp->NoiseParam[comp->ParisoCurrentComponentIndex].NoiseType == 0)
     {
@@ -1674,6 +1720,9 @@ void Par3D::CalculateColorsPoints(struct ComponentInfos *comp, uint index)
 
 uint Par3D::CNDCalculation(uint & NbTriangleIsoSurfaceTmp, struct ComponentInfos *comp)
 {
+    // Fresh recording of the per-clipped-triangle parent info (only used by
+    // CalculateColorsPoints to build clipping-vertex UVs).
+    clippedUVInfos.clear();
     uint idmx=0;
     for(uint i=0; i < comp->NbComponentsType.size()-1; i++)
         idmx+=comp->NbComponentsType[i];
@@ -1856,25 +1905,11 @@ uint Par3D::CNDCalculation(uint & NbTriangleIsoSurfaceTmp, struct ComponentInfos
                 NormVertexTabVector.push_back(float(Cprime[0]));
                 NormVertexTabVector.push_back(float(Cprime[1]));
                 NormVertexTabVector.push_back(float(Cprime[2]));
-                // Image-as-texture UVs for the two clipping vertices. Bprime sits
-                // along the A->B segment (AlfaB steps of (B-A)/20) and Cprime along
-                // the A->C segment (Alfa steps of (C-A)/20), so the UVs are linearly
-                // interpolated between the parents.
-                if (uvCoords.size() >= 2 * (uint(Cindex) + 1))
-                {
-                    const float uA = uvCoords[2 * Aindex];
-                    const float vA = uvCoords[2 * Aindex + 1];
-                    const float uB = uvCoords[2 * Bindex];
-                    const float vB = uvCoords[2 * Bindex + 1];
-                    const float uC = uvCoords[2 * Cindex];
-                    const float vC = uvCoords[2 * Cindex + 1];
-                    const float fracB = float(AlfaB) / 20.0f;
-                    const float fracC = float(Alfa) / 20.0f;
-                    uvCoords.push_back(uA + fracB * (uB - uA));
-                    uvCoords.push_back(vA + fracB * (vB - vA));
-                    uvCoords.push_back(uA + fracC * (uC - uA));
-                    uvCoords.push_back(vA + fracC * (vC - vA));
-                }
+                // Image-as-texture UVs for the two clipping vertices are built
+                // later in CalculateColorsPoints (Bprime along A->B with AlfaB
+                // steps of (B-A)/20, Cprime along A->C with Alfa steps of (C-A)/20),
+                // so only the parent indices and step counts are recorded here.
+                clippedUVInfos.push_back({Aindex, Bindex, Cindex, AlfaB, uint(Alfa)});
                 NbVertexTmp += 2;
                 //***********
                 //Add triangles:
@@ -1920,6 +1955,26 @@ uint Par3D::CNDCalculation(uint & NbTriangleIsoSurfaceTmp, struct ComponentInfos
         NewIndexPolyTabVector.reserve(3*NbTriangleIsoSurfaceTmp); // exact final size
         uint k, l, M, N;
         k = l = M = N = 0;
+        // Per-component triangle counts per CND block (indexed [comp]). Used to
+        // draw each component with its own colors/texture. Border triangles are
+        // left uniform (drawn as line loops) so no per-component count is kept.
+        const uint lastType = uint(comp->NbComponentsType.size() - 1);
+        const uint nbCmp = comp->NbComponentsType[lastType];
+        std::vector<uint> perCompNoCND(nbCmp, 0);
+        std::vector<uint> perCompVerify(nbCmp, 0);
+        std::vector<uint> perCompNotVerify(nbCmp, 0);
+        // Component of a triangle: use the first vertex that resolves to a
+        // valid component (clipping vertices do not resolve via CNDtoUse).
+        auto componentOfTriangle = [&](uint tri) -> uint
+        {
+            for (uint v = 0; v < 3; v++)
+            {
+                uint c = CNDtoUse(IndexPolyTabVector[3 * tri + v], comp);
+                if (c < nbCmp)
+                    return c;
+            }
+            return 0;
+        };
         // In case we have a ParIso object, this will save the triangle arrangement for the parametric CND
         for(uint i=0; i<starttri; i++)
         {
@@ -1934,6 +1989,7 @@ uint Par3D::CNDCalculation(uint & NbTriangleIsoSurfaceTmp, struct ComponentInfos
                 NewIndexPolyTabVector.push_back(IndexPolyTabVector[3*i  ]);
                 NewIndexPolyTabVector.push_back(IndexPolyTabVector[3*i+1]);
                 NewIndexPolyTabVector.push_back(IndexPolyTabVector[3*i+2]);
+                perCompNoCND[componentOfTriangle(i)]++;
                 N++;
             }
         for(uint i=starttri; i<NbTriangleIsoSurfaceTmp; i++)
@@ -1942,6 +1998,7 @@ uint Par3D::CNDCalculation(uint & NbTriangleIsoSurfaceTmp, struct ComponentInfos
                 NewIndexPolyTabVector.push_back(IndexPolyTabVector[3*i  ]);
                 NewIndexPolyTabVector.push_back(IndexPolyTabVector[3*i+1]);
                 NewIndexPolyTabVector.push_back(IndexPolyTabVector[3*i+2]);
+                perCompVerify[componentOfTriangle(i)]++;
                 k++;
             }
         for(uint i=starttri; i<NbTriangleIsoSurfaceTmp; i++)
@@ -1950,6 +2007,7 @@ uint Par3D::CNDCalculation(uint & NbTriangleIsoSurfaceTmp, struct ComponentInfos
                 NewIndexPolyTabVector.push_back(IndexPolyTabVector[3*i  ]);
                 NewIndexPolyTabVector.push_back(IndexPolyTabVector[3*i+1]);
                 NewIndexPolyTabVector.push_back(IndexPolyTabVector[3*i+2]);
+                perCompNotVerify[componentOfTriangle(i)]++;
                 l++;
             }
         for(uint i=starttri; i<NbTriangleIsoSurfaceTmp; i++)
@@ -1967,6 +2025,9 @@ uint Par3D::CNDCalculation(uint & NbTriangleIsoSurfaceTmp, struct ComponentInfos
         comp->NbTrianglesVerifyCND.push_back(k);
         comp->NbTrianglesNotVerifyCND.push_back(l);
         comp->NbTrianglesBorderCND.push_back(M);
+        comp->NbTrianglesNoCND_perComp.push_back(perCompNoCND);
+        comp->NbTrianglesVerifyCND_perComp.push_back(perCompVerify);
+        comp->NbTrianglesNotVerifyCND_perComp.push_back(perCompNotVerify);
         comp->ThereisCND.push_back(true);
         // PointVerifyCond / TypeIsoSurfaceTriangleListeCNDVector are freed by their destructors
     }
@@ -1976,6 +2037,9 @@ uint Par3D::CNDCalculation(uint & NbTriangleIsoSurfaceTmp, struct ComponentInfos
         comp->NbTrianglesVerifyCND.push_back(0);
         comp->NbTrianglesNotVerifyCND.push_back(0);
         comp->NbTrianglesBorderCND.push_back(0);
+        comp->NbTrianglesNoCND_perComp.push_back(std::vector<uint>());
+        comp->NbTrianglesVerifyCND_perComp.push_back(std::vector<uint>());
+        comp->NbTrianglesNotVerifyCND_perComp.push_back(std::vector<uint>());
         comp->ThereisCND.push_back(false);
         for(uint i= startpoint; i < NbVertexTmp; i++)
         {
@@ -2249,6 +2313,9 @@ void Par3D::copycomponent(struct ComponentInfos* copy, struct ComponentInfos* or
     copy->NbTrianglesNoCND            = origin->NbTrianglesNoCND;
     copy->NbTrianglesNotVerifyCND     = origin->NbTrianglesNotVerifyCND;
     copy->NbTrianglesBorderCND        = origin->NbTrianglesBorderCND;
+    copy->NbTrianglesNoCND_perComp     = origin->NbTrianglesNoCND_perComp;
+    copy->NbTrianglesVerifyCND_perComp = origin->NbTrianglesVerifyCND_perComp;
+    copy->NbTrianglesNotVerifyCND_perComp = origin->NbTrianglesNotVerifyCND_perComp;
     for(int i=0; i<2; i++)
     {
         copy->NoiseParam[i]  = origin->NoiseParam[i];
@@ -2278,9 +2345,8 @@ void  Par3D::ParamBuild(
     components->ParisoCondition = componentsPt->ParisoCondition;
     // Fresh build vs. morph-continuation (vertices are preserved and only the
     // current component is re-evaluated in place). UV coordinates are only
-    // rebuilt/re-appended on a fresh build; in the continuation case the
-    // existing uvCoords entries are preserved.
-    const bool freshBuild = !(componentsPt->pariso && componentsPt->ParisoCurrentComponentIndex>0);
+    // rebuilt in CalculateColorsPoints on a fresh build; in the continuation
+    // case the existing uvCoords entries are preserved.
     if(((componentsPt->pariso && componentsPt->ParisoCurrentComponentIndex>0)))
     {
         NbVertexTmp = uint(NormVertexTabVector.size()/10);
@@ -2366,25 +2432,8 @@ void  Par3D::ParamBuild(
         Nbply= ((Ugrid-CutU)*(Vgrid-CutV)==0)? 0:(Ugrid  - CutU -1)*(Vgrid - CutV -1);
         components->ParisoTriangle.push_back(2*Nbply); //save the number of Polygones of this component
 
-        // Image-as-texture UVs for this component's grid vertices. Vertex i of the
-        // grid is indexed as (u_idx)*Vgrid + (v_idx) with u_idx in [0,Ugrid) and
-        // v_idx in [0,Vgrid). Only rebuilt on a fresh build (morph-continuation
-        // preserves the existing uvCoords).
-        if(freshBuild)
-        {
-            const uint compStart = components->ParisoVertex[2 * fctnb];
-            const uint compEnd = components->ParisoVertex[2 * fctnb + 1];
-            for(uint i = compStart; i <= compEnd; i++)
-            {
-                const uint local = i - compStart;
-                const uint u_idx = local / Vgrid;
-                const uint v_idx = local % Vgrid;
-                const float u = (Ugrid > 1) ? float(u_idx) / float(Ugrid - 1) : 0.0f;
-                const float v = (Vgrid > 1) ? float(v_idx) / float(Vgrid - 1) : 0.0f;
-                uvCoords.push_back(u);
-                uvCoords.push_back(v);
-            }
-        }
+        // Image-as-texture UVs are now built in CalculateColorsPoints (grid
+        // vertices and CND clipping vertices), on a fresh build only.
 
         NextPosition   += Nbply;
         NbVertexTmp    += (Ugrid)*(Vgrid);

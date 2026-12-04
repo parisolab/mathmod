@@ -150,6 +150,8 @@ public slots:
     void UpdatePar4DModelDetailsPage(TreeStruct &);
     void UpdateIsoModelDetailsPage(TreeStruct &);
     void UpdateImageTextureComponentCombo();
+    void UpdateColorComponentCombo();
+    void RefreshColorSliders();
     void UpdateTreeObject();
     void on_updateButton_clicked();
     void on_updateJObject(QJsonObject &);
@@ -281,6 +283,7 @@ public slots:
     void on_pushButtonClearImage_clicked();
     void on_comboBoxImageProjection_activated(int);
     void on_comboBoxImageTextureComponent_currentIndexChanged(int);
+    void on_comboBoxColorComponent_currentIndexChanged(int);
     void on_C1ScrollBar_valueChanged(int);
     void on_C2ScrollBar_valueChanged(int);
     void on_C3ScrollBar_valueChanged(int);

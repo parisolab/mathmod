@@ -350,6 +350,11 @@ struct ComponentInfos
     std::vector<uint> NbTrianglesNoCND;
     std::vector<uint> NbTrianglesNotVerifyCND;
     std::vector<uint> NbTrianglesBorderCND;
+    // Per-component triangle counts per CND block (indexed [type][comp]), so
+    // that per-component colors/textures can be drawn for CND objects.
+    std::vector<std::vector<uint>> NbTrianglesNoCND_perComp;
+    std::vector<std::vector<uint>> NbTrianglesVerifyCND_perComp;
+    std::vector<std::vector<uint>> NbTrianglesNotVerifyCND_perComp;
     NoiseParemeters NoiseParam[2];
     bool Interleave = false;
     bool pariso = false;
@@ -416,9 +421,12 @@ struct ObjectProperties
     int shininess = 110;
     float frontcol[4]={0.9f, 0.5f, 0.1f, 1.0f};
     float backcol[4] ={0.2f, 0.8f, 0.1f, 1.0f};
-    float frontcols[40]={0.4f, 0.6f, 0.1f, 1.0f, 0.3f, 0.8f, 0.5f, 1.0f, 0.2f, 0.5f, 0.6f, 1.0f, 0.1f, 0.3f, 0.9f, 1.0f, 0.96f, 0.71f, 0.3f, 1.0f,
+    // One front/back color pair per component (up to 100 components). Only the
+    // first 10 pairs have explicit defaults; the remaining slots are neutral
+    // (alpha 1.0) and are initialized by the MathMod constructor.
+    float frontcols[400]={0.4f, 0.6f, 0.1f, 1.0f, 0.3f, 0.8f, 0.5f, 1.0f, 0.2f, 0.5f, 0.6f, 1.0f, 0.1f, 0.3f, 0.9f, 1.0f, 0.96f, 0.71f, 0.3f, 1.0f,
                           0.4f, 0.4f, 0.9f, 1.0f, 0.99f, 0.1f, 0.843f, 1.0f, 0.16f, 0.91f, 0.73f, 1.0f, 0.8f, 0.9f, 0.0f, 1.0f, 0.9f, 0.91f, 0.3f, 1.0f};
-    float backcols[40]={0.72f, 0.5f, 0.1f, 1.0f, 0.6f, 0.6f, 0.9f, 1.0f, 0.8f, 0.6f, 0.3f, 1.0f, 0.9f, 0.8f, 0.6f, 1.0f, 0.93f, 0.2f, 0.1f, 1.0f,
+    float backcols[400]={0.72f, 0.5f, 0.1f, 1.0f, 0.6f, 0.6f, 0.9f, 1.0f, 0.8f, 0.6f, 0.3f, 1.0f, 0.9f, 0.8f, 0.6f, 1.0f, 0.93f, 0.2f, 0.1f, 1.0f,
                         0.3f, 0.72f, 0.63f, 1.0f, 0.1f, 0.5f, 0.73f, 1.0f, 0.9f, 0.5f, 0.3f, 1.0f, 0.8f, 0.8f, 0.6f, 1.0f, 0.7f, 0.9f, 0.93f, 1.0f};
     float gridcol[4]  ={0.25f, 0.2f, 0.0f, 0.08f};
     float groundcol[4]={0.0f, 0.0f, 0.0f, 1.0f};

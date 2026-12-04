@@ -104,6 +104,9 @@ void ParisoObject::clear(struct ComponentInfos *cp)
     cp->NbTrianglesNoCND.clear();
     cp->NbTrianglesNotVerifyCND.clear();
     cp->NbTrianglesBorderCND.clear();
+    cp->NbTrianglesNoCND_perComp.clear();
+    cp->NbTrianglesVerifyCND_perComp.clear();
+    cp->NbTrianglesNotVerifyCND_perComp.clear();
     cp->ParisoCurrentComponentIndex = 0;
     cp->ParisoNbComponents = 0;
     cp->Interleave = true;

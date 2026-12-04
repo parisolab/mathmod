@@ -817,6 +817,9 @@ void MathMod::DrawPariso(ObjectProperties *scene, uint ParisoTypeIndex)
         idx += scene->componentsinfos.NbComponentsType[i];
     int start_triangle = scene->componentsinfos.ParisoTriangle[2 * idx];
     float frontcl[4], backcl[4];
+    // Shared empty vector used as a fallback for per-component counts when
+    // the recording was not done (keeps the guarded bindings valid).
+    static const std::vector<uint> emptyPerCompCounts;
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(scene->polyfactor, scene->polyunits);
     // The fill never uses the grid color: set it explicitly instead of relying
@@ -844,52 +847,86 @@ void MathMod::DrawPariso(ObjectProperties *scene, uint ParisoTypeIndex)
 
     if (scene->componentsinfos.ThereisCND[ParisoTypeIndex])
     {
-        // CND path: the whole object is drawn as 3 triangle blocks (the blocks
-        // span all of the object's components), so the image texture is
-        // applied to the whole object using the first textured component of
-        // this object. The uniform is reset at the end of this call so that
-        // the wireframe/axes/plan draws that follow keep the existing coloring.
-        uint firstTextured = 0;
-        bool hasFirstTextured = false;
-        for (uint c = 0; c < scene->componentsinfos.NbComponentsType[ParisoTypeIndex]; c++)
+        // CND path: the object is drawn as 3 triangle blocks (the blocks span
+        // all of the object's components), but each component is drawn with its
+        // own colors/texture. The per-component triangle ranges inside each
+        // block are recorded during CNDCalculation (per-component counts).
+        // The uniform is reset at the end of this call so that the
+        // wireframe/axes/plan draws that follow keep the existing coloring.
+        const uint nbCmp = scene->componentsinfos.NbComponentsType[ParisoTypeIndex];
+        const uint nNo  = scene->componentsinfos.NbTrianglesNoCND[ParisoTypeIndex];
+        const uint nVer = scene->componentsinfos.NbTrianglesVerifyCND[ParisoTypeIndex];
+        // Per-component triangle counts for each block (guarded: empty when
+        // the per-component recording was not done).
+        const std::vector<uint> &perNo  = (ParisoTypeIndex < scene->componentsinfos.NbTrianglesNoCND_perComp.size())
+                                          ? scene->componentsinfos.NbTrianglesNoCND_perComp[ParisoTypeIndex] : emptyPerCompCounts;
+        const std::vector<uint> &perVer = (ParisoTypeIndex < scene->componentsinfos.NbTrianglesVerifyCND_perComp.size())
+                                          ? scene->componentsinfos.NbTrianglesVerifyCND_perComp[ParisoTypeIndex] : emptyPerCompCounts;
+        const std::vector<uint> &perNot = (ParisoTypeIndex < scene->componentsinfos.NbTrianglesNotVerifyCND_perComp.size())
+                                          ? scene->componentsinfos.NbTrianglesNotVerifyCND_perComp[ParisoTypeIndex] : emptyPerCompCounts;
+        const size_t block0 = size_t(start_triangle);
+        const size_t block1 = block0 + size_t(3 * nNo);
+        const size_t block2 = block1 + size_t(3 * nVer);
+        uint accNo = 0, accVer = 0, accNot = 0;
+        for (uint c = 0; c < nbCmp; c++)
         {
             uint cmpIndex = idx + c;
-            if (IsComponentTextured(cmpIndex))
+            if (!scene->componentsinfos.ShowParIsoCmp[cmpIndex])
             {
-                firstTextured = cmpIndex;
-                hasFirstTextured = true;
-                break;
+                accNo += (c < perNo.size() ? perNo[c] : 0);
+                accVer += (c < perVer.size() ? perVer[c] : 0);
+                accNot += (c < perNot.size() ? perNot[c] : 0);
+                continue;
             }
-        }
-        if (hasFirstTextured)
-            BindImageTextureForComponent(firstTextured);
-        else
-            glUniform1i(uniformUseImageTexture, 0);
-        size_t Offset0 = start_triangle*sizeof( GL_FLOAT);
-        glDrawElements(
-            GL_TRIANGLES,
-            int(3 * (scene->componentsinfos.NbTrianglesNoCND[ParisoTypeIndex])),
-            GL_UNSIGNED_INT, (void *)(Offset0));
-
-        if (scene->cndoptions[0])
-        {
-            size_t Offset1 = (3 * scene->componentsinfos.NbTrianglesNoCND[ParisoTypeIndex] +start_triangle)*sizeof( GL_FLOAT);
-            glDrawElements(
-                GL_TRIANGLES,
-                int(3 * (scene->componentsinfos.NbTrianglesVerifyCND[ParisoTypeIndex])),
-                GL_UNSIGNED_INT, (void *)(Offset1));
-        }
-
-        if (scene->cndoptions[1])
-        {
-            size_t Offset2 = (3 * scene->componentsinfos.NbTrianglesNoCND[ParisoTypeIndex] +
-                              3 * scene->componentsinfos.NbTrianglesVerifyCND[ParisoTypeIndex] +
-                              start_triangle)*sizeof( GL_FLOAT);
-            glDrawElements(
-                GL_TRIANGLES,
-                int(3 * (scene->componentsinfos.NbTrianglesNotVerifyCND[ParisoTypeIndex])),
-                GL_UNSIGNED_INT,
-                (void *)(Offset2));
+            uint nNo_c  = (c < perNo.size() ? perNo[c] : 0);
+            uint nVer_c = (c < perVer.size() ? perVer[c] : 0);
+            uint nNot_c = (c < perNot.size() ? perNot[c] : 0);
+            // Per-component uniforms + image texture (same pattern as the
+            // non-CND path).
+            if (!scene->componentsinfos.ThereisRGBA[ParisoTypeIndex])
+            {
+                for (uint j = 0; j < 4; j++)
+                {
+                    frontcl[j] = scene->frontcols[4 * cmpIndex + j];
+                    backcl[j] = scene->backcols[4 * cmpIndex + j];
+                }
+                glUniform1i(uniformThereisRGBA, 1);
+                glUniform4fv(uniformFrontColor, 1, frontcl);
+                glUniform4fv(uniformBackColor, 1, backcl);
+            }
+            else
+            {
+                glUniform1i(uniformThereisRGBA, 0);
+            }
+            BindImageTextureForComponent(cmpIndex);
+            if (nNo_c > 0)
+            {
+                size_t Offset0 = (block0 + 3 * size_t(accNo))*sizeof( GL_FLOAT);
+                glDrawElements(
+                    GL_TRIANGLES,
+                    int(3 * nNo_c),
+                    GL_UNSIGNED_INT, (void *)(Offset0));
+            }
+            if (scene->cndoptions[0] && nVer_c > 0)
+            {
+                size_t Offset1 = (block1 + 3 * size_t(accVer))*sizeof( GL_FLOAT);
+                glDrawElements(
+                    GL_TRIANGLES,
+                    int(3 * nVer_c),
+                    GL_UNSIGNED_INT, (void *)(Offset1));
+            }
+            if (scene->cndoptions[1] && nNot_c > 0)
+            {
+                size_t Offset2 = (block2 + 3 * size_t(accNot))*sizeof( GL_FLOAT);
+                glDrawElements(
+                    GL_TRIANGLES,
+                    int(3 * nNot_c),
+                    GL_UNSIGNED_INT,
+                    (void *)(Offset2));
+            }
+            accNo += nNo_c;
+            accVer += nVer_c;
+            accNot += nNot_c;
         }
     }
     else
@@ -903,8 +940,8 @@ void MathMod::DrawPariso(ObjectProperties *scene, uint ParisoTypeIndex)
                 {
                     for (uint j = 0; j < 4; j++)
                     {
-                        frontcl[j] = scene->frontcols[4 * (i % 10) + j];
-                        backcl[j] = scene->backcols[4 * (i % 10) + j];
+                        frontcl[j] = scene->frontcols[4 * cmpIndex + j];
+                        backcl[j] = scene->backcols[4 * cmpIndex + j];
                     }
                     glUniform1i(uniformThereisRGBA, 1);
                     glUniform4fv(uniformFrontColor, 1, frontcl);
@@ -2408,7 +2445,7 @@ void MathMod::draw(ObjectProperties *scene)
     // (order-independent transparency) to avoid the Z-buffer occlusion artifact.
     bool transparent = (scene->transparency == 1);
     if (!transparent)
-        for (int i = 0; i < 40; i += 4)
+        for (int i = 0; i < 400; i += 4)
             if (scene->frontcols[i + 3] < 1.0f || scene->backcols[i + 3] < 1.0f)
             {
                 transparent = true;
@@ -2455,22 +2492,46 @@ void MathMod::draw(ObjectProperties *scene)
                 {
                     // CND type: three triangle blocks per type (the border block is
                     // drawn as line loops: leave it untouched). Offsets are index counts.
+                    // Sort per component so the per-component draw offsets (and the
+                    // per-component colors) stay intact.
                     uint b0 = ci.ParisoTriangle[2 * idx];
-                    uint b1 = b0 + 3 * ci.NbTrianglesNoCND[t];
-                    uint b2 = b1 + 3 * ci.NbTrianglesVerifyCND[t];
-                    uint b3 = b2 + 3 * ci.NbTrianglesNotVerifyCND[t];
-                    SortTransparentIndices(scene->ArrayNorVer_localPt, 10, 7,
-                                           scene->PolyIndices_localPt, b0,
-                                           (b1 - b0) / 3, mv, vbo[1],
-                                           b0 * sizeof(GLuint));
-                    SortTransparentIndices(scene->ArrayNorVer_localPt, 10, 7,
-                                           scene->PolyIndices_localPt, b1,
-                                           (b2 - b1) / 3, mv, vbo[1],
-                                           b1 * sizeof(GLuint));
-                    SortTransparentIndices(scene->ArrayNorVer_localPt, 10, 7,
-                                           scene->PolyIndices_localPt, b2,
-                                           (b3 - b2) / 3, mv, vbo[1],
-                                           b2 * sizeof(GLuint));
+                    uint nNo  = ci.NbTrianglesNoCND[t];
+                    uint nVer = ci.NbTrianglesVerifyCND[t];
+                    uint b1 = b0 + 3 * nNo;
+                    uint b2 = b1 + 3 * nVer;
+                    uint nbCmp = ci.NbComponentsType[t];
+                    static const std::vector<uint> emptyPerCompCounts;
+                    const std::vector<uint> &perNo  = (t < ci.NbTrianglesNoCND_perComp.size())
+                                                     ? ci.NbTrianglesNoCND_perComp[t] : emptyPerCompCounts;
+                    const std::vector<uint> &perVer = (t < ci.NbTrianglesVerifyCND_perComp.size())
+                                                     ? ci.NbTrianglesVerifyCND_perComp[t] : emptyPerCompCounts;
+                    const std::vector<uint> &perNot = (t < ci.NbTrianglesNotVerifyCND_perComp.size())
+                                                     ? ci.NbTrianglesNotVerifyCND_perComp[t] : emptyPerCompCounts;
+                    uint accNo = 0, accVer = 0, accNot = 0;
+                    for (uint c = 0; c < nbCmp; c++)
+                    {
+                        uint nNo_c  = (c < perNo.size() ? perNo[c] : 0);
+                        uint nVer_c = (c < perVer.size() ? perVer[c] : 0);
+                        uint nNot_c = (c < perNot.size() ? perNot[c] : 0);
+                        if (nNo_c > 0)
+                            SortTransparentIndices(scene->ArrayNorVer_localPt, 10, 7,
+                                                   scene->PolyIndices_localPt, b0 + 3 * accNo,
+                                                   nNo_c, mv, vbo[1],
+                                                   (b0 + 3 * accNo) * sizeof(GLuint));
+                        if (nVer_c > 0)
+                            SortTransparentIndices(scene->ArrayNorVer_localPt, 10, 7,
+                                                   scene->PolyIndices_localPt, b1 + 3 * accVer,
+                                                   nVer_c, mv, vbo[1],
+                                                   (b1 + 3 * accVer) * sizeof(GLuint));
+                        if (nNot_c > 0)
+                            SortTransparentIndices(scene->ArrayNorVer_localPt, 10, 7,
+                                                   scene->PolyIndices_localPt, b2 + 3 * accNot,
+                                                   nNot_c, mv, vbo[1],
+                                                   (b2 + 3 * accNot) * sizeof(GLuint));
+                        accNo += nNo_c;
+                        accVer += nVer_c;
+                        accNot += nNot_c;
+                    }
                 }
                 else
                 {
@@ -2797,11 +2858,13 @@ void MathMod::transparency(int cl, int currentposition)
 {
     switch (LocalScene.colortype)
     {
-    case 1:
-        LocalScene.frontcols[(currentposition % 10) * 4 + 3] = (cl / 255.0f);
-        break;
     case 0:
-        LocalScene.backcols[(currentposition % 10) * 4 + 3] = (cl / 255.0f);
+        if (currentposition >= 0 && currentposition < 100)
+            LocalScene.frontcols[currentposition * 4 + 3] = (cl / 255.0f);
+        break;
+    case 1:
+        if (currentposition >= 0 && currentposition < 100)
+            LocalScene.backcols[currentposition * 4 + 3] = (cl / 255.0f);
         break;
     case 2:
         LocalScene.gridcol[3] = (cl / 255.0f);
@@ -2819,11 +2882,13 @@ void MathMod::red(int cl, int currentposition)
 {
     switch (LocalScene.colortype)
     {
-    case 1:
-        LocalScene.frontcols[(currentposition % 10) * 4 + 0] = (cl / 255.0f);
-        break;
     case 0:
-        LocalScene.backcols[(currentposition % 10) * 4 + 0] = (cl / 255.0f);
+        if (currentposition >= 0 && currentposition < 100)
+            LocalScene.frontcols[currentposition * 4 + 0] = (cl / 255.0f);
+        break;
+    case 1:
+        if (currentposition >= 0 && currentposition < 100)
+            LocalScene.backcols[currentposition * 4 + 0] = (cl / 255.0f);
         break;
     case 2:
         LocalScene.gridcol[0] = (cl / 255.0f);
@@ -2841,11 +2906,13 @@ void MathMod::green(int cl, int currentposition)
 {
     switch (LocalScene.colortype)
     {
-    case 1:
-        LocalScene.frontcols[(currentposition % 10) * 4 + 1] = (cl / 255.0f);
-        break;
     case 0:
-        LocalScene.backcols[(currentposition % 10) * 4 + 1] = (cl / 255.0f);
+        if (currentposition >= 0 && currentposition < 100)
+            LocalScene.frontcols[currentposition * 4 + 1] = (cl / 255.0f);
+        break;
+    case 1:
+        if (currentposition >= 0 && currentposition < 100)
+            LocalScene.backcols[currentposition * 4 + 1] = (cl / 255.0f);
         break;
     case 2:
         LocalScene.gridcol[1] = (cl / 255.0f);
@@ -2863,11 +2930,13 @@ void MathMod::blue(int cl, int currentposition)
 {
     switch (LocalScene.colortype)
     {
-    case 1:
-        LocalScene.frontcols[(currentposition % 10) * 4 + 2] = (cl / 255.0f);
-        break;
     case 0:
-        LocalScene.backcols[(currentposition % 10) * 4 + 2] = (cl / 255.0f);
+        if (currentposition >= 0 && currentposition < 100)
+            LocalScene.frontcols[currentposition * 4 + 2] = (cl / 255.0f);
+        break;
+    case 1:
+        if (currentposition >= 0 && currentposition < 100)
+            LocalScene.backcols[currentposition * 4 + 2] = (cl / 255.0f);
         break;
     case 2:
         LocalScene.gridcol[2] = (cl / 255.0f);
@@ -2912,6 +2981,20 @@ MathMod::MathMod(QWidget *parent, uint nbthreads,
     Xgrid = Ygrid = Zgrid = 64;
     CutX = CutY = CutZ = 0;
     LocalScene.VertxNumber = 0;
+    // Extend the per-component color table past the 10 default pairs (100
+    // component slots): give the remaining slots a neutral default with alpha
+    // 1.0 so unused components stay opaque.
+    for (int i = 40; i < 400; i += 4)
+    {
+        LocalScene.frontcols[i] = 0.4f;
+        LocalScene.frontcols[i + 1] = 0.4f;
+        LocalScene.frontcols[i + 2] = 0.9f;
+        LocalScene.frontcols[i + 3] = 1.0f;
+        LocalScene.backcols[i] = 0.3f;
+        LocalScene.backcols[i + 1] = 0.6f;
+        LocalScene.backcols[i + 2] = 0.8f;
+        LocalScene.backcols[i + 3] = 1.0f;
+    }
     FramesDir = "/home";
     hauteur_fenetre = 2*wh;
     timer = new QBasicTimer();
