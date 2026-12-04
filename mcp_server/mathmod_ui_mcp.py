@@ -337,11 +337,25 @@ def ui_select_component(name: str, side: str = "") -> str:
     """Select a component of the current multi-component model (the app's "
     "Component combo) by component name or 0-based index. `side` optionally "
     "restricts the search to 'iso' or 'param' (useful for ParIso models). "
-    "ui_state lists the available components in 'components'."""
+    "ui_state lists the available components in 'components'.
+
+    The selection also drives the viewer: the component's triangle-mesh "
+    "lines are drawn in a yellowish colour (even when the triangles-mesh "
+    "visualization is off), and the shared Colors/Textures Component "
+    "combo switches to the same component."""
     params: dict = {"name": name}
     if side:
         params["side"] = side
     return _post_action("select_component", params)
+
+
+@mcp.tool()
+def ui_deselect_component() -> str:
+    """Clear the current compound selection: the yellow mesh lines disappear "
+    "and the shared Colors/Textures Component combo reverts to the "
+    "default target. Equivalent to Alt+Left-Clicking the already-selected "
+    "compound in the viewer."""
+    return _post_action("deselect_component")
 
 
 @mcp.tool()
@@ -390,7 +404,7 @@ def ui_action(action: str, params_json: str = "{}") -> str:
     animate{}, morph{}, toggle_axes{}, toggle_planes{},
     toggle_bounding_box{}, render_mode{mode}, toggle_uv{}, toggle_uv4d{},
     undo{}, redo{}, clear_history{}, select_component{name,side?},
-    toggle_component_visibility{}, apply_slider_set{name},
+    deselect_component{}, toggle_component_visibility{}, apply_slider_set{name},
     set_iso_grid{value}, set_param_grid{value}, reset_t{},
     set_scale{x,y,z}, init_matrix{}, reset_camera{},
     set_camera_pan{x,y}. `params_json` is the JSON object for

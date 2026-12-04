@@ -57,6 +57,30 @@ CORE_FIELDS: dict[str, list[str]] = {
     "Param4D_C": ["Fx", "Fy", "Fz", "Fw", "Umin", "Umax", "Vmin", "Vmax"],
 }
 
+# Texture/Pigment color-expression variables, per surface type
+# (pariso/parametric/Model3D.cpp ParParametersList.ColorFunctParameters and
+# pariso/isosurface/Iso3D.cpp IsoParametersList.ColorFunctParameters).
+# The app also adds Const names, slider names, imports, the model's Functs
+# (defined functions are usable in textures since the #326 change), the
+# Lacunarity/Gain/Octaves constants and pi. The *_C variants use the complex
+# color parser (ColorComplexFunctParameters), which adds the Z variable.
+TEXTURE_VARS: dict[str, set[str]] = {
+    "Iso3D": {"x", "y", "z", "t", "cmpId", "indx", "x_step", "y_step", "z_step",
+              "max_ijk", "x_sup", "y_sup", "z_sup", "x_inf", "y_inf", "z_inf"},
+    "Param3D": {"x", "y", "z", "u", "v", "i_indx", "j_indx", "indx",
+                "max_i", "max_j", "cmpId", "t"},
+    "Param4D": {"x", "y", "z", "u", "v", "i_indx", "j_indx", "indx",
+                "max_i", "max_j", "cmpId", "t"},
+    "Param3D_C": {"x", "y", "z", "u", "v", "i_indx", "j_indx", "indx",
+                  "max_i", "max_j", "cmpId", "t", "Z"},
+    "Param4D_C": {"x", "y", "z", "u", "v", "i_indx", "j_indx", "indx",
+                  "max_i", "max_j", "cmpId", "t", "Z"},
+}
+# Texture channels: RGB mode uses R/G/B/T; HSV mode uses H/S/V/T.
+TEXTURE_CHANNELS = {"R", "G", "B", "T", "H", "S", "V"}
+# Pigment Vrgba channels (one entry per control point, 5 per Color).
+PIGMENT_CHANNELS = {"V", "R", "G", "B", "A"}
+
 # fparser built-ins (docs §5.2 + fork additions). Arity used for validation.
 BUILTINS_1ARG = {
     "abs", "acos", "acosh", "asin", "asinh", "atan", "atanh", "cbrt", "ceil",
@@ -654,9 +678,19 @@ def validate_model_dict(md: dict) -> list[dict]:
             sub_issues = validate_model_dict(sub)
             for si in sub_issues:
                 issues.append({**si, "where": f"ParIso[{i}].{si['where']}"})
+        # A top-level Texture/Pigment (rare for ParIso; sub-blocks carry their
+        # own) is validated against the union of sub-block names.
+        if "Texture" in md:
+            _validate_texture_block(md["Texture"], stype, md, issues)
+        if "Pigment" in md:
+            _validate_pigment_block(md["Pigment"], stype, md, issues)
         return issues
 
     _validate_surface_block(stype, block, md, issues, 0)
+    if "Texture" in md:
+        _validate_texture_block(md["Texture"], stype, md, issues)
+    if "Pigment" in md:
+        _validate_pigment_block(md["Pigment"], stype, md, issues)
     return issues
 
 
@@ -885,6 +919,221 @@ def _validate_surface_block(stype: str, block: Any, md: dict, issues: list[dict]
                 err(stype, f"{a} ({vals[a]}) >= {b} ({vals[b]}) — empty/degenerate box")
     except Exception:
         pass  # bounds referencing t or unresolved names are checked above
+
+
+# ---------------------------------------------------------------------------
+# Texture / Pigment block validation
+# ---------------------------------------------------------------------------
+
+def _texture_known_names(stype: str, block: Any, md: dict) -> set[str]:
+    """Identifiers available to Texture/Pigment color expressions.
+
+    Mirrors the app (pariso/isosurface/Iso3D.cpp / pariso/parametric/Model3D.cpp):
+    the color parsers receive the surface variables, the model's Const names,
+    slider names, imports and Functs, plus Lacunarity/Gain/Octaves and pi.
+    """
+    known = {"pi", "ThreadId", "Lacunarity", "Gain", "Octaves"}
+    known |= BUILTINS_1ARG | BUILTINS_2ARG
+    if stype.endswith("_C"):
+        known |= COMPLEX_ONLY
+    consts: list = []
+    functs: list = []
+    imports: list = []
+    if stype == "ParIso" and isinstance(block, list):
+        # ParIso: each sub-block carries its own surface dict; union the vars
+        # and names across all of them.
+        for sub in block:
+            if not isinstance(sub, dict):
+                continue
+            for key, surface in sub.items():
+                if key in TEXTURE_VARS and isinstance(surface, dict):
+                    known |= TEXTURE_VARS[key]
+                    if key.endswith("_C"):
+                        known |= COMPLEX_ONLY
+                    consts += surface.get("Const", [])
+                    functs += surface.get("Funct", [])
+                    imports += surface.get("Import", [])
+    else:
+        surface = block if isinstance(block, dict) else {}
+        known |= TEXTURE_VARS.get(stype, set())
+        consts = surface.get("Const", [])
+        functs = surface.get("Funct", [])
+        imports = surface.get("Import", [])
+    for line in consts:
+        try:
+            name, _ = split_name_body(str(line))
+            known.add(name)
+        except ValueError:
+            pass
+    for line in functs:
+        try:
+            name, _ = split_name_body(str(line))
+            known.add(name)
+        except ValueError:
+            pass
+    for s in md.get("Sliders", {}).get("Name", []):
+        known.add(str(s).strip())
+    for name in imports:
+        known.add(str(name).strip())
+    return known
+
+
+def _check_color_expr(expr: str, where: str, known: set[str], issues: list[dict]):
+    """Parse one texture/pigment color expression and check its identifiers.
+
+    Returns the AST (or None on parse error)."""
+    ast = _try_parse(expr, where, issues)
+    if ast is None:
+        return None
+    ids: set[str] = set()
+    ast_ids(ast, ids)
+    unknown = ids - known
+    if unknown:
+        issues.append({"level": "error", "where": where,
+                       "message": f"unknown identifier(s): {sorted(unknown)}"})
+    # CmpId() is stale in texture/pigment expressions (the app updates the
+    # global component id only during the per-component voxel loop); the
+    # cmpId variable is the correct replacement (docs §8).
+    def _warn_cmp(n):
+        if n[0] == "call" and n[1] == "CmpId":
+            issues.append({"level": "warning", "where": where,
+                           "message": "CmpId() is stale in Texture/Pigment expressions "
+                                      "(it always reads the last component index) — use the "
+                                      "cmpId variable instead (docs §8)"})
+
+    walk(ast, _warn_cmp)
+    return ast
+
+
+def _validate_texture_block(block: Any, stype: str, md: dict, issues: list[dict]):
+    def err(where, msg):
+        issues.append({"level": "error", "where": where, "message": msg})
+
+    def warn(where, msg):
+        issues.append({"level": "warning", "where": where, "message": msg})
+
+    if not isinstance(block, dict):
+        err("Texture", "must be a JSON object")
+        return
+    name = block.get("Name")
+    if name is not None and not isinstance(name, str):
+        err("Texture.Name", "must be a string")
+
+    colors = block.get("Colors")
+    if not isinstance(colors, list) or not colors:
+        err("Texture.Colors", "missing/empty Colors — the app only parses a Texture "
+                              "block with exactly 4 channel expressions (R,G,B,T or H,S,V,T)")
+        colors = []
+    else:
+        if len(colors) != 4:
+            err("Texture.Colors", f"expected exactly 4 channel expressions (R,G,B,T), got {len(colors)} — "
+                                  "the app only parses a Texture block with 4 channels")
+        known = _texture_known_names(stype, md.get(stype, {}), md)
+        seen: set[str] = set()
+        for i, entry in enumerate(colors):
+            where = f"Texture.Colors[{i}]"
+            if not isinstance(entry, str):
+                err(where, "must be a string like \"R=<expr>\"")
+                continue
+            s = entry.strip()
+            if "=" not in s:
+                err(where, f"expected \"<channel>=<expr>\", got {s[:60]!r}")
+                continue
+            channel, _, body = s.partition("=")
+            channel = channel.strip()
+            body = body.strip()
+            if channel not in TEXTURE_CHANNELS:
+                err(where, f"unknown channel {channel!r} — expected one of {sorted(TEXTURE_CHANNELS)}")
+                continue
+            if channel in seen:
+                warn(where, f"duplicate channel {channel!r}")
+            seen.add(channel)
+            if not body:
+                err(where, "empty expression")
+                continue
+            _check_color_expr(body, where, known, issues)
+
+    noise = block.get("Noise")
+    if noise is not None and str(noise).strip():
+        if not isinstance(noise, str):
+            err("Texture.Noise", "must be a string")
+        else:
+            known = _texture_known_names(stype, md.get(stype, {}), md)
+            _check_color_expr(str(noise), "Texture.Noise", known, issues)
+
+
+def _validate_pigment_block(block: Any, stype: str, md: dict, issues: list[dict]):
+    def err(where, msg):
+        issues.append({"level": "error", "where": where, "message": msg})
+
+    if not isinstance(block, dict):
+        err("Pigment", "must be a JSON object")
+        return
+    name = block.get("Name")
+    if name is not None and not isinstance(name, str):
+        err("Pigment.Name", "must be a string")
+
+    gradient = block.get("Gradient")
+    known = _texture_known_names(stype, md.get(stype, {}), md)
+    if gradient is not None and str(gradient).strip():
+        if not isinstance(gradient, str):
+            err("Pigment.Gradient", "must be a string")
+        else:
+            _check_color_expr(str(gradient), "Pigment.Gradient", known, issues)
+
+    colors = block.get("Colors")
+    if not isinstance(colors, list) or not colors:
+        err("Pigment.Colors", "missing/empty Colors — expected a non-empty list of "
+                              "{\"Color\": {\"Name\": ..., \"Vrgba\": [...]}} entries")
+        colors = []
+    for i, entry in enumerate(colors):
+        where = f"Pigment.Colors[{i}]"
+        if not isinstance(entry, dict):
+            err(where, "must be an object like {\"Color\": {\"Name\": ..., \"Vrgba\": [...]}}")
+            continue
+        color = entry.get("Color")
+        if not isinstance(color, dict):
+            err(where, "missing or invalid \"Color\" object")
+            continue
+        vrgba = color.get("Vrgba")
+        if not isinstance(vrgba, list) or len(vrgba) != 5:
+            err(where, f"\"Vrgba\" must be a list of 5 entries (V,R,G,B,A), got "
+                       f"{len(vrgba) if isinstance(vrgba, list) else 'none'}")
+            continue
+        channels_seen: set[str] = set()
+        for j, entry2 in enumerate(vrgba):
+            where2 = f"{where}.Vrgba[{j}]"
+            if not isinstance(entry2, str):
+                err(where2, "must be a string like \"V=<expr>\"")
+                continue
+            s = entry2.strip()
+            if "=" not in s:
+                err(where2, f"expected \"<channel>=<expr>\", got {s[:60]!r}")
+                continue
+            channel, _, body = s.partition("=")
+            channel = channel.strip()
+            body = body.strip()
+            if channel not in PIGMENT_CHANNELS:
+                err(where2, f"unknown channel {channel!r} — expected one of {sorted(PIGMENT_CHANNELS)}")
+                continue
+            if channel in channels_seen:
+                err(where2, f"duplicate channel {channel!r}")
+                continue
+            channels_seen.add(channel)
+            if not body:
+                err(where2, "empty expression")
+                continue
+            _check_color_expr(body, where2, known, issues)
+        missing = PIGMENT_CHANNELS - channels_seen
+        if missing:
+            err(where, f"missing Vrgba channel(s): {sorted(missing)}")
+
+    noise = block.get("Noise")
+    if noise is not None and str(noise).strip():
+        if not isinstance(noise, str):
+            err("Pigment.Noise", "must be a string")
+        else:
+            _check_color_expr(str(noise), "Pigment.Noise", known, issues)
 
 
 def _try_parse(expr: str, where: str, issues: list[dict]):
@@ -1176,7 +1425,10 @@ def validate_script(script_json: str) -> str:
     Checks: top-level shape, required/parallel fields, expression syntax, unknown
     identifiers/functions, Funct ordering (callees before callers), psh/get slot
     bounds vs Vect (missing Vect is an error — the engine aborts with VAR_OVERFLOW),
-    eval() arity/placement, integer-only slider values, Grid and bounding-box sanity.
+    eval() arity/placement, integer-only slider values, Grid and bounding-box sanity,
+    and the optional top-level Texture/Pigment blocks (channel structure, expression
+    syntax, identifier resolution against the texture variable set, and a warning
+    for the stale CmpId() call in color expressions).
 
     Args:
         script_json: JSON text of a model entry, e.g. {"Iso3D": {...}} optionally

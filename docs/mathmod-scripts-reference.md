@@ -151,6 +151,18 @@ line indices — the workhorse of "wireframe/line" textures, e.g.
 `R=if((i_indx)%(M)>P|(j_indx)%(M)>P,(8/10),(8/10))`).
 `TexturesList[i].Texture` has the same shape (a shared palette of 14).
 
+Exactly 4 channel expressions are required — the app only parses a
+`Texture` block with 4 channels (R/G/B/T in RGB mode, H/S/V/T in HSV
+mode). The texture expressions are also compiled against the model's
+`Const`s, sliders, `Import`s and `Funct`s (defined functions are usable
+in textures since the #326 change), so a texture can call, e.g., a
+`NoiseW`-using helper. The `cmpId` variable — not `CmpId(0)` — is the
+correct way to make a color depend on the component (see §8).
+
+An image-as-texture can additionally be assigned per component from the
+Appearance → Colors/Textures tab (see §9.1); the image is drawn in place of
+this procedural texture, per component.
+
 ### `Pigment` (top-level)
 
 Color palette driven by a *gradient* field:
@@ -182,7 +194,10 @@ fparser conventions).
 | `t` | everywhere | **animation time**; loop range is model-dependent (idiom `sin(t*pi)` → `t` over `0..2`; `2*t*pi` → `t` over `0..1`) |
 | `w` | Param4D | 4th spatial coordinate |
 | `Z` | `*_C` models | complex value `u + i*v` (see §5.4) |
-| `i_indx j_indx` | Texture `Colors` | integer grid line indices |
+| `i_indx j_indx` | Texture `Colors` (parametric) | integer grid line indices |
+| `cmpId` | Texture/Pigment color expressions | the *current* component index (set per vertex by `CalculateColorsPoints`) — use this instead of `CmpId(0)`, which reads a stale global (§8) |
+| `indx max_i max_j` | Texture `Colors` (parametric) | vertex/grid index and grid dimensions |
+| `indx max_ijk x_step y_step z_step x_sup y_sup z_sup x_inf y_inf z_inf` | Texture `Colors` (Iso3D) | vertex index, grid maximum, and the iso-surface bounds/steps |
 
 Constants the app adds to **every** parser (field parsers and all
 `Funct` sub-parsers, before `Parse`): `pi` — the app's own value
@@ -472,7 +487,108 @@ companions; `Pariso_02` = `Param3D` "Blobby_Torus" + `Iso3D`
   binary; nest them: `min(min(f,g),h)`. (The collection's own
   `CSG`/`CSG_Spheres` models use these idioms correctly.)
 
-## 9. How the app consumes the file (code map)
+## 9. App-level rendering features
+
+These features live in the application (the Appearance tab and the 3D
+viewer), not in the script JSON. They change how an already-loaded model is
+drawn — the script's own geometry, bounds, texture and pigment blocks are
+unchanged.
+
+### 9.1 Image-as-texture
+
+The **Appearance → Colors/Textures** tab has a **"Use image texture"** checkbox.
+Enabling it draws the surface with a user-chosen image instead of the
+procedural (R/G/B/T) texture, **one image per component**:
+
+- Use the shared **Component** combo in the **Colors/Textures** tab to pick
+  which component to assign; **Choose Image…** loads a file (PNG/JPEG/BMP/GIF/PPM/SVG/…),
+  **Clear** removes it, and the label shows the loaded path. A model with N
+  components shows N image slots; only components with an image are textured —
+  the rest keep the procedural texture/colors.
+- **Projection** (the **Projection** combo, Flat / Spherical):
+  - **Flat** — for parametric surfaces, the `(u,v)` parameter coordinates are
+    used as image UVs; for isosurfaces, a planar projection of the vertex
+    positions is used (positions are normalized to the object-space
+    bounding box).
+  - **Spherical** — equirectangular mapping from the object-space position
+    (azimuth/elevation → U/V).
+- The image is stored as a `QImage` and uploaded to the GPU lazily in the
+  draw loop; one slot per component.
+- Alpha channel: if any component's image has an alpha channel, the surface is
+  drawn with back-to-front transparency sorting (the same mechanism used for
+  semi-transparent materials).
+- Parametric surfaces: the image UVs are built inside
+  `CalculateColorsPoints` (one (u,v) pair per grid vertex, plus interpolated
+  pairs for CND-appended clipping vertices), not in `ParamBuild`/`CNDCalculation`
+  — so they stay aligned with the mesh across morphs and per-component redraws.
+  Isosurfaces keep position-based UVs (planar projection in
+  `RebuildImageTextureUVs`).
+
+### 9.2 Per-component colors
+
+- **Front/back surface colors are per component** (up to 100 components). The
+  **Appearance → Colors/Textures** tab selects the target via the shared
+  **Component** combo plus the **Front Surface** / **Back Surface** / **Grid** /
+  **BackGround** combo: Front/Back use the per-component colors of the selected component;
+  Grid and BackGround are global and shared by all components.
+- Changing the color of one component does not affect the others, **including
+  for models with a CND** (region condition): the CND blocks are drawn per
+  component, so per-component colors stay correct after the condition-based
+  split.
+
+### 9.3 Camera pan (mouse controls)
+
+The 3D viewport is controlled with the mouse:
+
+- **Left-button drag** — rotate the view around the object's center.
+- **Right-button drag** — zoom in/out.
+- **Middle-button drag** — pan the camera: the camera moves up/down and
+  left/right in the same direction as the pointer, independently of the
+  current rotation of the axes. The surface stays placed at the axis center
+  and the rotation stays relative to the object center.
+- **Middle-button double-press** (two presses within ~0.35 s) — re-center the
+  view on the mathematical object's center.
+- **Pinch gesture** (touch) — zoom in/out.
+
+### 9.4 Mesh visualizations
+
+- **Triangles** — wireframe triangle mesh.
+- **Minimal topology** — the merged polygons (triangles/quads) derived from
+  the triangle mesh.
+- **Mesh** — filled mesh with the current colors.
+
+### 9.5 Compound selection in the viewer (Alt+Left-Click)
+
+The 3D viewer supports *compound (component) selection* — the exact same
+selection the user gets by picking the component in the **Model Details**
+combos, routed through the same flow:
+
+- **Alt+Left-Click** a compound in the viewer selects it. The pick uses a CPU
+  ray–triangle intersection against the current scene mesh (visible
+  components only, double-sided, nearest hit wins); it never starts a
+  rotation drag.
+- The selected component's triangle-mesh lines are drawn in a **yellowish**
+  colour (`{1.0, 0.82, 0.15}`), on top of the grid. This is the visual
+  indication of the selection — and it is drawn **even when the Triangles
+  mesh visualization is deactivated** (only the selected compound's lines
+  are shown, never the whole grid).
+- The selection is reflected in the shared **Component** combo (the
+  Colors/Textures tab), so the subsequent color/texture edit applies to the
+  selected component.
+- **Alt+Left-Click on the already-selected compound deselects it** — the
+  yellow lines disappear and the shared **Component** combo reverts to the
+  default target (index 0).
+- The selection is **cleared whenever a new model is (re)rendered** — no stale
+  yellow lines from the previous mesh are kept.
+- Selection via the combos, the MCP `select_component` action, or the viewer
+  all drive the same yellow mesh lines (the viewer selection lives in
+  `MathMod::m_selectedComponent`, a global index across all types).
+
+MCP: `ui_select_component` / `ui_deselect_component` (and the generic
+`select_component` / `deselect_component` actions) expose the same
+selection — see `mcp_server/README.md`.
+
+## 10. How the app consumes the file (code map)
 
 | File | Role |
 |---|---|
@@ -482,15 +598,18 @@ companions; `Pariso_02` = `Param3D` "Blobby_Torus" + `Iso3D`
 | `json_parser/jpar.{h,cpp}` | parse `Param*` block → `jpar` |
 | `json_parser/parisodef.{h,cpp}` | `jpariso`, `jcollection` aggregates |
 | `ui_modules/parametersoptions.cpp` | `LoadCollectionModels()`: file read (user path or resource), `DOTSYMBOL` replacement, dispatch on block key, texture/pigment list population |
-| `ui_modules/drawingoptions.cpp` | model selection into `MathmodRef`, `Import` handling, `ParseIso`/`ParsePar` compilation, `SaveToFile_CurentMathModel` (append path) |
+| `ui_modules/drawingoptions.cpp` | model selection into `MathmodRef`, `Import` handling, `ParseIso`/`ParsePar` compilation, `SaveToFile_CurentMathModel` (append path), image-texture UI (Choose/Clear/Projection), per-component colors, compound selection (viewer sync, toggle-deselect, combo reflection) |
 | `pariso/commun.h` | `InternalFunctions[]` import registry; `PI` |
+| `pariso/parametric/Model3D.{h,cpp}` | parametric surfaces: mesh build, CND clipping (`clippedUVInfos`), `CalculateColorsPoints` (per-component colors + image-texture UVs) |
+| `pariso/isosurface/Iso3D.cpp` | isosurfaces: voxel mesh build, CND blocks per component |
+| `ui_modules/mathmod.{h,cpp}` | 3D viewer: per-component front/back colors, image-texture upload/binding, flat/spherical projection, middle-button camera pan, back-to-front transparency sort, Alt+Click compound picking + selected-component yellow mesh lines |
 | `fparser/` | expression compiler/interpreter (see `fparser/tests/` harness) |
 
 The loader is *permissive*: missing fields are simply absent; only the
 model name is effectively required for the UI list. Expression validity
 is enforced at compile/eval time by the fparser, not by the loader.
 
-## 10. Minimal complete examples
+## 11. Minimal complete examples
 
 **Single-component implicit (Iso3D):**
 

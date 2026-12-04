@@ -46,6 +46,14 @@ Two [MCP](https://modelcontextprotocol.io) servers for AI agents:
 - **integer-only slider values** (`Min`/`Max`/`Step`/`Position`) — fractional entries don't work
   in the QScrollBar-based UI; scale inside the expression instead
 - `Grid` positive integers, bounding-box sanity (Xmin < Xmax, …)
+- **Texture/Pigment blocks** (optional top-level, or per ParIso sub-block):
+  channel structure (exactly 4 `Texture` channels — R/G/B/T or H/S/V/T — and
+  5-entry Vrgba lists per Pigment color), channel-letter allow-list, expression
+  syntax, identifier resolution against the texture variable set (surface
+  variables plus `Const`s/sliders/`Import`s/`Funct`s, `Lacunarity`/`Gain`/`Octaves`
+  and `pi`), and a **warning for the stale `CmpId()` call** in color expressions
+  (the app updates the global component id only during the per-component voxel
+  loop — use the `cmpId` variable instead)
 
 ## Setup
 
@@ -115,7 +123,7 @@ processes only). The MCP server forwards each tool call as one HTTP request:
 | `GET /state` | UI snapshot (model, sliders, messages, progress, windows, …) |
 | `POST /action` | `{"action":"...","params":{...}}` |
 
-## Tools (34)
+## Tools (35)
 
 ### State & models
 
@@ -156,7 +164,8 @@ processes only). The MCP server forwards each tool call as one HTTP request:
 | `ui_init_matrix` | Reset the 4D rotation matrix + re-run |
 | `ui_reset_camera` | Re-center the view on the object's center (clears the camera pan; same as double-pressing the middle mouse button) |
 | `ui_set_camera_pan(x, y)` | Set the camera pan in screen space (same as middle-button drag; rotation-independent) |
-| `ui_select_component(name, side?)` | Select a component (name or index; `side` = `iso`/`param` for ParIso models) |
+| `ui_select_component(name, side?)` | Select a component (name or index; `side` = `iso`/`param` for ParIso models). The selection also drives the viewer: the component's triangle-mesh lines are drawn in a yellowish colour (even with the triangles-mesh visualization off), and the shared Colors/Textures Component combo switches to the same component |
+| `ui_deselect_component` | Clear the compound selection (yellow mesh lines disappear; the shared Colors/Textures Component combo reverts to the default). Equivalent to Alt+Left-Clicking the already-selected compound in the viewer |
 | `ui_toggle_component_visibility` | Show/hide the current component |
 | `ui_toggle_object_tree` | Show/hide the current-object tree |
 
@@ -173,7 +182,7 @@ processes only). The MCP server forwards each tool call as one HTTP request:
 |---|---|
 | `ui_screenshot(path?)` | Save the 3D viewport as PNG; returns the file path |
 | `ui_open_dialog(which)` | Open `editor` / `select_options` / `add_param` / `about` window |
-| `ui_action(action, params_json)` | Generic escape hatch for any of the 32 actions |
+| `ui_action(action, params_json)` | Generic escape hatch for any of the 33 actions |
 
 ## Setup
 
@@ -227,6 +236,11 @@ accordingly here.
 - Component combos can retain entries from the previously loaded model
   type (app behavior); trust `ui_state.components` for the current
   model's component names when calling `ui_select_component`.
+- The compound selection (yellow mesh lines + the shared Colors/Textures
+  Component combo) is cleared whenever a new model is (re)rendered — re-select
+  after a load/run if needed. `ui_select_component` is idempotent (re-selecting
+  the same component keeps it selected); use `ui_deselect_component` (or
+  Alt+Click the same compound in the viewer) to clear the selection.
 - The API has no authentication by design; it only listens on loopback.
   Don't forward port 61234 to other interfaces.
 
