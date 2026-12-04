@@ -48,6 +48,7 @@
 #include <QDateTime>
 #include <vector>
 #include <cstdint>
+#include <utility>
 
 // One triangle plus its centroid view-space depth: reusable scratch element
 // for the back-to-front transparency sort (MathMod::SortTransparentIndices).
@@ -59,6 +60,13 @@ struct TriangleDepth {
 class MathMod : public QOpenGLWidget, protected QOpenGLFunctions
 {
     Q_OBJECT
+
+signals:
+    // Emitted when Alt+Left-Click hits a compound in the viewer. globalIndex
+    // is the component index across the whole scene (summed over all types;
+    // see ObjectProperties::componentsinfos).
+    void componentPicked(uint globalIndex);
+
 public:
     uint Ugrid, Vgrid, CutV, CutU;
     int btgauche, btdroit, btmilieu, latence;
@@ -276,6 +284,10 @@ public:
     int minTopoTypeDrawing = 0;   // scene->typedrawing the minTopo buffer was built for
     std::vector<uint> wireBuf;
     std::vector<uint> minTopoBuf;
+    // Selected component (global index across all types; UINT_MAX = none):
+    // its triangle-mesh lines are drawn in a yellowish colour to mark it as
+    // selected. Driven by DrawingOptions (combo / MCP / Alt+Click in the viewer).
+    uint m_selectedComponent = UINT_MAX;
     // Reusable scratch for SortTransparentIndices (grown as needed, so the
     // per-rotation-frame sort performs no heap allocations).
     std::vector<TriangleDepth> sortTriBuf;
@@ -305,6 +317,20 @@ public:
     bool AnyImageTextureHasAlpha() const;
     bool IsComponentTextured(uint component) const;
     QString ImageTexturePathForComponent(uint component) const;
+    // Alt+Left-Click compound picking: ray-triangle intersection against the
+    // current scene mesh (visible components only, double-sided). Returns the
+    // global component index or UINT_MAX when nothing is hit.
+    uint pickComponentAt(QPoint pos) const;
+    // The component whose triangle-mesh lines are drawn in a yellowish colour.
+    // Pass UINT_MAX to clear the selection.
+    void setSelectedComponent(uint g);
+    // The currently selected component (global index; UINT_MAX = none).
+    uint selectedComponent() const;
+    // Triangle-index ranges of one component (global index) in the scene mesh.
+    // Shared by pickComponentAt() and the yellow mesh-line drawing.
+    std::vector<std::pair<uint,uint>> selectedComponentTriangleRanges(const ObjectProperties *scene, uint g) const;
+    // Draw the selected component's triangle-mesh edges in a yellowish colour.
+    void drawSelectedComponentLines(ObjectProperties *scene);
 public slots:
     void fill();
     void draw_norm_clicked();

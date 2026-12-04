@@ -411,8 +411,7 @@ void DrawingOptions::UpdatePar4DModelDetailsPage(TreeStruct &currentstruct)
     ui.ParamComponent_2->insertItems(0, currentstruct.Component);
     ui.stackedProperties->setCurrentIndex(3);
     UpdateDescription(0, PAR_4D_TYPE, currentstruct);
-    UpdateImageTextureComponentCombo();
-    UpdateColorComponentCombo();
+    UpdateComponentCombo();
 }
 
 void DrawingOptions::UpdatePar3DModelDetailsPage(TreeStruct &currentstruct)
@@ -425,8 +424,7 @@ void DrawingOptions::UpdatePar3DModelDetailsPage(TreeStruct &currentstruct)
     ui.ShowParComp->setChecked(true);
     ui.ShowParComp->setText("Show");
     UpdateDescription(0, PAR_TYPE, currentstruct);
-    UpdateImageTextureComponentCombo();
-    UpdateColorComponentCombo();
+    UpdateComponentCombo();
 }
 
 void DrawingOptions::UpdateIsoModelDetailsPage(TreeStruct &currentstruct)
@@ -439,12 +437,14 @@ void DrawingOptions::UpdateIsoModelDetailsPage(TreeStruct &currentstruct)
     ui.ShowIsoComp->setChecked(true);
     ui.ShowIsoComp->setText("Show");
     UpdateDescription(0, ISO_TYPE, currentstruct);
-    UpdateImageTextureComponentCombo();
-    UpdateColorComponentCombo();
+    UpdateComponentCombo();
 }
 
 void DrawingOptions::UpdateScriptEditorAndTreeObject()
 {
+    // A new model was (re)rendered: drop any previous compound selection so
+    // the viewer does not keep highlighting a component of the previous mesh.
+    MathmodRef->setSelectedComponent(UINT_MAX);
     // Update the current Tree Object:
     if (ShowCurrentObjectTree)
         UpdateTreeObject();
@@ -3936,6 +3936,8 @@ void DrawingOptions::on_IsoComponent_activated(int index)
 {
     UpdateDescription(index, ISO_TYPE, MathmodRef->RootObjet.CurrentTreestruct);
     updateShowIsoCmp(index);
+    // Sync the viewer's yellow mesh lines with the selection.
+    MathmodRef->setSelectedComponent(globalIndexFor(index, ISO_TYPE));
 }
 void DrawingOptions::updateShowParComp(int index)
 {
@@ -3972,6 +3974,109 @@ void DrawingOptions::on_ParamComponent_activated(int index)
 {
     UpdateDescription(index, PAR_TYPE, MathmodRef->RootObjet.CurrentTreestruct);
     updateShowParComp(index);
+    // Sync the viewer's yellow mesh lines with the selection.
+    MathmodRef->setSelectedComponent(globalIndexFor(index, PAR_TYPE));
+}
+uint DrawingOptions::globalIndexFor(int localIndex, ModelType type) const
+{
+    const auto &ci = MathmodRef->LocalScene.componentsinfos;
+    if (ci.pariso && type == ISO_TYPE)
+        return ci.NbComponentsType[0] + uint(localIndex);
+    return uint(localIndex);
+}
+
+void DrawingOptions::syncCompoundSelectionCombos(uint globalIndex)
+{
+    // Reflect the selection in the single shared component combo (colors and
+    // image-texture sections).
+    ui.comboBoxColorComponent->blockSignals(true);
+    ui.comboBoxColorComponent->setCurrentIndex(int(globalIndex));
+    ui.comboBoxColorComponent->blockSignals(false);
+    RefreshColorSliders();
+    RefreshImageTexturePathLabel(int(globalIndex));
+}
+
+void DrawingOptions::resetCompoundSelectionCombos()
+{
+    ui.comboBoxColorComponent->blockSignals(true);
+    ui.comboBoxColorComponent->setCurrentIndex(0);
+    ui.comboBoxColorComponent->blockSignals(false);
+    RefreshColorSliders();
+    RefreshImageTexturePathLabel(0);
+}
+
+void DrawingOptions::deselectCompoundSelection()
+{
+    MathmodRef->setSelectedComponent(UINT_MAX);
+    resetCompoundSelectionCombos();
+}
+
+void DrawingOptions::on_viewerPicked(uint globalIndex)
+{
+    // Viewer Alt+Left-Click: map the global component index to the local combo
+    // index of the side it belongs to, then route through the same selection
+    // flow as the combos (description, Show/Hide checkbox, IndexcurrentComponent,
+    // viewer's yellow mesh lines).
+    const auto &cur = MathmodRef->RootObjet.CurrentJsonObject;
+    const auto &ci = MathmodRef->LocalScene.componentsinfos;
+    const bool pariso = cur["ParIso"].isArray();
+    uint total = 0;
+    for (uint n : ci.NbComponentsType) total += n;
+    if (globalIndex >= total)
+        return; // stale/out-of-range index: leave the selection unchanged
+
+    // Toggle-deselect: a second Alt+Click on the already-selected compound
+    // clears the selection (the yellow mesh lines disappear and the colors and
+    // image-texture combos revert to the default target).
+    if (globalIndex == MathmodRef->selectedComponent())
+    {
+        deselectCompoundSelection();
+        return;
+    }
+
+    uint typeStart = 0, type = 0;
+    for (uint i = 0; i < ci.NbComponentsType.size(); i++)
+    {
+        if (globalIndex < typeStart + ci.NbComponentsType[i]) { type = i; break; }
+        typeStart += ci.NbComponentsType[i];
+    }
+    const uint local = globalIndex - typeStart;
+    QComboBox *combo = nullptr;
+    bool isoSide = false;
+    bool is4D = false;
+    if (pariso)
+    {
+        // ParIso: type 0 = param, type 1 = iso.
+        isoSide = (type == 1);
+    }
+    else
+    {
+        isoSide = cur["Iso3D"].isObject();
+        is4D = (cur["Param4D"].isObject() || cur["Param4D_C"].isObject());
+    }
+    if (isoSide)
+        combo = ui.IsoComponent;
+    else if (is4D)
+        combo = ui.ParamComponent_2;
+    else
+        combo = ui.ParamComponent;
+    // Reflect the selection in the combo (blocked so the change does not
+    // re-enter the activated handler), then route through the same selection
+    // flow as the combos.
+    if (!combo || local >= (uint)combo->count())
+        return; // stale/out-of-range local index: leave the selection unchanged
+    combo->blockSignals(true);
+    combo->setCurrentIndex(local);
+    combo->blockSignals(false);
+    if (isoSide)
+        on_IsoComponent_activated(local);
+    else if (is4D)
+        on_ParamComponent_2_activated(local);
+    else
+        on_ParamComponent_activated(local);
+    // Reflect the selection in the colors and image-texture compound
+    // selection combos.
+    syncCompoundSelectionCombos(globalIndex);
 }
 void DrawingOptions::on_xyzcheckBox2_clicked()
 {
@@ -4201,6 +4306,8 @@ void DrawingOptions::on_ParamComponent_2_activated(int index)
 {
     UpdateDescription(index, PAR_4D_TYPE,
                       MathmodRef->RootObjet.CurrentTreestruct);
+    // Sync the viewer's yellow mesh lines with the selection.
+    MathmodRef->setSelectedComponent(globalIndexFor(index, PAR_4D_TYPE));
 }
 void DrawingOptions::on_updateParam_2_clicked()
 {
@@ -4640,13 +4747,26 @@ void DrawingOptions::RefreshColorSliders()
 void DrawingOptions::on_comboBoxColorComponent_currentIndexChanged(int index)
 {
     RefreshColorSliders();
+    RefreshImageTexturePathLabel(index);
 }
 
-void DrawingOptions::UpdateColorComponentCombo()
+void DrawingOptions::RefreshImageTexturePathLabel(int index)
+{
+    if (index < 0)
+    {
+        ui.labelImageTexturePath->setText("");
+        return;
+    }
+    const QString path = MathmodRef->ImageTexturePathForComponent(uint(index));
+    ui.labelImageTexturePath->setText(path.isEmpty() ? "(no image)" : path);
+}
+
+void DrawingOptions::UpdateComponentCombo()
 {
     // Build the global list of component names for the current script (the
-    // same order as the componentsinfos.NbComponentsType entries and the
-    // image-texture component combo).
+    // same order as the componentsinfos.NbComponentsType entries). The Colors/
+    // Textures tab shares ONE component combo for both the colors and the
+    // image-texture sections.
     QStringList names;
     if (MathmodRef->RootObjet.CurrentJsonObject["ParIso"].isArray())
     {
@@ -4664,7 +4784,9 @@ void DrawingOptions::UpdateColorComponentCombo()
         ui.comboBoxColorComponent->setCurrentIndex(previous);
     else
         ui.comboBoxColorComponent->setCurrentIndex(names.size() > 0 ? 0 : -1);
+    MathmodRef->ResizeImageTextureComponents(uint(names.size()));
     RefreshColorSliders();
+    RefreshImageTexturePathLabel(ui.comboBoxColorComponent->currentIndex());
 }
 void DrawingOptions::on_comboBoxTexture_activated(int index)
 {
@@ -4760,7 +4882,7 @@ void DrawingOptions::on_checkBoxImageTexture_toggled(bool checked)
 
 void DrawingOptions::on_pushButtonChooseImage_clicked()
 {
-    if (ui.comboBoxImageTextureComponent->count() <= 0)
+    if (ui.comboBoxColorComponent->count() <= 0)
         return;
     QString fileName = QFileDialog::getOpenFileName(
         this,
@@ -4769,7 +4891,7 @@ void DrawingOptions::on_pushButtonChooseImage_clicked()
         "Images (*.png *.jpg *.jpeg *.bmp *.gif *.ppm *.pgm *.pbm *.pam *.pnm *.pfm *.psd *.svg);;All files (*)");
     if (fileName.isEmpty())
         return;
-    uint component = uint(ui.comboBoxImageTextureComponent->currentIndex());
+    uint component = uint(ui.comboBoxColorComponent->currentIndex());
     if (!MathmodRef->LoadImageTexture(fileName, component))
         return;   // file not loadable: keep the previous image
     ui.labelImageTexturePath->setText(MathmodRef->ImageTexturePathForComponent(component));
@@ -4778,9 +4900,9 @@ void DrawingOptions::on_pushButtonChooseImage_clicked()
 
 void DrawingOptions::on_pushButtonClearImage_clicked()
 {
-    if (ui.comboBoxImageTextureComponent->count() <= 0)
+    if (ui.comboBoxColorComponent->count() <= 0)
         return;
-    uint component = uint(ui.comboBoxImageTextureComponent->currentIndex());
+    uint component = uint(ui.comboBoxColorComponent->currentIndex());
     MathmodRef->ClearImageTexture(component);
     if (!MathmodRef->HasImageTexture())
         ui.checkBoxImageTexture->setChecked(false);
@@ -4791,42 +4913,6 @@ void DrawingOptions::on_pushButtonClearImage_clicked()
 void DrawingOptions::on_comboBoxImageProjection_activated(int index)
 {
     MathmodRef->SetImageTextureProjection(index);
-}
-
-void DrawingOptions::on_comboBoxImageTextureComponent_currentIndexChanged(int index)
-{
-    if (index < 0)
-    {
-        ui.labelImageTexturePath->setText("");
-        return;
-    }
-    const QString path = MathmodRef->ImageTexturePathForComponent(uint(index));
-    ui.labelImageTexturePath->setText(path.isEmpty() ? "(no image)" : path);
-}
-
-void DrawingOptions::UpdateImageTextureComponentCombo()
-{
-    // Build the global list of component names for the current script (the
-    // same order as the componentsinfos.NbComponentsType entries).
-    QStringList names;
-    if (MathmodRef->RootObjet.CurrentJsonObject["ParIso"].isArray())
-    {
-        for (const auto &ts : MathmodRef->RootObjet.CurrentParisoTreestruct)
-            names.append(ts.Component);
-    }
-    else
-    {
-        names.append(MathmodRef->RootObjet.CurrentTreestruct.Component);
-    }
-    const int previous = ui.comboBoxImageTextureComponent->currentIndex();
-    ui.comboBoxImageTextureComponent->clear();
-    ui.comboBoxImageTextureComponent->addItems(names);
-    if (previous >= 0 && previous < names.size())
-        ui.comboBoxImageTextureComponent->setCurrentIndex(previous);
-    else
-        ui.comboBoxImageTextureComponent->setCurrentIndex(names.size() > 0 ? 0 : -1);
-    MathmodRef->ResizeImageTextureComponents(uint(names.size()));
-    on_comboBoxImageTextureComponent_currentIndexChanged(ui.comboBoxImageTextureComponent->currentIndex());
 }
 
 void DrawingOptions::on_C1ScrollBar_valueChanged(int val)

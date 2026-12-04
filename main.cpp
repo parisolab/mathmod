@@ -49,6 +49,10 @@ int main(int argc, char *argv[])
     // save references:
     drawingopt.Parameters = &Parameters;
     drawingopt.MathmodRef = drawingopt.ui.openGLWidget;
+    // Viewer Alt+Left-Click compound picking: route the hit global component
+    // index through the same selection flow as the combos.
+    QObject::connect(drawingopt.MathmodRef, &MathMod::componentPicked,
+                     &drawingopt, &DrawingOptions::on_viewerPicked);
     drawingopt.ui.openGLWidget->Xgrid = drawingopt.ui.openGLWidget->Ygrid = drawingopt.ui.openGLWidget->Zgrid=uint(InitIsoGrid);
     drawingopt.ui.openGLWidget->Ugrid = drawingopt.ui.openGLWidget->Vgrid = uint(InitParGrid);
     // GUI update:

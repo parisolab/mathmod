@@ -2192,7 +2192,7 @@ li.checked::marker { content: &quot;\2612&quot;; }
                              <rect>
                               <x>0</x>
                               <y>0</y>
-                              <width>489</width>
+                              <width>270</width>
                               <height>113</height>
                              </rect>
                             </property>
@@ -2351,6 +2351,14 @@ li.checked::marker { content: &quot;\2612&quot;; }
                             </layout>
                            </widget>
                            <widget class="QWidget" name="page_6">
+                            <property name="geometry">
+                             <rect>
+                              <x>0</x>
+                              <y>0</y>
+                              <width>83</width>
+                              <height>74</height>
+                             </rect>
+                            </property>
                             <attribute name="label">
                              <string>Model splitting</string>
                             </attribute>
@@ -6480,11 +6488,11 @@ li.checked::marker { content: &quot;\2612&quot;; }
                <property name="currentIndex">
                 <number>0</number>
                </property>
-               <widget class="QWidget" name="tab_18">
+               <widget class="QWidget" name="tab_19">
                 <attribute name="title">
-                 <string>Colors</string>
+                 <string>Colors/Textures</string>
                 </attribute>
-                <layout class="QGridLayout" name="gridLayout_26">
+                <layout class="QGridLayout" name="gridLayout_24">
                  <item row="0" column="0">
                   <widget class="QGroupBox" name="ColorsgroupBox_4">
                    <property name="sizePolicy">
@@ -6513,7 +6521,7 @@ li.checked::marker { content: &quot;\2612&quot;; }
                     </palette>
                    </property>
                    <property name="title">
-                    <string/>
+                    <string>Colors:</string>
                    </property>
                    <layout class="QGridLayout" name="gridLayout_20">
                     <item row="0" column="0">
@@ -6851,125 +6859,92 @@ li.checked::marker { content: &quot;\2612&quot;; }
                    </layout>
                   </widget>
                  </item>
-                </layout>
-               </widget>
-               <widget class="QWidget" name="tab_19">
-                <attribute name="title">
-                 <string>Textures</string>
-                </attribute>
-                <layout class="QGridLayout" name="gridLayout_24">
-                 <property name="leftMargin">
-                  <number>2</number>
-                 </property>
-                 <property name="topMargin">
-                  <number>2</number>
-                 </property>
-                 <property name="rightMargin">
-                  <number>2</number>
-                 </property>
-                 <property name="bottomMargin">
-                  <number>2</number>
-                 </property>
-                 <item row="0" column="0">
-                  <widget class="QSplitter" name="splitter_3">
-                   <property name="orientation">
-                    <enum>Qt::Vertical</enum>
-                   </property>
-                   <widget class="QWidget" name="layoutWidget02">
-                    <layout class="QGridLayout" name="gridLayout_22">
-                     <item row="1" column="0">
-                      <widget class="QComboBox" name="comboBoxPigment">
-                       <property name="sizePolicy">
-                        <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
-                         <horstretch>0</horstretch>
-                         <verstretch>0</verstretch>
-                        </sizepolicy>
-                       </property>
-                      </widget>
-                     </item>
-                     <item row="0" column="0">
-                      <widget class="QComboBox" name="comboBoxTexture">
-                       <property name="sizePolicy">
-                        <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
-                         <horstretch>0</horstretch>
-                         <verstretch>0</verstretch>
-                        </sizepolicy>
-                       </property>
-                      </widget>
-                     </item>
-                     <item row="0" column="1" rowspan="2">
-                      <widget class="QPushButton" name="ShowtextureScript">
-                       <property name="sizePolicy">
-                        <sizepolicy hsizetype="Expanding" vsizetype="Preferred">
-                         <horstretch>0</horstretch>
-                         <verstretch>0</verstretch>
-                        </sizepolicy>
-                       </property>
-                       <property name="maximumSize">
-                        <size>
-                         <width>16777215</width>
-                         <height>83</height>
-                        </size>
-                       </property>
-                       <property name="text">
-                        <string>Show Script</string>
-                       </property>
-                      </widget>
-                     </item>
-                    </layout>
-                   </widget>
-                   <widget class="QTextEdit" name="textureEdit">
-                    <property name="sizePolicy">
-                     <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
-                      <horstretch>0</horstretch>
-                      <verstretch>0</verstretch>
-                     </sizepolicy>
-                    </property>
-                    <property name="maximumSize">
-                     <size>
-                      <width>16777215</width>
-                      <height>16777215</height>
-                     </size>
-                    </property>
-                   </widget>
-                  </widget>
-                 </item>
                  <item row="1" column="0">
-                  <layout class="QHBoxLayout" name="horizontalLayout_48">
-                   <item>
-                    <spacer name="horizontalSpacer_8">
-                     <property name="orientation">
-                      <enum>Qt::Horizontal</enum>
-                     </property>
-                     <property name="sizeHint" stdset="0">
-                      <size>
-                       <width>104</width>
-                       <height>20</height>
-                      </size>
-                     </property>
-                    </spacer>
-                   </item>
-                   <item>
-                    <widget class="QPushButton" name="pushButton_5">
-                     <property name="text">
-                      <string>Save Texture</string>
-                     </property>
-                    </widget>
-                   </item>
-                   <item>
-                    <spacer name="horizontalSpacer_5">
-                     <property name="orientation">
-                      <enum>Qt::Horizontal</enum>
-                     </property>
-                     <property name="sizeHint" stdset="0">
-                      <size>
-                       <width>103</width>
-                       <height>20</height>
-                      </size>
-                     </property>
-                    </spacer>
-                   </item>
-                  </layout>
+                  <widget class="QGroupBox" name="groupBox_6">
+                   <property name="title">
+                    <string>Textures</string>
+                   </property>
+                   <layout class="QGridLayout" name="gridLayout_22">
+                    <item row="0" column="0">
+                     <layout class="QVBoxLayout" name="verticalLayout_25">
+                      <item>
+                       <layout class="QHBoxLayout" name="horizontalLayout_84">
+                        <item>
+                         <layout class="QVBoxLayout" name="verticalLayout_23">
+                          <item>
+                           <widget class="QComboBox" name="comboBoxTexture">
+                            <property name="sizePolicy">
+                             <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
+                              <horstretch>0</horstretch>
+                              <verstretch>0</verstretch>
+                             </sizepolicy>
+                            </property>
+                           </widget>
+                          </item>
+                          <item>
+                           <widget class="QComboBox" name="comboBoxPigment">
+                            <property name="sizePolicy">
+                             <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
+                              <horstretch>0</horstretch>
+                              <verstretch>0</verstretch>
+                             </sizepolicy>
+                            </property>
+                           </widget>
+                          </item>
+                         </layout>
+                        </item>
+                        <item>
+                         <layout class="QVBoxLayout" name="verticalLayout_24">
+                          <item>
+                           <widget class="QPushButton" name="ShowtextureScript">
+                            <property name="sizePolicy">
+                             <sizepolicy hsizetype="Expanding" vsizetype="Preferred">
+                              <horstretch>0</horstretch>
+                              <verstretch>0</verstretch>
+                             </sizepolicy>
+                            </property>
+                            <property name="maximumSize">
+                             <size>
+                              <width>16777215</width>
+                              <height>83</height>
+                             </size>
+                            </property>
+                            <property name="text">
+                             <string>Show Script</string>
+                            </property>
+                           </widget>
+                          </item>
+                          <item>
+                           <widget class="QPushButton" name="pushButton_5">
+                            <property name="text">
+                             <string>Save Texture</string>
+                            </property>
+                           </widget>
+                          </item>
+                         </layout>
+                        </item>
+                       </layout>
+                      </item>
+                      <item>
+                       <widget class="QTextEdit" name="textureEdit">
+                        <property name="sizePolicy">
+                         <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
+                          <horstretch>0</horstretch>
+                          <verstretch>0</verstretch>
+                         </sizepolicy>
+                        </property>
+                        <property name="maximumSize">
+                         <size>
+                          <width>16777215</width>
+                          <height>16777215</height>
+                         </size>
+                        </property>
+                       </widget>
+                      </item>
+                     </layout>
+                    </item>
+                   </layout>
+                  </widget>
                  </item>
                  <item row="2" column="0">
                   <widget class="QGroupBox" name="groupBoxImageTexture">
@@ -6980,7 +6955,7 @@ li.checked::marker { content: &quot;\2612&quot;; }
                     </sizepolicy>
                    </property>
                    <property name="title">
-                    <string>Image Texture (per component)</string>
+                    <string>Image Texture</string>
                    </property>
                    <layout class="QGridLayout" name="gridLayout_imageTexture">
                     <property name="leftMargin">
@@ -7020,30 +6995,13 @@ li.checked::marker { content: &quot;\2612&quot;; }
                      </widget>
                     </item>
                     <item row="1" column="0">
-                     <widget class="QLabel" name="labelImageTextureComponent">
-                      <property name="text">
-                       <string>Component:</string>
-                      </property>
-                     </widget>
-                    </item>
-                    <item row="1" column="1" colspan="2">
-                     <widget class="QComboBox" name="comboBoxImageTextureComponent">
-                      <property name="sizePolicy">
-                       <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
-                        <horstretch>0</horstretch>
-                        <verstretch>0</verstretch>
-                       </sizepolicy>
-                      </property>
-                     </widget>
-                    </item>
-                    <item row="2" column="0">
                      <widget class="QLabel" name="labelImageTextureProjection">
                       <property name="text">
                        <string>Projection:</string>
                       </property>
                      </widget>
                     </item>
-                    <item row="2" column="1" colspan="2">
+                    <item row="1" column="1" colspan="2">
                      <widget class="QComboBox" name="comboBoxImageProjection">
                       <property name="sizePolicy">
                        <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
@@ -7053,7 +7011,7 @@ li.checked::marker { content: &quot;\2612&quot;; }
                       </property>
                      </widget>
                     </item>
-                    <item row="3" column="0" colspan="3">
+                    <item row="2" column="0" colspan="3">
                      <widget class="QLabel" name="labelImageTexturePath">
                       <property name="sizePolicy">
                        <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
@@ -7061,14 +7019,14 @@ li.checked::marker { content: &quot;\2612&quot;; }
                         <verstretch>0</verstretch>
                        </sizepolicy>
                       </property>
+                      <property name="styleSheet">
+                       <string>color: gray;</string>
+                      </property>
                       <property name="text">
                        <string/>
                       </property>
                       <property name="wordWrap">
                        <bool>true</bool>
-                      </property>
-                      <property name="styleSheet">
-                       <string>color: gray;</string>
                       </property>
                      </widget>
                     </item>

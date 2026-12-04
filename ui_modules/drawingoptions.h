@@ -149,9 +149,11 @@ public slots:
     void UpdatePar3DModelDetailsPage(TreeStruct &);
     void UpdatePar4DModelDetailsPage(TreeStruct &);
     void UpdateIsoModelDetailsPage(TreeStruct &);
-    void UpdateImageTextureComponentCombo();
-    void UpdateColorComponentCombo();
+    // The Colors/Textures tab shares ONE component combo (comboBoxColorComponent)
+    // for both the colors and the image-texture sections.
+    void UpdateComponentCombo();
     void RefreshColorSliders();
+    void RefreshImageTexturePathLabel(int index);
     void UpdateTreeObject();
     void on_updateButton_clicked();
     void on_updateJObject(QJsonObject &);
@@ -189,6 +191,21 @@ public slots:
     void AddParametersToTree(QTreeWidgetItem *, TreeStruct &);
     void on_IsoComponent_activated(int);
     void on_ParamComponent_activated(int);
+    // Viewer Alt+Left-Click picking: route the hit global component index
+    // through the same selection flow as the combos.
+    void on_viewerPicked(uint globalIndex);
+    // Map a local (side-local) component index to the global component index
+    // (summed over all types, e.g. iso side of a ParIso = NbComponentsType[0] + i).
+    uint globalIndexFor(int localIndex, ModelType type) const;
+    // Reflect a global component selection in the colors and image-texture
+    // compound selection combos (and refresh the displayed sliders/label).
+    void syncCompoundSelectionCombos(uint globalIndex);
+    // Reset the colors and image-texture compound selection combos to the
+    // default (index 0). Used when the compound selection is cleared.
+    void resetCompoundSelectionCombos();
+    // Clear the compound selection everywhere: yellow mesh lines disappear
+    // and the colors/image-texture combos revert to the default target.
+    void deselectCompoundSelection();
     void on_xycheckBox_clicked();
     void on_xyhorizontalScrollBar_valueChanged(int);
     void on_xzcheckBox_clicked();
@@ -282,7 +299,6 @@ public slots:
     void on_pushButtonChooseImage_clicked();
     void on_pushButtonClearImage_clicked();
     void on_comboBoxImageProjection_activated(int);
-    void on_comboBoxImageTextureComponent_currentIndexChanged(int);
     void on_comboBoxColorComponent_currentIndexChanged(int);
     void on_C1ScrollBar_valueChanged(int);
     void on_C2ScrollBar_valueChanged(int);

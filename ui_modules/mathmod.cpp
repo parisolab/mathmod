@@ -1010,6 +1010,7 @@ void MathMod::restarttimer(int newlatence)
 #include <vector>
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 
 // Call this whenever the model/view rotation changes while transparency is active.
 // Sorts one contiguous range of triangle indices back-to-front (farthest from
@@ -1202,7 +1203,11 @@ void MathMod::EnsureWireframeBuffers(ObjectProperties *scene, bool force)
                 cndDrawn = true;
                 break;
             }
-    const bool wireActive = (scene->triangles == 1) || cndDrawn;
+    // The wire buffer is also built when a compound is selected: its
+    // yellowish mesh lines are drawn even with the triangles grid deactivated
+    // (the selected compound is the visual indication of the selection).
+    const bool wireActive = (scene->triangles == 1) || cndDrawn ||
+                            (m_selectedComponent != UINT_MAX);
     const bool minActive  = (scene->mesh == 1);
     if (!wireActive && !minActive)
         return;
@@ -1920,6 +1925,193 @@ void MathMod::DrawParisoCND(ObjectProperties *scene, uint compindex)
     glUniform1i(uniformThereisRGBA, 1);
 }
 
+// Double-sided ray-triangle intersection (Möller–Trumbore). Returns the
+// distance along the ray to the hit triangle, or -1.0f when there is no hit.
+static float RayTriangleHit(const QVector3D &origin, const QVector3D &dir,
+                            const float *p0, const float *p1, const float *p2)
+{
+    const QVector3D v0(p0[0], p0[1], p0[2]);
+    const QVector3D v1(p1[0], p1[1], p1[2]);
+    const QVector3D v2(p2[0], p2[1], p2[2]);
+    const QVector3D edge1 = v1 - v0;
+    const QVector3D edge2 = v2 - v0;
+    const QVector3D h = QVector3D::crossProduct(dir, edge2);
+    const float a = QVector3D::dotProduct(edge1, h);
+    if (fabsf(a) < 1e-8f)
+        return -1.0f;
+    const float f = 1.0f / a;
+    const QVector3D s = origin - v0;
+    const float u = f * QVector3D::dotProduct(s, h);
+    if (u < 0.0f || u > 1.0f)
+        return -1.0f;
+    const QVector3D q = QVector3D::crossProduct(s, edge1);
+    const float v = f * QVector3D::dotProduct(dir, q);
+    if (v < 0.0f || u + v > 1.0f)
+        return -1.0f;
+    const float t = f * QVector3D::dotProduct(edge2, q);
+    if (t < 0.0f)
+        return -1.0f;
+    return t;
+}
+
+// Shared empty vector used as a fallback for per-component counts when the
+// recording was not done (keeps the guarded lookups valid).
+static const std::vector<uint> kEmptyPerCompCounts;
+
+std::vector<std::pair<uint,uint>> MathMod::selectedComponentTriangleRanges(const ObjectProperties *scene, uint g) const
+{
+    std::vector<std::pair<uint,uint>> out;
+    const auto &ci = scene->componentsinfos;
+    // Find the type containing g and the global/local indexes.
+    uint typeStart = 0, type = 0;
+    for (uint i = 0; i < ci.NbComponentsType.size(); i++)
+    {
+        if (g < typeStart + ci.NbComponentsType[i]) { type = i; break; }
+        typeStart += ci.NbComponentsType[i];
+    }
+    if (g >= typeStart + ci.NbComponentsType[type])
+        return out; // stale/out-of-range selection
+    uint local = g - typeStart;
+    if (!ci.ThereisCND[type])
+    {
+        uint triStart = ci.ParisoTriangle[2 * g] / 3;
+        uint triCount = ci.ParisoTriangle[2 * g + 1];
+        if (triCount > 0)
+            out.emplace_back(triStart, triCount);
+        return out;
+    }
+    // CND: three sub-blocks (NoCND / Verify / NotVerify) per type. The border
+    // block (line loops) is excluded from picking.
+    uint start = ci.ParisoTriangle[2 * typeStart] / 3;
+    const std::vector<uint> &perNo  = (type < ci.NbTrianglesNoCND_perComp.size())
+                                      ? ci.NbTrianglesNoCND_perComp[type] : kEmptyPerCompCounts;
+    const std::vector<uint> &perVer = (type < ci.NbTrianglesVerifyCND_perComp.size())
+                                      ? ci.NbTrianglesVerifyCND_perComp[type] : kEmptyPerCompCounts;
+    const std::vector<uint> &perNot = (type < ci.NbTrianglesNotVerifyCND_perComp.size())
+                                      ? ci.NbTrianglesNotVerifyCND_perComp[type] : kEmptyPerCompCounts;
+    uint nNo = 0, nVer = 0;
+    for (uint c : perNo)  nNo  += c;
+    for (uint c : perVer) nVer += c;
+    uint accNo = 0, accVer = 0, accNot = 0;
+    for (uint j = 0; j < local; j++)
+    {
+        accNo  += (j < perNo.size()  ? perNo[j]  : 0);
+        accVer += (j < perVer.size() ? perVer[j] : 0);
+        accNot += (j < perNot.size() ? perNot[j] : 0);
+    }
+    uint cntNo  = (local < perNo.size()  ? perNo[local]  : 0);
+    uint cntVer = (local < perVer.size() ? perVer[local] : 0);
+    uint cntNot = (local < perNot.size() ? perNot[local] : 0);
+    if (cntNo > 0)  out.emplace_back(start + accNo, cntNo);
+    if (cntVer > 0) out.emplace_back(start + nNo + accVer, cntVer);
+    if (cntNot > 0) out.emplace_back(start + nNo + nVer + accNot, cntNot);
+    return out;
+}
+
+uint MathMod::pickComponentAt(QPoint pos) const
+{
+    if (!PutObjectInsideCubeOk || LocalScene.PolyNumber == 0)
+        return UINT_MAX;
+    if (screenWidth <= 0 || screenHeight <= 0)
+        return UINT_MAX;
+    // Build the ray from the click position through the current view matrix
+    // (identical to the matrix the surface was rendered with).
+    const QMatrix4x4 invVP = matrixModelViewProjectionx.inverted();
+    const float xNdc = 2.0f * pos.x() / screenWidth - 1.0f;
+    const float yNdc = 1.0f - 2.0f * pos.y() / screenHeight;
+    QVector4D near = invVP * QVector4D(xNdc, yNdc, -1.0f, 1.0f);
+    QVector4D far  = invVP * QVector4D(xNdc, yNdc,  1.0f, 1.0f);
+    if (qAbs(near.w()) < 1e-12f || qAbs(far.w()) < 1e-12f)
+        return UINT_MAX;
+    near /= near.w();
+    far  /= far.w();
+    const QVector3D origin(near.x(), near.y(), near.z());
+    QVector3D dir(far.x() - near.x(), far.y() - near.y(), far.z() - near.z());
+    if (dir.lengthSquared() < 1e-12f)
+        return UINT_MAX;
+    dir.normalize();
+
+    const auto &ci = LocalScene.componentsinfos;
+    uint totalComponents = 0;
+    for (uint n : ci.NbComponentsType)
+        totalComponents += n;
+    const float *verts = LocalScene.ArrayNorVer_localPt;
+    const uint *indices = LocalScene.PolyIndices_localPt;
+    float bestT = std::numeric_limits<float>::max();
+    uint bestG = UINT_MAX;
+    for (uint g = 0; g < totalComponents; g++)
+    {
+        if (g >= ci.ShowParIsoCmp.size() || !ci.ShowParIsoCmp[g])
+            continue;
+        const auto ranges = selectedComponentTriangleRanges(&LocalScene, g);
+        for (const auto &r : ranges)
+        {
+            for (uint t = r.first; t < r.first + r.second; t++)
+            {
+                const uint e = 3 * t;
+                const uint i0 = indices[e + 0];
+                const uint i1 = indices[e + 1];
+                const uint i2 = indices[e + 2];
+                const float *p0 = &verts[10 * i0 + 7];
+                const float *p1 = &verts[10 * i1 + 7];
+                const float *p2 = &verts[10 * i2 + 7];
+                const float tHit = RayTriangleHit(origin, dir, p0, p1, p2);
+                if (tHit > 1e-4f && tHit < bestT)
+                {
+                    bestT = tHit;
+                    bestG = g;
+                }
+            }
+        }
+    }
+    return bestG;
+}
+
+void MathMod::setSelectedComponent(uint g)
+{
+    if (m_selectedComponent == g)
+        return;
+    m_selectedComponent = g;
+    update();
+}
+
+uint MathMod::selectedComponent() const
+{
+    return m_selectedComponent;
+}
+
+void MathMod::drawSelectedComponentLines(ObjectProperties *scene)
+{
+    if (m_selectedComponent == UINT_MAX)
+        return;
+    const auto &ci = scene->componentsinfos;
+    uint totalComponents = 0;
+    for (uint n : ci.NbComponentsType)
+        totalComponents += n;
+    if (m_selectedComponent >= totalComponents)
+        return;
+    if (m_selectedComponent >= ci.ShowParIsoCmp.size() || !ci.ShowParIsoCmp[m_selectedComponent])
+        return;
+    const auto ranges = selectedComponentTriangleRanges(scene, m_selectedComponent);
+    if (ranges.empty() || wireCount == 0)
+        return;
+    // Yellowish colour: draw the selected component's triangle-mesh edges on
+    // top of the normal grid lines (GL_LEQUAL so the lines at the same depth
+    // as the grid lines still win).
+    static const float kSelectedCol[4] = {1.0f, 0.82f, 0.15f, 1.0f};
+    glDepthFunc(GL_LEQUAL);
+    glUniform4fv(uniformGridColor, 1, kSelectedCol);
+    glUniform1i(uniformdrawgridColor, 1);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, wireVbo);
+    for (const auto &r : ranges)
+        glDrawElements(GL_LINES, 6 * r.second, GL_UNSIGNED_INT, (void *)(6 * r.first * sizeof(uint)));
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, vbo[1]);
+    glDepthFunc(GL_LESS);
+    // Restore the normal grid colour for anything drawn after this call.
+    glUniform4fv(uniformGridColor, 1, scene->gridcol);
+    glUniform1i(uniformdrawgridColor, 0);
+}
+
 void MathMod::DrawTrianglMesh(ObjectProperties *scene)
 {
     size_t Offset = 0;
@@ -2571,6 +2763,13 @@ void MathMod::draw(ObjectProperties *scene)
     if (scene->triangles == 1 && scene->componentsinfos.updateviewer)
         DrawTrianglMesh(scene);
 
+    // Selected-component yellowish mesh lines: drawn whenever a compound is
+    // selected - even with the triangles grid deactivated - and only for the
+    // selected compound. This is the visual indication of the selection.
+    // No-op when nothing is selected.
+    if (scene->componentsinfos.updateviewer)
+        drawSelectedComponentLines(scene);
+
     // Bounding Box:
     if (scene->boundingbox == 1)
         drawCube();
@@ -2723,6 +2922,19 @@ void MathMod::mousePressEvent(QMouseEvent *e)
         rotation = oldRotation;
     if (e->button() == Qt::LeftButton)
     {
+        if (e->modifiers() & Qt::AltModifier)
+        {
+            // Alt+Click: select the compound hit by the ray (no rotation).
+            const uint hit = pickComponentAt(e->pos());
+            if (hit != UINT_MAX)
+                emit componentPicked(hit);
+            btgauche = 0;
+            mouseLeftDown = false;
+            btdroit = 0;
+            mouseRightDown = false;
+            btmilieu = 0;
+            return;
+        }
         btgauche = 1;
         mouseLeftDown =true;
     }
