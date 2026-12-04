@@ -40,6 +40,7 @@
  <li><a href="#Texture_Pigment">Texture and Pigment</a>
  <ol>
  <li><a href="#Texture">Texture object</a>
+ <li><a href="#Image_texture">Image-as-texture</a>
  <li><a href="#Pigment">Pigment object</a>
  <li><a href="#ScriptsExamples">Scripts Examples</a>
  </ol>
@@ -663,6 +664,23 @@ Script sample:<br>
      "B=sin(y*pi)*cos(x*pi)",
      "T=1"
 }</pre>
+<p><b>Note:</b> exactly 4 channel expressions are required (R/G/B/T in RGB mode, H/S/V/T in HSV mode) — the app only parses a Texture block with 4 channels. The texture expressions are also compiled against the model's Consts, sliders, imports and Functs, so a texture can call a defined function. The <code>cmpId</code> variable — not <code>CmpId(0)</code> — is the correct way to make a color depend on the component.</p>
+</li>
+<a name="Image_texture"></a>
+<li>
+<b>Image-as-texture</b>: the Appearance &rarr; Colors/Textures tab has a <b>"Use image texture"</b> checkbox. Enabling it draws the surface with a user-chosen image instead of the procedural texture, <b>one image per component</b>:
+<ul>
+<li>Use the shared <b>Component</b> combo in the Colors/Textures tab to pick which component to assign; <b>Choose Image&hellip;</b> loads a file (PNG/JPEG/BMP/GIF/PPM/SVG/&hellip;), <b>Clear</b> removes it, and the label shows the loaded path. Only components with an image are textured; the rest keep the procedural texture/colors.</li>
+<li><b>Projection</b> (the <b>Projection</b> combo, Flat / Spherical):
+  <ul>
+  <li><b>Flat</b> — for parametric surfaces, the (u,v) parameter coordinates are used as image UVs; for isosurfaces, a planar projection of the vertex positions is used (positions normalized to the object-space bounding box).</li>
+  <li><b>Spherical</b> — equirectangular mapping from the object-space position (azimuth/elevation &rarr; U/V).</li>
+  </ul>
+</li>
+<li>The image is stored as a QImage and uploaded to the GPU lazily in the draw loop; one slot per component.</li>
+<li>Alpha channel: if any component's image has an alpha channel, the surface is drawn with back-to-front transparency sorting (the same mechanism used for semi-transparent materials).</li>
+<li>Parametric surfaces: the image UVs are built inside <code>CalculateColorsPoints</code> (one (u,v) pair per grid vertex, plus interpolated pairs for CND-appended clipping vertices), so they stay aligned with the mesh across morphs and per-component redraws. Isosurfaces keep position-based UVs (planar projection).</li>
+</ul>
 </li>
 <a name="Pigment"></a>
 <li>
@@ -1424,6 +1442,7 @@ The 3D viewport can be controlled with the mouse. The surface stays placed at th
   <li><b>Right-button drag</b> — zoom in/out (drag down to move the camera closer, up to move it away).</li>
   <li><b>Middle-button drag</b> — pan the camera. The camera moves up/down and left/right in the same direction as the pointer, independently of the current rotation of the axes.</li>
   <li><b>Middle-button double-press</b> (two presses within ~0.35 s) — re-center the view on the mathematical object's center.</li>
+  <li><b>Alt+Left-Click</b> — select the compound (component) hit by the pointer. The selected component's triangle-mesh lines are drawn in a <b>yellowish</b> colour (even when the Triangles mesh visualization is off), and the shared Colors/Textures Component combo switches to the same component. <b>Alt+Left-Click on the same compound again deselects it</b> (the yellow lines disappear and the combo reverts to the default target). The selection is cleared whenever a new model is rendered.</li>
   <li><b>Pinch gesture</b> (touch) — zoom in/out.</li>
 </ul>
 <a name="TabbedPages"></a>
@@ -1449,12 +1468,12 @@ The 3D viewport can be controlled with the mouse. The surface stays placed at th
   </li>
   <a name="Appearance"></a>
   <li><h3>The "Appearance" page</h3>
-  <a href="images/Appearance/colors.png">Colors page</a><br>
-  <a href="images/Appearance/texture.png">Texture page</a><br>
+  <a href="images/Appearance/colors.png">Colors/Textures page</a><br>
   <a href="images/Appearance/specular.png">Specular page</a><br>
   <a href="images/Appearance/ambient.png">Ambient page</a><br>
   <a href="images/Appearance/diffuse.png">Diffuse page</a><br>
   <a href="images/Appearance/threads.png">Threads page</a><br>
+  <p><b>Colors/Textures page</b> — front/back surface colors are <b>per component</b> (up to 100 components), plus the procedural (R/G/B/T or H/S/V/T) texture and the optional <a href="#Image_texture">image-as-texture</a> (one image per component, Flat/Spherical projection). A single shared <b>Component</b> combo at the top of the page selects the target for both sections: pick the component, then the <b>Front Surface</b> / <b>Back Surface</b> / <b>Grid</b> / <b>BackGround</b> target for colors, or the image-texture (Choose Image… / Clear / Projection) controls for textures. Front/Back use the selected component's colors; Grid and BackGround are global and shared by all components. Changing the color of one component does not affect the others — including for models with a CND (region condition), whose blocks are drawn per component.</p>
   </li>
   <a name="Sliders"></a>
   <li><h3>The "Sliders" page</h3></li>
