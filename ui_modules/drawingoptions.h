@@ -192,8 +192,24 @@ public slots:
     void on_IsoComponent_activated(int);
     void on_ParamComponent_activated(int);
     // Viewer Alt+Left-Click picking: route the hit global component index
-    // through the same selection flow as the combos.
-    void on_viewerPicked(uint globalIndex);
+    // through the same selection flow as the combos. additive (Ctrl held)
+    // toggles the hit in the multi-selection instead of replacing it.
+    void on_viewerPicked(uint globalIndex, bool additive);
+    // Control-API/MCP selection flow: select the compound with an explicit
+    // mode ("replace" | "add" | "toggle").
+    void selectCompoundWithMode(uint globalIndex, const QString &mode);
+    // Replace the selection with a single compound and route through the
+    // same selection flow as the combos (description, Show/Hide checkbox,
+    // combo reflection, viewer yellow mesh lines).
+    void replaceSelectionFlow(uint globalIndex);
+    // Reflect the primary (most-recently-selected) compound in the Model
+    // Details combo, the description, the Show/Hide checkbox, and the shared
+    // Colors/Textures Component combo — without re-entering the
+    // combo-activated flow (which would replace the selection).
+    void reflectPrimarySelection(uint primary);
+    // The component name for a global index (via the Model Details combos);
+    // empty string when the index is stale/out-of-range.
+    QString componentNameForGlobalIndex(uint g) const;
     // Map a local (side-local) component index to the global component index
     // (summed over all types, e.g. iso side of a ParIso = NbComponentsType[0] + i).
     uint globalIndexFor(int localIndex, ModelType type) const;

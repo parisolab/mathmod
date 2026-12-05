@@ -1203,11 +1203,17 @@ void MathMod::EnsureWireframeBuffers(ObjectProperties *scene, bool force)
                 cndDrawn = true;
                 break;
             }
-    // The wire buffer is also built when a compound is selected: its
+    // The wire buffer is also built when compounds are selected: their
     // yellowish mesh lines are drawn even with the triangles grid deactivated
-    // (the selected compound is the visual indication of the selection).
-    const bool wireActive = (scene->triangles == 1) || cndDrawn ||
-                            (m_selectedComponent != UINT_MAX);
+    // (the selected compounds are the visual indication of the selection).
+    bool anySelected = false;
+    for (const auto &b : m_selectedComponents)
+        if (b)
+        {
+            anySelected = true;
+            break;
+        }
+    const bool wireActive = (scene->triangles == 1) || cndDrawn || anySelected;
     const bool minActive  = (scene->mesh == 1);
     if (!wireActive && !minActive)
         return;
@@ -2069,9 +2075,82 @@ uint MathMod::pickComponentAt(QPoint pos) const
 
 void MathMod::setSelectedComponent(uint g)
 {
-    if (m_selectedComponent == g)
+    // Snapshot the old state for the redundant-update check.
+    bool anySelected = false;
+    uint oldCount = 0;
+    for (const auto &b : m_selectedComponents)
+    {
+        if (b)
+        {
+            anySelected = true;
+            oldCount++;
+        }
+    }
+    const uint oldPrimary = m_selectedComponent;
+
+    if (g == UINT_MAX)
+    {
+        if (!anySelected && oldPrimary == UINT_MAX)
+            return;   // nothing changed
+        for (auto &b : m_selectedComponents)
+            b = 0;
+        m_selectedComponent = UINT_MAX;
+        update();
         return;
+    }
+    // Skip a redundant update when the selection already was exactly {g}.
+    const bool sameSet = (oldPrimary == g && oldCount == 1 && isComponentSelected(g));
+    if (sameSet)
+        return;
+    if (g >= m_selectedComponents.size())
+        m_selectedComponents.resize(g + 1, 0);
+    std::fill(m_selectedComponents.begin(), m_selectedComponents.end(), 0);
+    m_selectedComponents[g] = 1;
     m_selectedComponent = g;
+    update();
+}
+
+void MathMod::toggleSelectedComponent(uint g)
+{
+    if (g == UINT_MAX)
+    {
+        clearSelection();
+        return;
+    }
+    if (g >= m_selectedComponents.size())
+        m_selectedComponents.resize(g + 1, 0);
+    m_selectedComponents[g] = (m_selectedComponents[g] == 0) ? 1 : 0;
+    if (m_selectedComponents[g])
+    {
+        // Just added: this component becomes the primary.
+        m_selectedComponent = g;
+    }
+    else if (m_selectedComponent == g)
+    {
+        // The primary was removed: fall back to the highest remaining
+        // selected component (deterministic), or clear the primary.
+        m_selectedComponent = UINT_MAX;
+        for (uint i = 0; i < m_selectedComponents.size(); i++)
+            if (m_selectedComponents[i])
+                m_selectedComponent = i;
+    }
+    update();
+}
+
+void MathMod::clearSelection()
+{
+    bool anySelected = false;
+    for (const auto &b : m_selectedComponents)
+        if (b)
+        {
+            anySelected = true;
+            break;
+        }
+    if (!anySelected && m_selectedComponent == UINT_MAX)
+        return;   // nothing changed
+    for (auto &b : m_selectedComponents)
+        b = 0;
+    m_selectedComponent = UINT_MAX;
     update();
 }
 
@@ -2080,22 +2159,43 @@ uint MathMod::selectedComponent() const
     return m_selectedComponent;
 }
 
+bool MathMod::isComponentSelected(uint g) const
+{
+    return g < m_selectedComponents.size() && m_selectedComponents[g] != 0;
+}
+
+void MathMod::ResizeSelectedComponents(uint count)
+{
+    if (m_selectedComponents.size() < count)
+        m_selectedComponents.resize(count, 0);
+    else if (m_selectedComponents.size() > count)
+        m_selectedComponents.resize(count);
+}
+
 void MathMod::drawSelectedComponentLines(ObjectProperties *scene)
 {
-    if (m_selectedComponent == UINT_MAX)
-        return;
     const auto &ci = scene->componentsinfos;
     uint totalComponents = 0;
     for (uint n : ci.NbComponentsType)
         totalComponents += n;
-    if (m_selectedComponent >= totalComponents)
+    // Collect the visible selected components (skip hidden or empty ones).
+    std::vector<std::pair<uint, std::vector<std::pair<uint,uint>>> > selected;
+    for (uint g = 0; g < m_selectedComponents.size(); g++)
+    {
+        if (!m_selectedComponents[g])
+            continue;
+        if (g >= totalComponents)
+            continue;
+        if (g >= ci.ShowParIsoCmp.size() || !ci.ShowParIsoCmp[g])
+            continue;
+        const auto ranges = selectedComponentTriangleRanges(scene, g);
+        if (ranges.empty())
+            continue;
+        selected.emplace_back(g, ranges);
+    }
+    if (selected.empty() || wireCount == 0)
         return;
-    if (m_selectedComponent >= ci.ShowParIsoCmp.size() || !ci.ShowParIsoCmp[m_selectedComponent])
-        return;
-    const auto ranges = selectedComponentTriangleRanges(scene, m_selectedComponent);
-    if (ranges.empty() || wireCount == 0)
-        return;
-    // Yellowish colour: draw the selected component's triangle-mesh edges on
+    // Yellowish colour: draw the selected components' triangle-mesh edges on
     // top of the normal grid lines (GL_LEQUAL so the lines at the same depth
     // as the grid lines still win).
     static const float kSelectedCol[4] = {1.0f, 0.82f, 0.15f, 1.0f};
@@ -2103,8 +2203,9 @@ void MathMod::drawSelectedComponentLines(ObjectProperties *scene)
     glUniform4fv(uniformGridColor, 1, kSelectedCol);
     glUniform1i(uniformdrawgridColor, 1);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, wireVbo);
-    for (const auto &r : ranges)
-        glDrawElements(GL_LINES, 6 * r.second, GL_UNSIGNED_INT, (void *)(6 * r.first * sizeof(uint)));
+    for (const auto &kv : selected)
+        for (const auto &r : kv.second)
+            glDrawElements(GL_LINES, 6 * r.second, GL_UNSIGNED_INT, (void *)(6 * r.first * sizeof(uint)));
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, vbo[1]);
     glDepthFunc(GL_LESS);
     // Restore the normal grid colour for anything drawn after this call.
@@ -2544,6 +2645,11 @@ void MathMod::draw(ObjectProperties *scene)
     for (uint i = 0; i < scene->componentsinfos.NbComponentsType.size(); i++)
         totalComponents += scene->componentsinfos.NbComponentsType[i];
     ResizeImageTextureComponents(totalComponents);
+    // Keep the multi-component selection set in sync with the scene.
+    ResizeSelectedComponents(totalComponents);
+    // The primary may have been dropped by the resize: keep it a valid index.
+    if (m_selectedComponent >= totalComponents)
+        m_selectedComponent = UINT_MAX;
 
     // Ensure the images are uploaded (GL context available here). The
     // useImageTexture uniform is reset after glUseProgram below.
@@ -2927,7 +3033,7 @@ void MathMod::mousePressEvent(QMouseEvent *e)
             // Alt+Click: select the compound hit by the ray (no rotation).
             const uint hit = pickComponentAt(e->pos());
             if (hit != UINT_MAX)
-                emit componentPicked(hit);
+                emit componentPicked(hit, (e->modifiers() & Qt::ControlModifier) != 0);
             btgauche = 0;
             mouseLeftDown = false;
             btdroit = 0;

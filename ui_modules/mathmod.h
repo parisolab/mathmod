@@ -64,8 +64,9 @@ class MathMod : public QOpenGLWidget, protected QOpenGLFunctions
 signals:
     // Emitted when Alt+Left-Click hits a compound in the viewer. globalIndex
     // is the component index across the whole scene (summed over all types;
-    // see ObjectProperties::componentsinfos).
-    void componentPicked(uint globalIndex);
+    // see ObjectProperties::componentsinfos). additive (Ctrl held) requests an
+    // add/remove toggle of that compound instead of a replace.
+    void componentPicked(uint globalIndex, bool additive);
 
 public:
     uint Ugrid, Vgrid, CutV, CutU;
@@ -284,9 +285,12 @@ public:
     int minTopoTypeDrawing = 0;   // scene->typedrawing the minTopo buffer was built for
     std::vector<uint> wireBuf;
     std::vector<uint> minTopoBuf;
-    // Selected component (global index across all types; UINT_MAX = none):
-    // its triangle-mesh lines are drawn in a yellowish colour to mark it as
-    // selected. Driven by DrawingOptions (combo / MCP / Alt+Click in the viewer).
+    // Multi-component selection (global indices across all types). The set is
+    // the source of truth for the yellow mesh lines (each selected component
+    // is drawn in a yellowish colour); m_selectedComponent is the "primary"
+    // (most-recently-selected) index, which the combos reflect. Driven by
+    // DrawingOptions (combo / MCP / Alt+Click in the viewer).
+    std::vector<char> m_selectedComponents;
     uint m_selectedComponent = UINT_MAX;
     // Reusable scratch for SortTransparentIndices (grown as needed, so the
     // per-rotation-frame sort performs no heap allocations).
@@ -321,15 +325,24 @@ public:
     // current scene mesh (visible components only, double-sided). Returns the
     // global component index or UINT_MAX when nothing is hit.
     uint pickComponentAt(QPoint pos) const;
-    // The component whose triangle-mesh lines are drawn in a yellowish colour.
-    // Pass UINT_MAX to clear the selection.
+    // Replace the selection with just g (UINT_MAX clears the selection).
     void setSelectedComponent(uint g);
-    // The currently selected component (global index; UINT_MAX = none).
+    // Toggle g in the selection (add or remove just that component).
+    void toggleSelectedComponent(uint g);
+    // Clear the whole selection.
+    void clearSelection();
+    // The primary (most-recently-selected) component (global index; UINT_MAX = none).
     uint selectedComponent() const;
+    // Whether g is in the selection (out-of-range = false).
+    bool isComponentSelected(uint g) const;
+    // The selection set (global indices; out-of-range entries read as false).
+    const std::vector<char> &selectedComponents() const { return m_selectedComponents; }
+    // Keep the selection set in sync with the scene's component count.
+    void ResizeSelectedComponents(uint count);
     // Triangle-index ranges of one component (global index) in the scene mesh.
     // Shared by pickComponentAt() and the yellow mesh-line drawing.
     std::vector<std::pair<uint,uint>> selectedComponentTriangleRanges(const ObjectProperties *scene, uint g) const;
-    // Draw the selected component's triangle-mesh edges in a yellowish colour.
+    // Draw the selected components' triangle-mesh edges in a yellowish colour.
     void drawSelectedComponentLines(ObjectProperties *scene);
 public slots:
     void fill();

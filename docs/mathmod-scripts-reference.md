@@ -567,31 +567,36 @@ combos, routed through the same flow:
   ray–triangle intersection against the current scene mesh (visible
   components only, double-sided, nearest hit wins); it never starts a
   rotation drag.
-- The selected component's triangle-mesh lines are drawn in a **yellowish**
+- **Ctrl+Alt+Left-Click** toggles the compound in the selection — the
+  compound is added if not selected, or removed if already selected — so
+  several compounds can be selected at once.
+- **Alt+Left-Click on a selected compound removes just that one** (the
+  yellow lines of the remaining compounds stay). When the last one is
+  removed, the shared **Component** combo reverts to the default target
+  (index 0).
+- The selected components' triangle-mesh lines are drawn in a **yellowish**
   colour (`{1.0, 0.82, 0.15}`), on top of the grid. This is the visual
   indication of the selection — and it is drawn **even when the Triangles
-  mesh visualization is deactivated** (only the selected compound's lines
+  mesh visualization is deactivated** (only the selected compounds' lines
   are shown, never the whole grid).
 - The selection is reflected in the shared **Component** combo (the
   Colors/Textures tab), so the subsequent color/texture edit applies to the
-  selected component.
-- **Alt+Left-Click on the already-selected compound deselects it** — the
-  yellow lines disappear and the shared **Component** combo reverts to the
-  default target (index 0).
+  **most-recently-selected** component (the "primary").
 - The selection is **cleared whenever a new model is (re)rendered** — no stale
   yellow lines from the previous mesh are kept.
 - Selection via the combos, the MCP `select_component` action, or the viewer
   all drive the same yellow mesh lines (the viewer selection lives in
-  `MathMod::m_selectedComponent`, a global index across all types).
+  `MathMod::m_selectedComponents` — a set of global indices across all
+  types — with `MathMod::m_selectedComponent` as the "primary").
 
-MCP: `ui_select_component` / `ui_deselect_component` (and the generic
-`select_component` / `deselect_component` actions) expose the same
-selection — see `mcp_server/README.md`.
+MCP: `ui_select_component` (with an optional `mode` = `replace` | `add` |
+`toggle`) / `ui_deselect_component` (clear all) and the generic
+`select_component` / `deselect_component` actions expose the same
+selection — see `mcp_server/README.md`. `ui_state` reports the current
+selection in `selected_components` (names, global order).
 
-> **Multi-component selection** (selecting several compounds at once) is
-> **not implemented yet** — only single-component selection is supported
-> today. See `docs/multi-component-selection-analysis.md` for the analysis
-> (approaches, recommendation, implementation outline).
+> See `docs/multi-component-selection-analysis.md` for the analysis
+> (approaches, recommendation, as-built outline).
 
 ## 10. How the app consumes the file (code map)
 
@@ -603,11 +608,11 @@ selection — see `mcp_server/README.md`.
 | `json_parser/jpar.{h,cpp}` | parse `Param*` block → `jpar` |
 | `json_parser/parisodef.{h,cpp}` | `jpariso`, `jcollection` aggregates |
 | `ui_modules/parametersoptions.cpp` | `LoadCollectionModels()`: file read (user path or resource), `DOTSYMBOL` replacement, dispatch on block key, texture/pigment list population |
-| `ui_modules/drawingoptions.cpp` | model selection into `MathmodRef`, `Import` handling, `ParseIso`/`ParsePar` compilation, `SaveToFile_CurentMathModel` (append path), image-texture UI (Choose/Clear/Projection), per-component colors, compound selection (viewer sync, toggle-deselect, combo reflection) |
+| `ui_modules/drawingoptions.cpp` | model selection into `MathmodRef`, `Import` handling, `ParseIso`/`ParsePar` compilation, `SaveToFile_CurentMathModel` (append path), image-texture UI (Choose/Clear/Projection), per-component colors, compound selection (multi-select viewer sync, per-component toggle-deselect, combo reflection) |
 | `pariso/commun.h` | `InternalFunctions[]` import registry; `PI` |
 | `pariso/parametric/Model3D.{h,cpp}` | parametric surfaces: mesh build, CND clipping (`clippedUVInfos`), `CalculateColorsPoints` (per-component colors + image-texture UVs) |
 | `pariso/isosurface/Iso3D.cpp` | isosurfaces: voxel mesh build, CND blocks per component |
-| `ui_modules/mathmod.{h,cpp}` | 3D viewer: per-component front/back colors, image-texture upload/binding, flat/spherical projection, middle-button camera pan, back-to-front transparency sort, Alt+Click compound picking + selected-component yellow mesh lines |
+| `ui_modules/mathmod.{h,cpp}` | 3D viewer: per-component front/back colors, image-texture upload/binding, flat/spherical projection, middle-button camera pan, back-to-front transparency sort, Alt+Click compound picking + selected-components yellow mesh lines |
 | `fparser/` | expression compiler/interpreter (see `fparser/tests/` harness) |
 
 The loader is *permissive*: missing fields are simply absent; only the

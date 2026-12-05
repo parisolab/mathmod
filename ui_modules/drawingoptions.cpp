@@ -4011,12 +4011,12 @@ void DrawingOptions::deselectCompoundSelection()
     resetCompoundSelectionCombos();
 }
 
-void DrawingOptions::on_viewerPicked(uint globalIndex)
+void DrawingOptions::replaceSelectionFlow(uint globalIndex)
 {
-    // Viewer Alt+Left-Click: map the global component index to the local combo
-    // index of the side it belongs to, then route through the same selection
-    // flow as the combos (description, Show/Hide checkbox, IndexcurrentComponent,
-    // viewer's yellow mesh lines).
+    // Map the global component index to the local combo index of the side it
+    // belongs to, then route through the same selection flow as the combos
+    // (description, Show/Hide checkbox, IndexcurrentComponent, viewer's yellow
+    // mesh lines).
     const auto &cur = MathmodRef->RootObjet.CurrentJsonObject;
     const auto &ci = MathmodRef->LocalScene.componentsinfos;
     const bool pariso = cur["ParIso"].isArray();
@@ -4024,15 +4024,6 @@ void DrawingOptions::on_viewerPicked(uint globalIndex)
     for (uint n : ci.NbComponentsType) total += n;
     if (globalIndex >= total)
         return; // stale/out-of-range index: leave the selection unchanged
-
-    // Toggle-deselect: a second Alt+Click on the already-selected compound
-    // clears the selection (the yellow mesh lines disappear and the colors and
-    // image-texture combos revert to the default target).
-    if (globalIndex == MathmodRef->selectedComponent())
-    {
-        deselectCompoundSelection();
-        return;
-    }
 
     uint typeStart = 0, type = 0;
     for (uint i = 0; i < ci.NbComponentsType.size(); i++)
@@ -4077,6 +4068,159 @@ void DrawingOptions::on_viewerPicked(uint globalIndex)
     // Reflect the selection in the colors and image-texture compound
     // selection combos.
     syncCompoundSelectionCombos(globalIndex);
+}
+
+void DrawingOptions::reflectPrimarySelection(uint primary)
+{
+    // Reflect the primary (most-recently-selected) compound in the Model
+    // Details combo, the description, the Show/Hide checkbox, and the shared
+    // Colors/Textures Component combo — without re-entering the
+    // combo-activated flow (which would replace the selection).
+    const auto &cur = MathmodRef->RootObjet.CurrentJsonObject;
+    const auto &ci = MathmodRef->LocalScene.componentsinfos;
+    const bool pariso = cur["ParIso"].isArray();
+    uint typeStart = 0, type = 0;
+    for (uint i = 0; i < ci.NbComponentsType.size(); i++)
+    {
+        if (primary < typeStart + ci.NbComponentsType[i]) { type = i; break; }
+        typeStart += ci.NbComponentsType[i];
+    }
+    const uint local = primary - typeStart;
+    bool isoSide = false;
+    bool is4D = false;
+    if (pariso)
+    {
+        // ParIso: type 0 = param, type 1 = iso.
+        isoSide = (type == 1);
+    }
+    else
+    {
+        isoSide = cur["Iso3D"].isObject();
+        is4D = (cur["Param4D"].isObject() || cur["Param4D_C"].isObject());
+    }
+    QComboBox *combo = nullptr;
+    if (isoSide)
+        combo = ui.IsoComponent;
+    else if (is4D)
+        combo = ui.ParamComponent_2;
+    else
+        combo = ui.ParamComponent;
+    if (!combo || local >= (uint)combo->count())
+        return; // stale/out-of-range local index: leave the selection unchanged
+    combo->blockSignals(true);
+    combo->setCurrentIndex(local);
+    combo->blockSignals(false);
+    // Description + Show/Hide for the primary (the on_*_activated handlers
+    // would replace the selection; replicate their side effects only).
+    if (isoSide)
+    {
+        UpdateDescription(local, ISO_TYPE, MathmodRef->RootObjet.CurrentTreestruct);
+        updateShowIsoCmp(local);
+    }
+    else if (is4D)
+    {
+        UpdateDescription(local, PAR_4D_TYPE, MathmodRef->RootObjet.CurrentTreestruct);
+    }
+    else
+    {
+        UpdateDescription(local, PAR_TYPE, MathmodRef->RootObjet.CurrentTreestruct);
+        updateShowParComp(local);
+    }
+    syncCompoundSelectionCombos(primary);
+}
+
+QString DrawingOptions::componentNameForGlobalIndex(uint g) const
+{
+    const auto &cur = MathmodRef->RootObjet.CurrentJsonObject;
+    const auto &ci = MathmodRef->LocalScene.componentsinfos;
+    const bool pariso = cur["ParIso"].isArray();
+    uint typeStart = 0, type = 0;
+    for (uint i = 0; i < ci.NbComponentsType.size(); i++)
+    {
+        if (g < typeStart + ci.NbComponentsType[i]) { type = i; break; }
+        typeStart += ci.NbComponentsType[i];
+    }
+    if (g >= typeStart + ci.NbComponentsType[type])
+        return QString(); // stale/out-of-range index
+    const uint local = g - typeStart;
+    bool isoSide = false;
+    bool is4D = false;
+    if (pariso)
+    {
+        isoSide = (type == 1);
+    }
+    else
+    {
+        isoSide = cur["Iso3D"].isObject();
+        is4D = (cur["Param4D"].isObject() || cur["Param4D_C"].isObject());
+    }
+    QComboBox *combo = nullptr;
+    if (isoSide)
+        combo = ui.IsoComponent;
+    else if (is4D)
+        combo = ui.ParamComponent_2;
+    else
+        combo = ui.ParamComponent;
+    if (!combo || local >= (uint)combo->count())
+        return QString();
+    return combo->itemText(local);
+}
+
+void DrawingOptions::selectCompoundWithMode(uint globalIndex, const QString &mode)
+{
+    const auto &ci = MathmodRef->LocalScene.componentsinfos;
+    uint total = 0;
+    for (uint n : ci.NbComponentsType) total += n;
+    if (globalIndex >= total)
+        return; // stale/out-of-range index: leave the selection unchanged
+
+    if (mode == "replace")
+    {
+        replaceSelectionFlow(globalIndex);
+        return;
+    }
+    // add / toggle: toggle this compound in the selection (add is a no-op
+    // when the compound is already selected), then reflect the primary.
+    const bool already = MathmodRef->isComponentSelected(globalIndex);
+    if (mode == "toggle" || !already)
+        MathmodRef->toggleSelectedComponent(globalIndex);
+    const uint primary = MathmodRef->selectedComponent();
+    if (primary == UINT_MAX)
+        resetCompoundSelectionCombos();
+    else
+        reflectPrimarySelection(primary);
+}
+
+void DrawingOptions::on_viewerPicked(uint globalIndex, bool additive)
+{
+    // Viewer Alt+Left-Click: map the global component index to the local combo
+    // index of the side it belongs to, then route through the same selection
+    // flow as the combos (description, Show/Hide checkbox, IndexcurrentComponent,
+    // viewer's yellow mesh lines). additive (Ctrl held) toggles the hit in the
+    // multi-selection instead of replacing it.
+    const auto &ci = MathmodRef->LocalScene.componentsinfos;
+    uint total = 0;
+    for (uint n : ci.NbComponentsType) total += n;
+    if (globalIndex >= total)
+        return; // stale/out-of-range index: leave the selection unchanged
+
+    const bool alreadySelected = MathmodRef->isComponentSelected(globalIndex);
+
+    // Per-component toggle-deselect: a second Alt+Click on a selected compound
+    // removes just that compound (the yellow lines of the others remain and
+    // the colors/image-texture combos reflect the primary).
+    if (additive || alreadySelected)
+    {
+        MathmodRef->toggleSelectedComponent(globalIndex);
+        const uint primary = MathmodRef->selectedComponent();
+        if (primary == UINT_MAX)
+            resetCompoundSelectionCombos();
+        else
+            reflectPrimarySelection(primary);
+        return;
+    }
+
+    replaceSelectionFlow(globalIndex);
 }
 void DrawingOptions::on_xyzcheckBox2_clicked()
 {

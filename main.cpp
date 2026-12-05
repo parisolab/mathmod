@@ -53,6 +53,8 @@ int main(int argc, char *argv[])
     // index through the same selection flow as the combos.
     QObject::connect(drawingopt.MathmodRef, &MathMod::componentPicked,
                      &drawingopt, &DrawingOptions::on_viewerPicked);
+    // (Ctrl held => the hit is toggled in the multi-selection instead of the
+    //  selection being replaced.)
     drawingopt.ui.openGLWidget->Xgrid = drawingopt.ui.openGLWidget->Ygrid = drawingopt.ui.openGLWidget->Zgrid=uint(InitIsoGrid);
     drawingopt.ui.openGLWidget->Ugrid = drawingopt.ui.openGLWidget->Vgrid = uint(InitParGrid);
     // GUI update:
