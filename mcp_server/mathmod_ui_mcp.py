@@ -111,7 +111,8 @@ def ui_state() -> str:
     message area, computation flags + progress, t slider, thread count,
     viewport grid/box info (including the camera pan: pan_x, pan_y and
     camera_distance), the currently selected components (selected_components),
-    and currently visible windows."""
+    the shared Colors/Textures Component combo target (color_component_target:
+    'All', 'Selected' or a component name), and currently visible windows."""
     return _fmt(_request("GET", "/state"))
 
 
@@ -342,13 +343,15 @@ def ui_select_component(name: str, side: str = "", mode: str = "") -> str:
     "the same as picking the component in the combo), 'add' (add the "
     "component to the multi-selection; a no-op when already selected) or "
     "'toggle' (add or remove the component from the multi-selection). "
-    "ui_state lists the available components in 'components' and the current "
-    "selection in 'selected_components'.
+    "ui_state lists the available components in 'components', the current "
+    "selection in 'selected_components' and the shared Component combo target "
+    "in 'color_component_target'.
 
     The selection also drives the viewer: the selected components' "
     "triangle-mesh lines are drawn in a yellowish colour (even when the "
     "triangles-mesh visualization is off), and the shared Colors/Textures "
-    "Component combo switches to the most-recently-selected component."""
+    "Component combo reflects the selection (single selection -> the "
+    "component name; multi-selection -> 'Selected')."""
     params: dict = {"name": name}
     if side:
         params["side"] = side
@@ -360,8 +363,8 @@ def ui_select_component(name: str, side: str = "", mode: str = "") -> str:
 @mcp.tool()
 def ui_deselect_component() -> str:
     """Clear the whole compound selection: the yellow mesh lines disappear "
-    "and the shared Colors/Textures Component combo reverts to the "
-    "default target. Equivalent to Alt+Left-Clicking every selected "
+    "and the shared Colors/Textures Component combo reverts to 'All'. "
+    "Equivalent to Alt+Left-Clicking every selected "
     "compound (or the last remaining one) in the viewer."""
     return _post_action("deselect_component")
 

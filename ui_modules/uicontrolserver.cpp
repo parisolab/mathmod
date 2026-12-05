@@ -352,6 +352,11 @@ QJsonObject UiControlServer::stateSnapshot() const
     }
     st["selected_components"] = selectedNames;
 
+    // The shared Colors/Textures Component combo target ("All", "Selected"
+    // or a component name).
+    st["color_component_target"] =
+        win->ui.comboBoxColorComponent->currentText();
+
     // Predefined slider sets (item 0 is the "Predefined Sets (N)" header).
     QJsonArray sets;
     for (int i = 1; i < win->ui.PredefinedSets->count(); ++i)

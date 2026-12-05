@@ -129,7 +129,7 @@ processes only). The MCP server forwards each tool call as one HTTP request:
 
 | Tool | Purpose |
 |---|---|
-| `ui_state` | Snapshot: current model + available models, script editor text, sliders, message area, `computing_iso/par`, progress, t slider, threads, viewport (incl. camera pan), components, predefined sets, view-toggle states, grid resolution, scale, undo history, visible windows |
+| `ui_state` | Snapshot: current model + available models, script editor text, sliders, message area, `computing_iso/par`, progress, t slider, threads, viewport (incl. camera pan), components, selected_components, color_component_target, predefined sets, view-toggle states, grid resolution, scale, undo history, visible windows |
 | `ui_select_model(name)` | Load a model from the current collection (like the model combo) |
 | `ui_load_file(path)` | Load a `.js` collection file directly (like File > Load json script, no dialog) |
 
@@ -164,8 +164,8 @@ processes only). The MCP server forwards each tool call as one HTTP request:
 | `ui_init_matrix` | Reset the 4D rotation matrix + re-run |
 | `ui_reset_camera` | Re-center the view on the object's center (clears the camera pan; same as double-pressing the middle mouse button) |
 | `ui_set_camera_pan(x, y)` | Set the camera pan in screen space (same as middle-button drag; rotation-independent) |
-| `ui_select_component(name, side?, mode?)` | Select a component (name or index; `side` = `iso`/`param` for ParIso models). `mode` = `replace` (default, the same as picking the component in the combo) / `add` (add to the multi-selection; a no-op when already selected) / `toggle` (add or remove the component from the multi-selection). The selection also drives the viewer: the selected components' triangle-mesh lines are drawn in a yellowish colour (even with the triangles-mesh visualization off), and the shared Colors/Textures Component combo switches to the most-recently-selected component |
-| `ui_deselect_component` | Clear the whole compound selection (yellow mesh lines disappear; the shared Colors/Textures Component combo reverts to the default). Equivalent to Alt+Left-Clicking every selected compound (or the last remaining one) in the viewer |
+| `ui_select_component(name, side?, mode?)` | Select a component (name or index; `side` = `iso`/`param` for ParIso models). `mode` = `replace` (default, the same as picking the component in the combo) / `add` (add to the multi-selection; a no-op when already selected) / `toggle` (add or remove the component from the multi-selection). The selection also drives the viewer: the selected components' triangle-mesh lines are drawn in a yellowish colour (even with the triangles-mesh visualization off), and the shared Colors/Textures Component combo reflects the selection (single selection → the component name; multi-selection → `Selected`) |
+| `ui_deselect_component` | Clear the whole compound selection (yellow mesh lines disappear; the shared Colors/Textures Component combo reverts to `All`). Equivalent to Alt+Left-Clicking every selected compound (or the last remaining one) in the viewer |
 | `ui_toggle_component_visibility` | Show/hide the current component |
 | `ui_toggle_object_tree` | Show/hide the current-object tree |
 
@@ -245,8 +245,12 @@ accordingly here.
   `ui_select_component` (or Ctrl+Alt+Left-Click in the viewer) add/remove
   components from the selection; `ui_state.selected_components` reports the
   current selection (names, global order); the shared Colors/Textures
-  Component combo is single-valued and shows the most-recently-selected
-  component. See `docs/multi-component-selection-analysis.md` for the
+  Component combo reflects the selection (single → the component name;
+  multi → `Selected`). The combo also offers `All` (every component) as an
+  edit target; `ui_state.color_component_target` reports the current target
+  (`All`, `Selected` or a component name). The procedural Texture/Pigment
+  presets remain global — they apply to the whole model regardless of the
+  combo target. See `docs/multi-component-selection-analysis.md` for the
   analysis and the as-built outline.
 - The API has no authentication by design; it only listens on loopback.
   Don't forward port 61234 to other interfaces.

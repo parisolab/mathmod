@@ -501,8 +501,12 @@ Enabling it draws the surface with a user-chosen image instead of the
 procedural (R/G/B/T) texture, **one image per component**:
 
 - Use the shared **Component** combo in the **Colors/Textures** tab to pick
-  which component to assign; **Choose Image…** loads a file (PNG/JPEG/BMP/GIF/PPM/SVG/…),
-  **Clear** removes it, and the label shows the loaded path. A model with N
+  the target: **All** (every component), **Selected** (the component(s) selected
+  in the viewer) or a single component name. **Choose Image…** loads the file
+  (PNG/JPEG/BMP/GIF/PPM/SVG/…) into every component in the target, **Clear**
+  removes it from every component in the target, and the label shows the loaded
+  path (the shared path when the target components all carry the same image,
+  `(mixed)` when they differ, `(no image)` when none carries one). A model with N
   components shows N image slots; only components with an image are textured —
   the rest keep the procedural texture/colors.
 - **Projection** (the **Projection** combo, Flat / Spherical):
@@ -528,9 +532,12 @@ procedural (R/G/B/T) texture, **one image per component**:
 
 - **Front/back surface colors are per component** (up to 100 components). The
   **Appearance → Colors/Textures** tab selects the target via the shared
-  **Component** combo plus the **Front Surface** / **Back Surface** / **Grid** /
-  **BackGround** combo: Front/Back use the per-component colors of the selected component;
-  Grid and BackGround are global and shared by all components.
+  **Component** combo (**All** / **Selected** / a single component) plus the
+  **Front Surface** / **Back Surface** / **Grid** / **BackGround** combo:
+  Front/Back apply to every component in the target; Grid and BackGround are
+  global and shared by all components. The sliders show the stored values of
+  the primary target component (the viewer's primary when it is in the target
+  set, otherwise the first target component).
 - Changing the color of one component does not affect the others, **including
   for models with a CND** (region condition): the CND blocks are drawn per
   component, so per-component colors stay correct after the condition-based
@@ -572,16 +579,21 @@ combos, routed through the same flow:
   several compounds can be selected at once.
 - **Alt+Left-Click on a selected compound removes just that one** (the
   yellow lines of the remaining compounds stay). When the last one is
-  removed, the shared **Component** combo reverts to the default target
-  (index 0).
+  removed, the shared **Component** combo reverts to **All** (every
+  component).
 - The selected components' triangle-mesh lines are drawn in a **yellowish**
   colour (`{1.0, 0.82, 0.15}`), on top of the grid. This is the visual
   indication of the selection — and it is drawn **even when the Triangles
   mesh visualization is deactivated** (only the selected compounds' lines
   are shown, never the whole grid).
 - The selection is reflected in the shared **Component** combo (the
-  Colors/Textures tab), so the subsequent color/texture edit applies to the
-  **most-recently-selected** component (the "primary").
+  Colors/Textures tab): a single selected component shows its name (the
+  subsequent color/image-texture edit applies to that component); several
+  selected components show **Selected** (the subsequent edit applies to the
+  whole selection set). The user can also pick **All** (every component) or
+  any single component name in the combo as the edit target. The
+  procedural (R/G/B/T) **Texture** and **Pigment** presets remain global —
+  they apply to the whole model regardless of the combo target.
 - The selection is **cleared whenever a new model is (re)rendered** — no stale
   yellow lines from the previous mesh are kept.
 - Selection via the combos, the MCP `select_component` action, or the viewer
@@ -593,7 +605,9 @@ MCP: `ui_select_component` (with an optional `mode` = `replace` | `add` |
 `toggle`) / `ui_deselect_component` (clear all) and the generic
 `select_component` / `deselect_component` actions expose the same
 selection — see `mcp_server/README.md`. `ui_state` reports the current
-selection in `selected_components` (names, global order).
+selection in `selected_components` (names, global order) and the shared
+combo's target in `color_component_target` (`All`, `Selected` or a
+component name).
 
 > See `docs/multi-component-selection-analysis.md` for the analysis
 > (approaches, recommendation, as-built outline).
