@@ -319,6 +319,12 @@ public:
     void BindImageTextureForComponent(uint component);
     bool HasImageTexture() const;
     bool AnyImageTextureHasAlpha() const;
+    // Whether the given component (global index) is rendered transparent:
+    // front/back color alpha < 1, the global transparency flag, or an image
+    // texture carrying transparent pixels for that component.
+    bool ComponentIsTransparent(const ObjectProperties *scene, uint component) const;
+    // Whether any component of the scene is rendered transparent.
+    bool AnyComponentTransparent(const ObjectProperties *scene) const;
     bool IsComponentTextured(uint component) const;
     QString ImageTexturePathForComponent(uint component) const;
     // Alt+Left-Click compound picking: ray-triangle intersection against the
@@ -398,7 +404,11 @@ public slots:
     void DrawNormals(ObjectProperties *);
     void DrawAxe();
     void proj();
-    void DrawPariso(ObjectProperties *, uint);
+    // Draw one Pariso type. opaqueOnly/transparentOnly restrict the draw to
+    // the corresponding subset of components (two-pass fill: opaque compounds
+    // first with depth writes, then transparent ones blended back-to-front
+    // without depth writes).
+    void DrawPariso(ObjectProperties *, uint, bool opaqueOnly = false, bool transparentOnly = false);
     void drawCube();
     void initializeGL() override;
     void Winitialize_GL();

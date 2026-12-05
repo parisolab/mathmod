@@ -642,13 +642,49 @@ void MathMod::PutObjectInsideCube()
   labelinfos = "";
   if((LocalScene.typedrawing == 1) || (LocalScene.typedrawing == -1))
   {
+    // Report the grid actually used to build the mesh, per component: the
+    // script "Grid" value when defined in the script, otherwise the global
+    // grid slider. Reading the slider mirrors (Xgrid/Ugrid/...) directly gave
+    // stale values when the grid came from the script.
     labelinfos = "Grid[";
-    (LocalScene.typedrawing == 1)
-    ? labelinfos += QString::number(Xgrid - CutX) + "x" +
-            QString::number(Ygrid - CutY) + "x" +
-            QString::number(Zgrid - CutZ)+"]"
-            : labelinfos += QString::number(Ugrid - CutU) + "x" +
-                    QString::number(Vgrid - CutV)+"]";
+    bool firstGrid = true;
+    if (LocalScene.typedrawing == 1)
+    {
+        IsoMasterThread *mt = IsoObjet->masterthread;
+        for (uint c = 0; c < mt->componentsNumber; c++)
+        {
+            const uint g = (mt->gridnotnull && c < mt->grid.size())
+                               ? mt->grid[c] : mt->XYZgrid;
+            if (!firstGrid)
+                labelinfos += ",";
+            firstGrid = false;
+            labelinfos += QString::number(int(g) - CutX) + "x" +
+                          QString::number(int(g) - CutY) + "x" +
+                          QString::number(int(g) - CutZ);
+        }
+        if (firstGrid) // no component built yet: fall back to the global grid
+            labelinfos += QString::number(Xgrid - CutX) + "x" +
+                          QString::number(Ygrid - CutY) + "x" +
+                          QString::number(Zgrid - CutZ);
+    }
+    else
+    {
+        // Parametric: the (u,v) grid actually used per component (filled by
+        // ParamBuild from the script "Grid" or the u/v sliders).
+        const std::vector<uint> &pg = LocalScene.componentsinfos.ParametricGrid;
+        for (size_t p = 0; p + 1 < pg.size(); p += 2)
+        {
+            if (!firstGrid)
+                labelinfos += ",";
+            firstGrid = false;
+            labelinfos += QString::number(pg[p]) + "x" +
+                          QString::number(pg[p + 1]);
+        }
+        if (firstGrid) // no component built yet: fall back to the u/v sliders
+            labelinfos += QString::number(Ugrid - CutU) + "x" +
+                          QString::number(Vgrid - CutV);
+    }
+    labelinfos += "]";
   }
   labelinfos+=" Vertices["+QString::number(LocalScene.VertxNumber)+"]"+
                            " Triangls["+QString::number(LocalScene.PolyNumber/3)+"]"+
@@ -810,8 +846,11 @@ void MathMod::drawCube()
     glUniform1i(uniformThereisRGBA, 1);
 }
 
-void MathMod::DrawPariso(ObjectProperties *scene, uint ParisoTypeIndex)
+void MathMod::DrawPariso(ObjectProperties *scene, uint ParisoTypeIndex,
+                         bool opaqueOnly, bool transparentOnly)
 {
+    if (opaqueOnly && transparentOnly)
+        return;
     uint idx = 0;
     for (uint i = 0; i < ParisoTypeIndex; i++)
         idx += scene->componentsinfos.NbComponentsType[i];
@@ -878,6 +917,16 @@ void MathMod::DrawPariso(ObjectProperties *scene, uint ParisoTypeIndex)
                 accNot += (c < perNot.size() ? perNot[c] : 0);
                 continue;
             }
+            // Two-pass transparency: each pass only draws its subset of
+            // components (opaque compounds keep depth occlusion).
+            const bool isTransp = ComponentIsTransparent(scene, cmpIndex);
+            if ((opaqueOnly && isTransp) || (transparentOnly && !isTransp))
+            {
+                accNo += (c < perNo.size() ? perNo[c] : 0);
+                accVer += (c < perVer.size() ? perVer[c] : 0);
+                accNot += (c < perNot.size() ? perNot[c] : 0);
+                continue;
+            }
             uint nNo_c  = (c < perNo.size() ? perNo[c] : 0);
             uint nVer_c = (c < perVer.size() ? perVer[c] : 0);
             uint nNot_c = (c < perNot.size() ? perNot[c] : 0);
@@ -936,6 +985,11 @@ void MathMod::DrawPariso(ObjectProperties *scene, uint ParisoTypeIndex)
             uint cmpIndex = idx + i;
             if (scene->componentsinfos.ShowParIsoCmp[cmpIndex])
             {
+                // Two-pass transparency: each pass only draws its subset of
+                // components (opaque compounds keep depth occlusion).
+                if ((opaqueOnly && ComponentIsTransparent(scene, cmpIndex)) ||
+                    (transparentOnly && !ComponentIsTransparent(scene, cmpIndex)))
+                    continue;
                 if (!scene->componentsinfos.ThereisRGBA[ParisoTypeIndex])
                 {
                     for (uint j = 0; j < 4; j++)
@@ -2575,6 +2629,34 @@ bool MathMod::AnyImageTextureHasAlpha() const
     return false;
 }
 
+bool MathMod::ComponentIsTransparent(const ObjectProperties *scene, uint component) const
+{
+    if (scene->transparency == 1)
+        return true;
+    if (component < 100)
+    {
+        if (scene->frontcols[4 * component + 3] < 1.0f)
+            return true;
+        if (scene->backcols[4 * component + 3] < 1.0f)
+            return true;
+    }
+    if (imageTextureEnabled && component < m_imageTextureComponents.size() &&
+        m_imageTextureComponents[component].hasAlpha)
+        return true;
+    return false;
+}
+
+bool MathMod::AnyComponentTransparent(const ObjectProperties *scene) const
+{
+    uint total = 0;
+    for (uint n : scene->componentsinfos.NbComponentsType)
+        total += n;
+    for (uint g = 0; g < total; g++)
+        if (ComponentIsTransparent(scene, g))
+            return true;
+    return false;
+}
+
 bool MathMod::IsComponentTextured(uint component) const
 {
     if (!imageTextureEnabled || component >= m_imageTextureComponents.size())
@@ -2737,31 +2819,23 @@ void MathMod::draw(ObjectProperties *scene)
         glUniformMatrix4fv(uniformMatrixNormal, 1, false, matrixNormalx.data());
     }
     // Blend Effect activation:
-    // The model is transparent when the transparency flag is set or when any
-    // surface color has an alpha < 1 (alpha slider). Transparent surfaces must
-    // not write to the depth buffer, and their triangles are drawn back-to-front
-    // (order-independent transparency) to avoid the Z-buffer occlusion artifact.
-    bool transparent = (scene->transparency == 1);
-    if (!transparent)
-        for (int i = 0; i < 400; i += 4)
-            if (scene->frontcols[i + 3] < 1.0f || scene->backcols[i + 3] < 1.0f)
-            {
-                transparent = true;
-                break;
-            }
-    // An image texture with transparent pixels makes the surface transparent
-    // too (back-to-front sorted), independent of the vertex/front/back colors.
-    if (!transparent && imageTextureEnabled && AnyImageTextureHasAlpha())
-        transparent = true;
+    // Transparency is tracked per compound (component): a component is
+    // transparent when its front/back color alpha < 1, the global
+    // transparency flag is set, or its image texture carries transparent
+    // pixels (see ComponentIsTransparent). Only the transparent compounds get
+    // the depth-mask-off back-to-front pass (order-independent transparency);
+    // opaque compounds keep full depth occlusion, so making one compound
+    // transparent no longer affects the others.
+    const bool anyTransparent = AnyComponentTransparent(scene);
     bool indicesResorted = false;
-    if (transparent)
+    if (anyTransparent)
     {
-        glDepthMask(GL_FALSE);
-        // Re-sort the model's triangles back-to-front whenever the view rotation
-        // changes (mouse drag or animated rotations) or the model's triangle count
-        // changed. Sorting is done per contiguous index range (per component, or
-        // per CND block) so the per-component draw offsets and the line-loop ranges
-        // (mesh, borders, minimal topology) stay intact.
+        // Re-sort the transparent compounds' triangles back-to-front whenever
+        // the view rotation changes (mouse drag or animated rotations) or the
+        // model's triangle count changed. Sorting is done per contiguous index
+        // range (per component, or per CND block) so the per-component draw
+        // offsets and the line-loop ranges (mesh, borders, minimal topology)
+        // stay intact. Opaque components are left in their original order.
         const float* mv = matrixViewx.constData();
         bool rotChanged = !transparentSorted || (scene->PolyNumber != lastSortedPolyNumber);
         if (!rotChanged)
@@ -2811,17 +2885,20 @@ void MathMod::draw(ObjectProperties *scene)
                         uint nNo_c  = (c < perNo.size() ? perNo[c] : 0);
                         uint nVer_c = (c < perVer.size() ? perVer[c] : 0);
                         uint nNot_c = (c < perNot.size() ? perNot[c] : 0);
-                        if (nNo_c > 0)
+                        // Only transparent components are re-sorted; opaque
+                        // ones keep their original (depth-tested) order.
+                        const bool sortCmp = ComponentIsTransparent(scene, idx + c);
+                        if (sortCmp && nNo_c > 0)
                             SortTransparentIndices(scene->ArrayNorVer_localPt, 10, 7,
                                                    scene->PolyIndices_localPt, b0 + 3 * accNo,
                                                    nNo_c, mv, vbo[1],
                                                    (b0 + 3 * accNo) * sizeof(GLuint));
-                        if (nVer_c > 0)
+                        if (sortCmp && nVer_c > 0)
                             SortTransparentIndices(scene->ArrayNorVer_localPt, 10, 7,
                                                    scene->PolyIndices_localPt, b1 + 3 * accVer,
                                                    nVer_c, mv, vbo[1],
                                                    (b1 + 3 * accVer) * sizeof(GLuint));
-                        if (nNot_c > 0)
+                        if (sortCmp && nNot_c > 0)
                             SortTransparentIndices(scene->ArrayNorVer_localPt, 10, 7,
                                                    scene->PolyIndices_localPt, b2 + 3 * accNot,
                                                    nNot_c, mv, vbo[1],
@@ -2835,6 +2912,10 @@ void MathMod::draw(ObjectProperties *scene)
                 {
                     for (uint i = 0; i < ci.NbComponentsType[t]; i++)
                     {
+                        // Only transparent components are re-sorted; opaque
+                        // ones keep their original (depth-tested) order.
+                        if (!ComponentIsTransparent(scene, i + idx))
+                            continue;
                         // ParisoTriangle[2k] = index offset, [2k+1] = triangle count
                         uint s = ci.ParisoTriangle[2 * (i + idx)];
                         uint n = ci.ParisoTriangle[2 * (i + idx) + 1];
@@ -2862,8 +2943,25 @@ void MathMod::draw(ObjectProperties *scene)
         DrawAxe();
 
     if (scene->fill == 1 && scene->componentsinfos.updateviewer)
-        for (uint i = 0; i < scene->componentsinfos.NbComponentsType.size(); i++)
-            DrawPariso(scene, i);
+    {
+        if (!anyTransparent)
+        {
+            for (uint i = 0; i < scene->componentsinfos.NbComponentsType.size(); i++)
+                DrawPariso(scene, i);
+        }
+        else
+        {
+            // Two-pass fill: opaque compounds first (depth writes keep proper
+            // occlusion), then the transparent compounds blended
+            // back-to-front without depth writes.
+            for (uint i = 0; i < scene->componentsinfos.NbComponentsType.size(); i++)
+                DrawPariso(scene, i, true, false);
+            glDepthMask(GL_FALSE);
+            for (uint i = 0; i < scene->componentsinfos.NbComponentsType.size(); i++)
+                DrawPariso(scene, i, false, true);
+            glDepthMask(GL_TRUE);
+        }
+    }
 
     // Draw Mesh Object:
     if (scene->triangles == 1 && scene->componentsinfos.updateviewer)
@@ -2891,9 +2989,6 @@ void MathMod::draw(ObjectProperties *scene)
     // Draw Normales:
     if (scene->norm == 1 && scene->componentsinfos.updateviewer)
         DrawNormals(scene);
-
-    if (transparent)
-        glDepthMask(GL_TRUE);
 }
 
 void MathMod::paintGL()
