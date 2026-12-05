@@ -22,6 +22,13 @@
 #include <qmessagebox.h>
 #include <QFile>
 
+// Layout of the shared Colors/Textures Component combo (comboBoxColorComponent):
+// index 0 = "All", index 1 = "Selected", index >= 2 = component (index - 2).
+namespace {
+constexpr int ComboAllIndex = 0;
+constexpr int ComboSelectedIndex = 1;
+}
+
 static int IndexcurrentComponent = -1;
 static int indexcurrentSet = 0;
 static int CurrentFormulaType = -1; // 0:Pariso; 1:Parametric; 2:Isosurface
@@ -3339,17 +3346,38 @@ void DrawingOptions::onblue_2valueChanged(int value)
 
 void DrawingOptions::on_red_ParIso_valueChanged(int value)
 {
-    MathmodRef->red(value, ui.comboBoxColorComponent->currentIndex());
+    const int colortype = ui.color_5->currentIndex();
+    if (colortype == 0 || colortype == 1) // per-component (front/back)
+    {
+        for (const auto &g : comboTargetComponents())
+            MathmodRef->red(value, int(g));
+    }
+    else // Grid/BackGround: global (the target is irrelevant)
+        MathmodRef->red(value, -1);
 }
 
 void DrawingOptions::on_green_ParIso_valueChanged(int value)
 {
-    MathmodRef->green(value, ui.comboBoxColorComponent->currentIndex());
+    const int colortype = ui.color_5->currentIndex();
+    if (colortype == 0 || colortype == 1) // per-component (front/back)
+    {
+        for (const auto &g : comboTargetComponents())
+            MathmodRef->green(value, int(g));
+    }
+    else // Grid/BackGround: global (the target is irrelevant)
+        MathmodRef->green(value, -1);
 }
 
 void DrawingOptions::on_blue_ParIso_valueChanged(int value)
 {
-    MathmodRef->blue(value, ui.comboBoxColorComponent->currentIndex());
+    const int colortype = ui.color_5->currentIndex();
+    if (colortype == 0 || colortype == 1) // per-component (front/back)
+    {
+        for (const auto &g : comboTargetComponents())
+            MathmodRef->blue(value, int(g));
+    }
+    else // Grid/BackGround: global (the target is irrelevant)
+        MathmodRef->blue(value, -1);
 }
 
 void DrawingOptions::removeat(int idx, QJsonObject& QObj, QString str)
@@ -3988,21 +4016,32 @@ uint DrawingOptions::globalIndexFor(int localIndex, ModelType type) const
 void DrawingOptions::syncCompoundSelectionCombos(uint globalIndex)
 {
     // Reflect the selection in the single shared component combo (colors and
-    // image-texture sections).
+    // image-texture sections): a single selected component shows its name
+    // (the target is that component); several selected components show
+    // "Selected" (the target is the whole selection set).
+    const auto &sel = MathmodRef->selectedComponents();
+    int selectedCount = 0;
+    for (const auto &b : sel)
+        if (b)
+            selectedCount++;
     ui.comboBoxColorComponent->blockSignals(true);
-    ui.comboBoxColorComponent->setCurrentIndex(int(globalIndex));
+    if (selectedCount > 1)
+        ui.comboBoxColorComponent->setCurrentIndex(ComboSelectedIndex);
+    else
+        ui.comboBoxColorComponent->setCurrentIndex(int(globalIndex) + 2);
     ui.comboBoxColorComponent->blockSignals(false);
     RefreshColorSliders();
-    RefreshImageTexturePathLabel(int(globalIndex));
+    RefreshImageTexturePathLabel(ui.comboBoxColorComponent->currentIndex());
 }
 
 void DrawingOptions::resetCompoundSelectionCombos()
 {
+    // The selection is cleared: the target reverts to "All" (every component).
     ui.comboBoxColorComponent->blockSignals(true);
-    ui.comboBoxColorComponent->setCurrentIndex(0);
+    ui.comboBoxColorComponent->setCurrentIndex(ComboAllIndex);
     ui.comboBoxColorComponent->blockSignals(false);
     RefreshColorSliders();
-    RefreshImageTexturePathLabel(0);
+    RefreshImageTexturePathLabel(ComboAllIndex);
 }
 
 void DrawingOptions::deselectCompoundSelection()
@@ -4828,23 +4867,32 @@ void DrawingOptions::on_color_5_activated(int index)
 }
 void DrawingOptions::on_transparent_ParIso_valueChanged(int value)
 {
-    MathmodRef->transparency(value, ui.comboBoxColorComponent->currentIndex());
+    const int colortype = ui.color_5->currentIndex();
+    if (colortype == 0 || colortype == 1) // per-component (front/back)
+    {
+        for (const auto &g : comboTargetComponents())
+            MathmodRef->transparency(value, int(g));
+    }
+    else // Grid/BackGround: global (the target is irrelevant)
+        MathmodRef->transparency(value, -1);
 }
 
 void DrawingOptions::RefreshColorSliders()
 {
-    // Refresh the Colors tab sliders from the stored colors of the selected
+    // Refresh the Colors tab sliders from the stored colors of the target
     // component (or the global grid/background color when Grid/BackGround is
-    // the selected target).
-    const int index = ui.comboBoxColorComponent->currentIndex();
+    // the selected target). For "All"/"Selected" targets, the stored values
+    // of the primary target component are shown (the edit applies to the
+    // whole target set).
     const int colortype = ui.color_5->currentIndex();
     auto &scene = MathmodRef->LocalScene;
     float r = 0.0f, g = 0.0f, b = 0.0f, t = 1.0f;
     if (colortype == 0) // Front Surface (per component)
     {
-        if (index < 0 || index >= 100)
+        const uint target = comboTargetPrimary();
+        if (target == UINT_MAX || target >= 100)
             return;
-        int base = index * 4;
+        int base = target * 4;
         r = scene.frontcols[base + 0];
         g = scene.frontcols[base + 1];
         b = scene.frontcols[base + 2];
@@ -4852,9 +4900,10 @@ void DrawingOptions::RefreshColorSliders()
     }
     else if (colortype == 1) // Back Surface (per component)
     {
-        if (index < 0 || index >= 100)
+        const uint target = comboTargetPrimary();
+        if (target == UINT_MAX || target >= 100)
             return;
-        int base = index * 4;
+        int base = target * 4;
         r = scene.backcols[base + 0];
         g = scene.backcols[base + 1];
         b = scene.backcols[base + 2];
@@ -4901,8 +4950,81 @@ void DrawingOptions::RefreshImageTexturePathLabel(int index)
         ui.labelImageTexturePath->setText("");
         return;
     }
-    const QString path = MathmodRef->ImageTexturePathForComponent(uint(index));
-    ui.labelImageTexturePath->setText(path.isEmpty() ? "(no image)" : path);
+    const auto targets = comboTargetComponents();
+    if (targets.isEmpty())
+    {
+        ui.labelImageTexturePath->setText("(no image)");
+        return;
+    }
+    // Single target: show its path (same as before). Multiple targets: show
+    // the shared path when all target components carry the same image,
+    // "(mixed)" when they differ, "(no image)" when none carries an image.
+    QString common;
+    bool anyPath = false;
+    bool mixed = false;
+    for (const auto &g : targets)
+    {
+        const QString path = MathmodRef->ImageTexturePathForComponent(g);
+        if (path.isEmpty())
+            continue;
+        if (!anyPath)
+        {
+            common = path;
+            anyPath = true;
+            continue;
+        }
+        if (path != common)
+            mixed = true;
+    }
+    if (!anyPath)
+        ui.labelImageTexturePath->setText("(no image)");
+    else if (mixed)
+        ui.labelImageTexturePath->setText("(mixed)");
+    else
+        ui.labelImageTexturePath->setText(common);
+}
+
+QVector<uint> DrawingOptions::comboTargetComponents() const
+{
+    const int index = ui.comboBoxColorComponent->currentIndex();
+    const int total = qMax(0, ui.comboBoxColorComponent->count() - 2);
+    if (index == ComboAllIndex)
+    {
+        // "All": every component.
+        QVector<uint> out;
+        for (int g = 0; g < total; g++)
+            out.append(uint(g));
+        return out;
+    }
+    if (index == ComboSelectedIndex)
+    {
+        // "Selected": the viewer's selection set (only the components that
+        // still exist in the current model).
+        QVector<uint> out;
+        const auto &sel = MathmodRef->selectedComponents();
+        for (uint g = 0; g < sel.size(); g++)
+            if (sel[g] && g < uint(total))
+                out.append(g);
+        return out;
+    }
+    if (index < 0 || index > total + 1)
+        return {};
+    const uint globalIndex = uint(index - 2);
+    return {globalIndex};
+}
+
+uint DrawingOptions::comboTargetPrimary() const
+{
+    const auto targets = comboTargetComponents();
+    if (targets.isEmpty())
+        return UINT_MAX;
+    // Prefer the viewer's primary (most-recently-selected) component when it
+    // is in the target set; otherwise fall back to the first target.
+    const uint primary = MathmodRef->selectedComponent();
+    for (const auto &g : targets)
+        if (g == primary)
+            return primary;
+    return targets.first();
 }
 
 void DrawingOptions::UpdateComponentCombo()
@@ -4910,7 +5032,8 @@ void DrawingOptions::UpdateComponentCombo()
     // Build the global list of component names for the current script (the
     // same order as the componentsinfos.NbComponentsType entries). The Colors/
     // Textures tab shares ONE component combo for both the colors and the
-    // image-texture sections.
+    // image-texture sections. The combo's first two entries are the "All" and
+    // "Selected" targets; component names start at index 2.
     QStringList names;
     if (MathmodRef->RootObjet.CurrentJsonObject["ParIso"].isArray())
     {
@@ -4921,13 +5044,12 @@ void DrawingOptions::UpdateComponentCombo()
     {
         names.append(MathmodRef->RootObjet.CurrentTreestruct.Component);
     }
-    const int previous = ui.comboBoxColorComponent->currentIndex();
     ui.comboBoxColorComponent->clear();
+    QStringList head{"All", "Selected"};
+    ui.comboBoxColorComponent->addItems(head);
     ui.comboBoxColorComponent->addItems(names);
-    if (previous >= 0 && previous < names.size())
-        ui.comboBoxColorComponent->setCurrentIndex(previous);
-    else
-        ui.comboBoxColorComponent->setCurrentIndex(names.size() > 0 ? 0 : -1);
+    // A new model is rendered: the target resets to "All" (every component).
+    ui.comboBoxColorComponent->setCurrentIndex(names.size() > 0 ? 0 : -1);
     MathmodRef->ResizeImageTextureComponents(uint(names.size()));
     RefreshColorSliders();
     RefreshImageTexturePathLabel(ui.comboBoxColorComponent->currentIndex());
@@ -5026,7 +5148,10 @@ void DrawingOptions::on_checkBoxImageTexture_toggled(bool checked)
 
 void DrawingOptions::on_pushButtonChooseImage_clicked()
 {
-    if (ui.comboBoxColorComponent->count() <= 0)
+    if (ui.comboBoxColorComponent->count() <= 2)
+        return;
+    const auto targets = comboTargetComponents();
+    if (targets.isEmpty())
         return;
     QString fileName = QFileDialog::getOpenFileName(
         this,
@@ -5035,23 +5160,28 @@ void DrawingOptions::on_pushButtonChooseImage_clicked()
         "Images (*.png *.jpg *.jpeg *.bmp *.gif *.ppm *.pgm *.pbm *.pam *.pnm *.pfm *.psd *.svg);;All files (*)");
     if (fileName.isEmpty())
         return;
-    uint component = uint(ui.comboBoxColorComponent->currentIndex());
-    if (!MathmodRef->LoadImageTexture(fileName, component))
-        return;   // file not loadable: keep the previous image
-    ui.labelImageTexturePath->setText(MathmodRef->ImageTexturePathForComponent(component));
+    // Load the image into every target component (All / Selected / one).
+    for (const auto &component : targets)
+    {
+        if (!MathmodRef->LoadImageTexture(fileName, component))
+            return;   // file not loadable: keep the previous image
+    }
+    RefreshImageTexturePathLabel(ui.comboBoxColorComponent->currentIndex());
     ui.checkBoxImageTexture->setChecked(true);
 }
 
 void DrawingOptions::on_pushButtonClearImage_clicked()
 {
-    if (ui.comboBoxColorComponent->count() <= 0)
+    if (ui.comboBoxColorComponent->count() <= 2)
         return;
-    uint component = uint(ui.comboBoxColorComponent->currentIndex());
-    MathmodRef->ClearImageTexture(component);
+    const auto targets = comboTargetComponents();
+    if (targets.isEmpty())
+        return;
+    for (const auto &component : targets)
+        MathmodRef->ClearImageTexture(component);
     if (!MathmodRef->HasImageTexture())
         ui.checkBoxImageTexture->setChecked(false);
-    const QString path = MathmodRef->ImageTexturePathForComponent(component);
-    ui.labelImageTexturePath->setText(path.isEmpty() ? "(no image)" : path);
+    RefreshImageTexturePathLabel(ui.comboBoxColorComponent->currentIndex());
 }
 
 void DrawingOptions::on_comboBoxImageProjection_activated(int index)

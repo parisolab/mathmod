@@ -150,8 +150,18 @@ public slots:
     void UpdatePar4DModelDetailsPage(TreeStruct &);
     void UpdateIsoModelDetailsPage(TreeStruct &);
     // The Colors/Textures tab shares ONE component combo (comboBoxColorComponent)
-    // for both the colors and the image-texture sections.
+    // for both the colors and the image-texture sections. The combo's first two
+    // entries are the "All" and "Selected" targets; component names start at
+    // index 2 (component i lives at index i + 2).
     void UpdateComponentCombo();
+    // The global component indices the current shared-combo target means:
+    // "All" -> every component; "Selected" -> the viewer's selection set;
+    // a component name -> just that component.
+    QVector<uint> comboTargetComponents() const;
+    // The component whose stored value is displayed for an "All"/"Selected"
+    // target (the viewer's primary when it is in the target set, else the
+    // first target); UINT_MAX when the target set is empty.
+    uint comboTargetPrimary() const;
     void RefreshColorSliders();
     void RefreshImageTexturePathLabel(int index);
     void UpdateTreeObject();
