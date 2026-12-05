@@ -341,6 +341,17 @@ QJsonObject UiControlServer::stateSnapshot() const
         components.append(v.toString());
     st["components"] = components;
 
+    // Multi-component selection (names, in global order).
+    QJsonArray selectedNames;
+    const auto &sel = win->MathmodRef->selectedComponents();
+    for (uint g = 0; g < sel.size(); g++)
+    {
+        if (!sel[g]) continue;
+        const QString n = win->componentNameForGlobalIndex(g);
+        if (!n.isEmpty()) selectedNames.append(n);
+    }
+    st["selected_components"] = selectedNames;
+
     // Predefined slider sets (item 0 is the "Predefined Sets (N)" header).
     QJsonArray sets;
     for (int i = 1; i < win->ui.PredefinedSets->count(); ++i)
@@ -675,8 +686,12 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
     {
         const QString wanted = params["name"].toString();
         const QString side = params["side"].toString().toLower(); // "" | "iso" | "param"
+        const QString modeRaw = params["mode"].toString().toLower(); // "" | "replace" | "add" | "toggle"
+        const QString mode = modeRaw.isEmpty() ? "replace" : modeRaw;
         if (wanted.isEmpty())
             return errJson("params.name (component name or index) is required");
+        if (mode != "replace" && mode != "add" && mode != "toggle")
+            return errJson("params.mode must be 'replace', 'add' or 'toggle'");
         QComboBox *isoCb = win->ui.IsoComponent;
         QComboBox *parCb = win->ui.ParamComponent;
         auto findByText = [](QComboBox *cb, const QString &t) -> int {
@@ -745,14 +760,28 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
             e["components"] = avail;
             return e;
         }
-        if (isoSide)
-            win->on_IsoComponent_activated(idx);
+        const auto &ci = win->MathmodRef->LocalScene.componentsinfos;
+        const bool pariso = win->MathmodRef->RootObjet.CurrentJsonObject["ParIso"].isArray();
+        const uint globalIndex = isoSide
+            ? (pariso ? (uint(ci.NbComponentsType[0]) + uint(idx)) : uint(idx))
+            : uint(idx);
+        if (mode == "replace")
+        {
+            // Replace through the combo flow (current behavior).
+            if (isoSide)
+                win->on_IsoComponent_activated(idx);
+            else
+                win->on_ParamComponent_activated(idx);
+        }
         else
-            win->on_ParamComponent_activated(idx);
+        {
+            win->selectCompoundWithMode(globalIndex, mode);
+        }
         out["status"] = "ok";
         out["side"] = isoSide ? "iso" : "param";
         out["index"] = idx;
         out["component"] = (isoSide ? isoCb : parCb)->itemText(idx);
+        out["mode"] = mode;
         return out;
     }
 

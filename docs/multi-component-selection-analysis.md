@@ -1,7 +1,7 @@
 # Analysis: Multi-component selection in the 3D viewer
 
-**Status:** Analysis only — NOT implemented (2026-12).
-**Scope:** Allow several compounds (components) to be selected at the same time from MathMod's 3D viewer — today `Alt+Left-Click` selects exactly one.
+**Status:** Implemented (2026-12) — see §6 for the as-built outline.
+**Scope:** Allow several compounds (components) to be selected at the same time from MathMod's 3D viewer.
 
 ---
 
@@ -107,6 +107,16 @@ It is the smallest change that delivers real multi-selection while keeping the e
    - `ui_state` gains `selected_components` (names/indices of the set) — additive, non-breaking;
    - the `select_component` control-API action gains an optional `mode` param.
 9. **Docs/MCP README**: §9.5, the Mouse controls section, and the MCP README (this document) — describe the multi-select semantics and the modifier.
+
+### As-built (2026-12)
+
+- State: `std::vector<char> m_selectedComponents` (source of truth for the yellow lines) + `m_selectedComponent` (primary = most-recently-selected; drives the combos). `MathMod::{setSelectedComponent, toggleSelectedComponent, clearSelection, isComponentSelected, selectedComponents, ResizeSelectedComponents}`; `ResizeSelectedComponents` runs in `draw()` next to `ResizeImageTextureComponents`.
+- Picking: unchanged; the modifier is read in `mousePressEvent` — Alt+Click (+Ctrl) → `emit componentPicked(hit, additive)`.
+- Drawing: `drawSelectedComponentLines` iterates the set (skips hidden/empty); `EnsureWireframeBuffers` builds the wire buffer when **any** compound is selected.
+- UI (`drawingoptions.cpp`): `on_viewerPicked(globalIndex, additive)` — Alt+Click on an unselected compound → replace (current flow); Ctrl+Alt+Click or Alt+Click on a selected compound → toggle that compound in the set; combos/description/Show-Hide reflect the primary; `resetCompoundSelectionCombos()` when the selection becomes empty. `selectCompoundWithMode(globalIndex, mode)` (MCP) — `replace` / `add` (no-op when already selected) / `toggle`. `reflectPrimarySelection` (combo + description + Show-Hide + shared Component combo) is shared by both paths; `componentNameForGlobalIndex` resolves a global index to a name for `ui_state`.
+- MCP: `ui_select_component(name, side?, mode?)` (default `replace`); `ui_deselect_component` unchanged (clears all); `ui_state.selected_components` (names, global order) added — additive, non-breaking.
+- Toggle-deselect: Alt+Click on a selected compound removes just that one (not the whole selection).
+- Hidden selected components: kept selected, skipped in the drawing.
 
 ---
 
