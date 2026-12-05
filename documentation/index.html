@@ -1442,13 +1442,10 @@ The 3D viewport can be controlled with the mouse. The surface stays placed at th
   <li><b>Right-button drag</b> — zoom in/out (drag down to move the camera closer, up to move it away).</li>
   <li><b>Middle-button drag</b> — pan the camera. The camera moves up/down and left/right in the same direction as the pointer, independently of the current rotation of the axes.</li>
   <li><b>Middle-button double-press</b> (two presses within ~0.35 s) — re-center the view on the mathematical object's center.</li>
-  <li><b>Alt+Left-Click</b> — select the compound (component) hit by the pointer. The selected component's triangle-mesh lines are drawn in a <b>yellowish</b> colour (even when the Triangles mesh visualization is off), and the shared Colors/Textures Component combo switches to the same component. <b>Alt+Left-Click on the same compound again deselects it</b> (the yellow lines disappear and the combo reverts to the default target). The selection is cleared whenever a new model is rendered.</li>
+  <li><b>Alt+Left-Click</b> — select the compound (component) hit by the pointer. The selected component's triangle-mesh lines are drawn in a <b>yellowish</b> colour (even when the Triangles mesh visualization is off), and the shared Colors/Textures Component combo switches to the same component. <b>Alt+Left-Click on the same compound again removes it from the selection</b> (when it was the last one, the combo reverts to the default target). The selection is cleared whenever a new model is rendered.</li>
+  <li><b>Ctrl+Alt+Left-Click</b> — toggle the compound in the selection (add it if not selected, or remove it if already selected), so <b>several compounds can be selected at once</b>. Each selected compound's triangle-mesh lines are drawn in the yellowish colour, and the shared Colors/Textures Component combo switches to the most-recently-selected compound.</li>
   <li><b>Pinch gesture</b> (touch) — zoom in/out.</li>
 </ul>
-<p><b>Multi-component selection</b> — selecting several compounds at once is
-<b>not implemented yet</b> (only single-component selection is supported). See
-<code>docs/multi-component-selection-analysis.md</code> for the analysis and the
-recommended implementation.</p>
 <a name="TabbedPages"></a>
   <h2>Tabbed pages</h2>
 <ol>
