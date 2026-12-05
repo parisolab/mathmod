@@ -588,6 +588,11 @@ MCP: `ui_select_component` / `ui_deselect_component` (and the generic
 `select_component` / `deselect_component` actions) expose the same
 selection — see `mcp_server/README.md`.
 
+> **Multi-component selection** (selecting several compounds at once) is
+> **not implemented yet** — only single-component selection is supported
+> today. See `docs/multi-component-selection-analysis.md` for the analysis
+> (approaches, recommendation, implementation outline).
+
 ## 10. How the app consumes the file (code map)
 
 | File | Role |

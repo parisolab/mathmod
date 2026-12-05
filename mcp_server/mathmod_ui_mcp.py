@@ -342,7 +342,11 @@ def ui_select_component(name: str, side: str = "") -> str:
     The selection also drives the viewer: the component's triangle-mesh "
     "lines are drawn in a yellowish colour (even when the triangles-mesh "
     "visualization is off), and the shared Colors/Textures Component "
-    "combo switches to the same component."""
+    "combo switches to the same component.
+
+    Single-component selection only (replace semantics): multi-component "
+    "selection is not implemented yet — see "
+    "docs/multi-component-selection-analysis.md."""
     params: dict = {"name": name}
     if side:
         params["side"] = side

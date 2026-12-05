@@ -164,7 +164,7 @@ processes only). The MCP server forwards each tool call as one HTTP request:
 | `ui_init_matrix` | Reset the 4D rotation matrix + re-run |
 | `ui_reset_camera` | Re-center the view on the object's center (clears the camera pan; same as double-pressing the middle mouse button) |
 | `ui_set_camera_pan(x, y)` | Set the camera pan in screen space (same as middle-button drag; rotation-independent) |
-| `ui_select_component(name, side?)` | Select a component (name or index; `side` = `iso`/`param` for ParIso models). The selection also drives the viewer: the component's triangle-mesh lines are drawn in a yellowish colour (even with the triangles-mesh visualization off), and the shared Colors/Textures Component combo switches to the same component |
+| `ui_select_component(name, side?)` | Select a component (name or index; `side` = `iso`/`param` for ParIso models). The selection also drives the viewer: the component's triangle-mesh lines are drawn in a yellowish colour (even with the triangles-mesh visualization off), and the shared Colors/Textures Component combo switches to the same component. **Single-component selection only** — multi-component selection is not implemented yet (see `docs/multi-component-selection-analysis.md`) |
 | `ui_deselect_component` | Clear the compound selection (yellow mesh lines disappear; the shared Colors/Textures Component combo reverts to the default). Equivalent to Alt+Left-Clicking the already-selected compound in the viewer |
 | `ui_toggle_component_visibility` | Show/hide the current component |
 | `ui_toggle_object_tree` | Show/hide the current-object tree |
@@ -241,6 +241,12 @@ accordingly here.
   after a load/run if needed. `ui_select_component` is idempotent (re-selecting
   the same component keeps it selected); use `ui_deselect_component` (or
   Alt+Click the same compound in the viewer) to clear the selection.
+- Multi-component selection (several components at once) is **not implemented
+  yet**: `ui_select_component` is replace-only, `ui_state` does not report the
+  selection, and the shared Colors/Textures Component combo is single-valued.
+  See `docs/multi-component-selection-analysis.md` for the analysis (approaches,
+  recommended `mode=add|toggle` / `selected_components` in `ui_state`, and the
+  implementation outline).
 - The API has no authentication by design; it only listens on loopback.
   Don't forward port 61234 to other interfaces.
 
