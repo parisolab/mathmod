@@ -41,6 +41,7 @@
  <ol>
  <li><a href="#Texture">Texture object</a>
  <li><a href="#Image_texture">Image-as-texture</a>
+ <li><a href="#Per_component_texture_pigment">Per-component Texture/Pigment</a>
  <li><a href="#Pigment">Pigment object</a>
  <li><a href="#ScriptsExamples">Scripts Examples</a>
  </ol>
@@ -680,6 +681,15 @@ Script sample:<br>
 <li>The image is stored as a QImage and uploaded to the GPU lazily in the draw loop; one slot per component.</li>
 <li>Alpha channel: if any component's image has an alpha channel, the surface is drawn with back-to-front transparency sorting (the same mechanism used for semi-transparent materials).</li>
 <li>Parametric surfaces: the image UVs are built inside <code>CalculateColorsPoints</code> (one (u,v) pair per grid vertex, plus interpolated pairs for CND-appended clipping vertices), so they stay aligned with the mesh across morphs and per-component redraws. Isosurfaces keep position-based UVs (planar projection).</li>
+</ul>
+</li>
+<a name="Per_component_texture_pigment"></a>
+<li>
+<b>Per-component procedural Texture/Pigment</b>: the procedural (R/G/B/T or H/S/V/T) <b>Texture</b> and <b>Pigment</b> presets (the texture/pigment combos in the Colors/Textures tab) apply to the <b>shared Component combo target</b> — the same target the colors and the image-as-texture controls use (<b>All</b> / <b>Selected</b> / a single component name):
+<ul>
+<li>Choosing a preset writes a per-component slot into every component in the target — components with a slot render with the preset's colors; components without one keep the model's own texture/pigment (or front/back colors when the model carries none).</li>
+<li>The slots are <b>sticky</b>: applying a preset to one component does not clear other components' slots — only the target set is touched.</li>
+<li>The <b>Clear</b> button in the Textures group (below &ldquo;Save Texture&rdquo;) removes the slot from every component in the target — the cleared components render with the model's own colors. ParIso models have no refresh path — the preset/Clear stay edit-text only.</li>
 </ul>
 </li>
 <a name="Pigment"></a>
@@ -1474,7 +1484,7 @@ The 3D viewport can be controlled with the mouse. The surface stays placed at th
   <a href="images/Appearance/ambient.png">Ambient page</a><br>
   <a href="images/Appearance/diffuse.png">Diffuse page</a><br>
   <a href="images/Appearance/threads.png">Threads page</a><br>
-  <p><b>Colors/Textures page</b> — front/back surface colors are <b>per component</b> (up to 100 components), plus the procedural (R/G/B/T or H/S/V/T) texture and the optional <a href="#Image_texture">image-as-texture</a> (one image per component, Flat/Spherical projection). A single shared <b>Component</b> combo at the top of the page selects the target for both sections: <b>All</b> (every component), <b>Selected</b> (the component(s) selected in the viewer) or a single component name — then the <b>Front Surface</b> / <b>Back Surface</b> / <b>Grid</b> / <b>BackGround</b> target for colors, or the image-texture (Choose Image… / Clear / Projection) controls for textures. Front/Back apply to every component in the target; Grid and BackGround are global and shared by all components. The sliders show the stored values of the primary target component. Changing the color of one component does not affect the others — including for models with a CND (region condition), whose blocks are drawn per component. The procedural Texture/Pigment presets remain global (they apply to the whole model regardless of the combo target).</p>
+  <p><b>Colors/Textures page</b> — front/back surface colors are <b>per component</b> (up to 100 components), plus the procedural (R/G/B/T or H/S/V/T) texture and the optional <a href="#Image_texture">image-as-texture</a> (one image per component, Flat/Spherical projection). A single shared <b>Component</b> combo at the top of the page selects the target for the colors, the image-as-texture and the procedural texture/pigment presets: <b>All</b> (every component), <b>Selected</b> (the component(s) selected in the viewer) or a single component name — then the <b>Front Surface</b> / <b>Back Surface</b> / <b>Grid</b> / <b>BackGround</b> target for colors, the image-texture (Choose Image… / Clear / Projection) controls, or the texture/pigment preset combos. Front/Back apply to every component in the target; Grid and BackGround are global and shared by all components. The sliders show the stored values of the primary target component. Changing the color of one component does not affect the others — including for models with a CND (region condition), whose blocks are drawn per component. The procedural Texture/Pigment presets apply to the combo target (per-component slots — see <a href="#Per_component_texture_pigment">Per-component Texture/Pigment</a>); a <b>Clear</b> button removes the slot from the target components.</p>
   </li>
   <a name="Sliders"></a>
   <li><h3>The "Sliders" page</h3></li>
