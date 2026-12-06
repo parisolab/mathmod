@@ -325,6 +325,7 @@ public slots:
     void on_actionColorTrianglesWavefront_obj_triggered();
     void on_ShowtextureScript_clicked();
     void on_pushButton_5_clicked();
+    void on_pushButtonClearTexture_clicked();
     void on_checkBoxImageTexture_toggled(bool);
     void on_pushButtonChooseImage_clicked();
     void on_pushButtonClearImage_clicked();

@@ -5151,6 +5151,30 @@ void DrawingOptions::on_pushButton_5_clicked()
     }
 }
 
+void DrawingOptions::on_pushButtonClearTexture_clicked()
+{
+    if (ui.comboBoxColorComponent->count() <= 2)
+        return;
+    const auto targets = comboTargetComponents();
+    if (targets.isEmpty())
+        return;
+    for (const auto &component : targets)
+        MathmodRef->ClearComponentTexture(component);
+    // ParIso models have no refresh path (pre-existing behavior).
+    const auto &j = MathmodRef->RootObjet.CurrentJsonObject;
+    if (j["ParIso"].isArray())
+        return;
+    // Re-apply the model's global flow (texture or pigment - exactly one is
+    // active for a model) so cleared components render with the model's own
+    // colors. Slots are gone, so the slot pass is a no-op.
+    const bool isIso = j["Iso3D"].isObject();
+    const int type = isIso ? 1 : 0;
+    MathmodRef->CalculateTexturePoints(type);
+    MathmodRef->CalculatePigmentPoints(type);
+    MathmodRef->LocalScene.componentsinfos.Interleave = true;
+    MathmodRef->update();
+}
+
 void DrawingOptions::on_checkBoxImageTexture_toggled(bool checked)
 {
     if (checked)

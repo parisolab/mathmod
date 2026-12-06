@@ -7042,6 +7042,13 @@ li.checked::marker { content: &quot;\2612&quot;; }
                             </property>
                            </widget>
                           </item>
+                          <item>
+                           <widget class="QPushButton" name="pushButtonClearTexture">
+                            <property name="text">
+                             <string>Clear</string>
+                            </property>
+                           </widget>
+                          </item>
                          </layout>
                         </item>
                        </layout>

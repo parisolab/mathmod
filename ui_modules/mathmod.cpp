@@ -2942,6 +2942,14 @@ void MathMod::SetComponentTexture(uint component, const QJsonObject &texture, bo
     m_componentTextures[component].isPigment = isPigment;
 }
 
+void MathMod::ClearComponentTexture(uint component)
+{
+    if (component >= m_componentTextures.size())
+        return;
+    m_componentTextures[component].json = QJsonObject();
+    m_componentTextures[component].isPigment = false;
+}
+
 bool MathMod::ComponentUsesVertexColors(uint cmpIndex, uint typeIndex) const
 {
     // When the global flow is active (the model carries a global texture or

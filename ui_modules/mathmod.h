@@ -325,6 +325,7 @@ public:
     // check whether a component renders with vertex colors.
     void ResizeComponentTextures(uint count);
     void SetComponentTexture(uint component, const QJsonObject &texture, bool isPigment);
+    void ClearComponentTexture(uint component);
     bool ComponentUsesVertexColors(uint cmpIndex, uint typeIndex) const;
     void EnableImageTexture(bool enabled);
     void EnsureImageTextureUploaded();
