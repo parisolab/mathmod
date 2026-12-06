@@ -588,12 +588,12 @@ combos, routed through the same flow:
   are shown, never the whole grid).
 - The selection is reflected in the shared **Component** combo (the
   Colors/Textures tab): a single selected component shows its name (the
-  subsequent color/image-texture edit applies to that component); several
-  selected components show **Selected** (the subsequent edit applies to the
-  whole selection set). The user can also pick **All** (every component) or
-  any single component name in the combo as the edit target. The
-  procedural (R/G/B/T) **Texture** and **Pigment** presets remain global —
-  they apply to the whole model regardless of the combo target.
+  subsequent color/image-texture/texture-preset edit applies to that
+  component); several selected components show **Selected** (the
+  subsequent edit applies to the whole selection set). The user can also
+  pick **All** (every component) or any single component name in the combo
+  as the edit target. The procedural (R/G/B/T) **Texture** and **Pigment**
+  presets are driven by the same combo (see §9.6).
 - The selection is **cleared whenever a new model is (re)rendered** — no stale
   yellow lines from the previous mesh are kept.
 - Selection via the combos, the MCP `select_component` action, or the viewer
@@ -612,6 +612,32 @@ component name).
 > See `docs/multi-component-selection-analysis.md` for the analysis
 > (approaches, recommendation, as-built outline).
 
+### 9.6 Per-component procedural Texture/Pigment
+
+The procedural (R/G/B/T or H/S/V/T) **Texture** and **Pigment** presets
+(the texture/pigment combos in the Appearance → Colors/Textures tab) apply
+to the **shared Component combo target** — the same target the colors and
+the image-as-texture controls use (**All** / **Selected** / a single
+component name):
+
+- Choosing a preset writes a per-component slot
+  (`MathMod::SetComponentTexture`) into every component in the target.
+  Components carrying a slot render with the preset's colors; components
+  without one keep the model's own global texture/pigment (or its
+  front/back colors when the model carries none).
+- The slots are **sticky**: applying a preset to one component does not
+  clear other components' slots — only the target set is touched.
+- The **Clear** button in the Textures group (below "Save Texture")
+  removes the slot from every component in the target, so the cleared
+  components render with the model's own colors. ParIso models have no
+  refresh path — the preset/Clear stay edit-text only.
+- Slots are applied in the combo-activation flow
+  (`on_comboBoxTexture_activated` / `on_comboBoxPigment_activated`) and
+  re-applied inside `CalculateTexturePoints` / `CalculatePigmentPoints`
+  (`ApplyComponentTextureSlots`), not by the model build itself. They are
+  kept until cleared or dropped by a shrink of the component count (e.g. a
+  different model loaded with fewer components).
+
 ## 10. How the app consumes the file (code map)
 
 | File | Role |
@@ -622,7 +648,7 @@ component name).
 | `json_parser/jpar.{h,cpp}` | parse `Param*` block → `jpar` |
 | `json_parser/parisodef.{h,cpp}` | `jpariso`, `jcollection` aggregates |
 | `ui_modules/parametersoptions.cpp` | `LoadCollectionModels()`: file read (user path or resource), `DOTSYMBOL` replacement, dispatch on block key, texture/pigment list population |
-| `ui_modules/drawingoptions.cpp` | model selection into `MathmodRef`, `Import` handling, `ParseIso`/`ParsePar` compilation, `SaveToFile_CurentMathModel` (append path), image-texture UI (Choose/Clear/Projection), per-component colors, compound selection (multi-select viewer sync, per-component toggle-deselect, combo reflection) |
+| `ui_modules/drawingoptions.cpp` | model selection into `MathmodRef`, `Import` handling, `ParseIso`/`ParsePar` compilation, `SaveToFile_CurentMathModel` (append path), image-texture UI (Choose/Clear/Projection), per-component colors, per-component texture/pigment slots + Clear button, compound selection (multi-select viewer sync, per-component toggle-deselect, combo reflection) |
 | `pariso/commun.h` | `InternalFunctions[]` import registry; `PI` |
 | `pariso/parametric/Model3D.{h,cpp}` | parametric surfaces: mesh build, CND clipping (`clippedUVInfos`), `CalculateColorsPoints` (per-component colors + image-texture UVs) |
 | `pariso/isosurface/Iso3D.cpp` | isosurfaces: voxel mesh build, CND blocks per component |

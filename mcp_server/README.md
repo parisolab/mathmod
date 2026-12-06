@@ -249,9 +249,13 @@ accordingly here.
   multi → `Selected`). The combo also offers `All` (every component) as an
   edit target; `ui_state.color_component_target` reports the current target
   (`All`, `Selected` or a component name). The procedural Texture/Pigment
-  presets remain global — they apply to the whole model regardless of the
-  combo target. See `docs/multi-component-selection-analysis.md` for the
-  analysis and the as-built outline.
+  presets also apply to the combo target: choosing a preset writes a
+  per-component slot into every component in the target set (All /
+  Selected / a single component), and the **Clear** button in the Textures
+  group removes the slot from the target components — see
+  `docs/mathmod-scripts-reference.md` §9.6. See
+  `docs/multi-component-selection-analysis.md` for the analysis and the
+  as-built outline.
 - The API has no authentication by design; it only listens on loopback.
   Don't forward port 61234 to other interfaces.
 
