@@ -162,6 +162,10 @@ public slots:
     // target (the viewer's primary when it is in the target set, else the
     // first target); UINT_MAX when the target set is empty.
     uint comboTargetPrimary() const;
+    // Re-apply the per-component procedural Texture/Pigment slots to the
+    // current mesh and re-draw. No-op for ParIso models (pre-existing
+    // no-refresh behavior).
+    void RefreshComponentTextureColors(bool isPigment);
     void RefreshColorSliders();
     void RefreshImageTexturePathLabel(int index);
     void UpdateTreeObject();

@@ -5056,30 +5056,54 @@ void DrawingOptions::UpdateComponentCombo()
 }
 void DrawingOptions::on_comboBoxTexture_activated(int index)
 {
-    QJsonObject tmp;
-    tmp = MathmodRef->RootObjet.CurrentJsonObject;
-
-    if (index > 0)
+    if (index <= 0)
+        return;
+    QJsonObject preset = MathmodRef->collection.JTextures[index - 1].toObject();
+    ui.textureEdit->setText(QString(QJsonDocument(preset).toJson()));
+    // Apply the preset to the current target components only (the viewer's
+    // selection, the "All"/"Selected" targets, or a single component) -
+    // never globally, and never via a full model re-parse. ParIso models
+    // have no refresh path: the preset stays edit-text only.
+    if (!MathmodRef->RootObjet.CurrentJsonObject["ParIso"].isArray())
     {
-        QJsonDocument document;
-        document.setObject(MathmodRef->collection.JTextures[index - 1].toObject());
-        ui.textureEdit->setText(QString(document.toJson()));
-        DrawJsonModel(tmp, index - 1);
+        const auto targets = comboTargetComponents();
+        const QJsonObject textureBlock = preset["Texture"].toObject();
+        for (const auto &g : targets)
+            MathmodRef->SetComponentTexture(g, textureBlock, false);
+        RefreshComponentTextureColors(false);
     }
-    return;
 }
 void DrawingOptions::on_comboBoxPigment_activated(int index)
 {
-    QJsonObject tmp;
-    tmp = MathmodRef->RootObjet.CurrentJsonObject;
-    if (index > 0)
+    if (index <= 0)
+        return;
+    QJsonObject preset = MathmodRef->collection.JPigments[index - 1].toObject();
+    ui.textureEdit->setText(QString(QJsonDocument(preset).toJson()));
+    // See on_comboBoxTexture_activated for the per-component flow.
+    if (!MathmodRef->RootObjet.CurrentJsonObject["ParIso"].isArray())
     {
-        QJsonDocument document;
-        document.setObject(MathmodRef->collection.JPigments[index - 1].toObject());
-        ui.textureEdit->setText(QString(document.toJson()));
-        DrawJsonModel(tmp, 1000 + index - 1);
+        const auto targets = comboTargetComponents();
+        const QJsonObject pigmentBlock = preset["Pigment"].toObject();
+        for (const auto &g : targets)
+            MathmodRef->SetComponentTexture(g, pigmentBlock, true);
+        RefreshComponentTextureColors(true);
     }
-    return;
+}
+
+void DrawingOptions::RefreshComponentTextureColors(bool isPigment)
+{
+    // ParIso models have no refresh path (pre-existing behavior).
+    const auto &j = MathmodRef->RootObjet.CurrentJsonObject;
+    if (j["ParIso"].isArray())
+        return;
+    const bool isIso = j["Iso3D"].isObject();
+    const int type = isIso ? 1 : 0;
+    if (isPigment)
+        MathmodRef->CalculatePigmentPoints(type);
+    else
+        MathmodRef->CalculateTexturePoints(type);
+    MathmodRef->LocalScene.componentsinfos.Interleave = true;
+    MathmodRef->update();
 }
 void DrawingOptions::on_actionTrianglesWavefront_obj_triggered()
 {

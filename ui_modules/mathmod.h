@@ -233,6 +233,15 @@ public:
     std::vector<ImageTextureComponent> m_imageTextureComponents;
     // GL textures of dropped slots, deleted lazily in EnsureImageTextureUploaded().
     std::vector<GLuint> m_imageTexturePendingDeletes;
+    // Per-component procedural Texture/Pigment slots: one per component,
+    // holding the raw Texture/Pigment block JSON of the preset applied to it.
+    // An empty json means the component carries no slot.
+    struct ComponentTextureSlot
+    {
+        QJsonObject json; // raw Texture/Pigment block; empty = not assigned
+        bool isPigment = false;
+    };
+    std::vector<ComponentTextureSlot> m_componentTextures;
     GLuint m_uvVbo = 0;
     std::vector<float> uvCoords;
     GLint uniformImageTexture = -1;
@@ -312,6 +321,11 @@ public:
     void ResizeImageTextureComponents(uint count);
     bool LoadImageTexture(const QString &path, uint component);
     void ClearImageTexture(uint component);
+    // Per-component procedural Texture/Pigment: resize/assign the slots and
+    // check whether a component renders with vertex colors.
+    void ResizeComponentTextures(uint count);
+    void SetComponentTexture(uint component, const QJsonObject &texture, bool isPigment);
+    bool ComponentUsesVertexColors(uint cmpIndex, uint typeIndex) const;
     void EnableImageTexture(bool enabled);
     void EnsureImageTextureUploaded();
     void RebuildImageTextureUVs(ObjectProperties *scene);

@@ -58,151 +58,479 @@ void _check_gl_error(const char *file, int line) {
 
 */
 
-void MathMod::CalculateTexturePoints(int type)
+namespace
 {
-    double tmp, val[6]={0,0,0,0,0,0};
-    uint Jprime;
-    LocalScene.componentsinfos.ThereisRGBA[0] = true;
-    LocalScene.componentsinfos.NoiseParam[0].NoiseType = 1;
-    if (type == 1)
+// ------------------------------------------------------------------------------
+// Per-component procedural Texture/Pigment slots (applied in
+// CalculateTexturePoints / CalculatePigmentPoints). A slot holds the raw
+// Texture/Pigment block JSON of a preset; it is compiled locally per
+// component and applied to that component's vertices only.
+// ------------------------------------------------------------------------------
+struct ComponentTextureProgram
+{
+    bool valid = false;
+    bool isPigment = false;
+    bool hasNoise = false;
+    std::vector<FunctionParser> channels;   // texture: one parser per channel
+    FunctionParser gradientParser;           // pigment: gradient
+    std::vector<FunctionParser> vrgbts;      // pigment: one parser per Vrgba value
+    FunctionParser noiseParser;
+};
+
+// Splits a joined "name=expr;name=expr;..." string into the part after the
+// first '=' (the same logic as HowManyVariables for type 3/4).
+QStringList joinedChannelExpressions(const QString &joined)
+{
+    QStringList out;
+    int start = 0;
+    for (;;)
     {
-        LocalScene.componentsinfos.NoiseParam[0].RgbtParser =
-            IsoObjet->masterthread->RgbtParser;
-        LocalScene.componentsinfos.NoiseParam[0].NoiseParser =
-            IsoObjet->masterthread->NoiseParser;
-        IsoObjet->masterthread->NOISE_STR == ""
-        ? LocalScene.componentsinfos.NoiseParam[0].NoiseShape = 0
-                : LocalScene.componentsinfos.NoiseParam[0].NoiseShape = 1;
-    }
-    else // (type == 0)
-    {
-        LocalScene.componentsinfos.NoiseParam[0].RgbtParser =
-            ParObjet->masterthread->RgbtParser;
-        LocalScene.componentsinfos.NoiseParam[0].NoiseParser =
-            ParObjet->masterthread->NoiseParser;
-        ParObjet->masterthread->NOISE_STR == ""
-        ? LocalScene.componentsinfos.NoiseParam[0].NoiseShape = 0
-                : LocalScene.componentsinfos.NoiseParam[0].NoiseShape = 1;
-    }
-    for (uint i = 0; i < LocalScene.VertxNumber; i++)
-    {
-        val[0] = difMaximum *
-                 double(LocalScene.ArrayNorVer_localPt[i * 10 + 7]) /
-                 hauteur_fenetre -
-                 decalage_xo;
-        val[1] = difMaximum *
-                 double(LocalScene.ArrayNorVer_localPt[i * 10 + 8]) /
-                 hauteur_fenetre -
-                 decalage_yo;
-        val[2] = difMaximum *
-                 double(LocalScene.ArrayNorVer_localPt[i * 10 + 9]) /
-                 hauteur_fenetre -
-                 decalage_zo;
-        if (type != 1)
+        int p = joined.indexOf(';', start);
+        QString tok;
+        if (p == -1)
         {
-            Jprime = (i) % (ParObjet->Vgrid);
-            val[3] = double(Jprime) / double(ParObjet->Vgrid);
-            val[3] = val[3] * ParObjet->masterthread->dif_u[0] +
-                     ParObjet->masterthread->u_inf[0];
-            Jprime = (i) / (ParObjet->Ugrid);
-            val[4] = double(Jprime) / double(ParObjet->Ugrid);
-            val[4] = val[4] * ParObjet->masterthread->dif_v[0] +
-                     ParObjet->masterthread->v_inf[0];
-        }
-        if (LocalScene.componentsinfos.NoiseParam[0].NoiseShape != 0)
-        {
-            tmp = LocalScene.componentsinfos.NoiseParam[0].NoiseParser->Eval(val);
+            tok = joined.mid(start);
+            start = joined.size();
         }
         else
         {
-            tmp = 1.0;
+            tok = joined.mid(start, p - start);
+            start = p + 1;
         }
-        val[0] *= tmp;
-        val[1] *= tmp;
-        val[2] *= tmp;
-        // val[3] and val[4] uninitialized!
-        val[3] *= tmp;
-        val[4] *= tmp;
-        LocalScene.ArrayNorVer_localPt[i * 10] =
-            float(LocalScene.componentsinfos.NoiseParam[0].RgbtParser[0].Eval(val));
-        LocalScene.ArrayNorVer_localPt[i * 10 + 1] =
-            float(LocalScene.componentsinfos.NoiseParam[0].RgbtParser[1].Eval(val));
-        LocalScene.ArrayNorVer_localPt[i * 10 + 2] =
-            float(LocalScene.componentsinfos.NoiseParam[0].RgbtParser[2].Eval(val));
-        LocalScene.ArrayNorVer_localPt[i * 10 + 3] =
-            float(LocalScene.componentsinfos.NoiseParam[0].RgbtParser[3].Eval(val));
+        int eq = tok.indexOf('=');
+        if (eq >= 0)
+        {
+            QString expr = tok.mid(eq + 1).trimmed();
+            if (!expr.isEmpty())
+                out.append(expr);
+        }
+        if (p == -1)
+            break;
     }
+    return out;
+}
+
+// Compiles one per-component Texture/Pigment block into local parsers.
+// Mirrors the masterthread recipe: "pi" + imported functions + constants +
+// sliders (+ "Lacunarity"/"Gain"/"Octaves" for the noise) + user-defined
+// functions. The parsers are stack-local (owned by the returned struct).
+// Returns an invalid program on failure (the caller then leaves the
+// component's vertices untouched).
+ComponentTextureProgram CompileComponentTexture(const QJsonObject &block,
+                                                bool isPigment,
+                                                const std::vector<std::string> &constNames,
+                                                const std::vector<double> &constValues,
+                                                const std::vector<std::string> &sliderNames,
+                                                const std::vector<double> &sliderValues,
+                                                const std::vector<InternalFuncDefinition> &imported,
+                                                const std::vector<std::pair<std::string, FunctionParser *>> &userDefined,
+                                                double lacunarity, double gain, double octaves,
+                                                const std::string &colorFunctParameters)
+{
+    ComponentTextureProgram prog;
+    prog.isPigment = isPigment;
+    const QJsonArray colors = block["Colors"].toArray();
+    if (colors.isEmpty())
+        return prog;
+
+    auto addCommon = [&](FunctionParser &p) {
+        p.AddConstant("pi", PI);
+        for (const auto &f : imported)
+            p.AddFunction(f.name, f.ptr, f.param);
+        for (uint j = 0; j < constNames.size(); j++)
+            p.AddConstant(constNames[j], constValues[j]);
+        p.AddConstant("Lacunarity", lacunarity);
+        p.AddConstant("Gain", gain);
+        p.AddConstant("Octaves", octaves);
+        for (uint k = 0; k < sliderNames.size(); k++)
+            p.AddConstant(sliderNames[k], sliderValues[k]);
+        for (const auto &ud : userDefined)
+            p.AddFunction(ud.first, *ud.second);
+    };
+
+    QString noiseStr = block["Noise"].toString();
+    noiseStr.replace("\n", "").replace("\t", "").replace(" ", "");
+
+    if (!isPigment)
+    {
+        // Texture: one channel expression per "Colors" entry.
+        QStringList joined;
+        for (const auto &c : colors)
+            joined.append(c.toString());
+        const QStringList exprs = joinedChannelExpressions(joined.join(";"));
+        if (exprs.isEmpty())
+            return prog;
+        prog.channels.resize(exprs.size());
+        for (uint i = 0; i < exprs.size(); i++)
+        {
+            addCommon(prog.channels[i]);
+            if (prog.channels[i].Parse(exprs[i].toStdString(), colorFunctParameters) >= 0)
+                return prog;
+        }
+    }
+    else
+    {
+        // Pigment: join all Vrgba strings with ";" (same logic as LoadPigment).
+        QString joined;
+        for (const auto &c : colors)
+        {
+            const QJsonObject colorObj = c.toObject()["Color"].toObject();
+            const QJsonArray vrgba = colorObj["Vrgba"].toArray();
+            for (const auto &v : vrgba)
+            {
+                if (!joined.isEmpty())
+                    joined += ";";
+                joined += v.toString();
+            }
+        }
+        const QStringList exprs = joinedChannelExpressions(joined);
+        if (exprs.isEmpty())
+            return prog;
+        // Gradient
+        QString gradientStr = block["Gradient"].toString();
+        gradientStr.replace("\n", "").replace("\t", "").replace(" ", "");
+        addCommon(prog.gradientParser);
+        if (prog.gradientParser.Parse(gradientStr.toStdString(), colorFunctParameters) >= 0)
+            return prog;
+        prog.vrgbts.resize(exprs.size());
+        for (uint i = 0; i < exprs.size(); i++)
+        {
+            addCommon(prog.vrgbts[i]);
+            if (prog.vrgbts[i].Parse(exprs[i].toStdString(), colorFunctParameters) >= 0)
+                return prog;
+        }
+    }
+
+    // Noise (optional). A failing noise is dropped rather than failing the
+    // whole slot. The constants are added in the same order as the global
+    // flow (pi + imported + constants + noise-constants + sliders).
+    if (!noiseStr.isEmpty())
+    {
+        addCommon(prog.noiseParser);
+        if (prog.noiseParser.Parse(noiseStr.toStdString(), colorFunctParameters) < 0)
+            prog.hasNoise = true;
+    }
+    prog.valid = true;
+    return prog;
+}
+
+// Applies the per-component procedural texture/pigment slots for one kind
+// (texture: isPigment == false; pigment: isPigment == true). Vertices beyond
+// the last component's end (CND clipping vertices) fall back to the last
+// component's slot, matching the render-path cmpId behavior.
+void ApplyComponentTextureSlots(MathMod *self, int type, bool isPigment)
+{
+    const auto &pv = self->LocalScene.componentsinfos.ParisoVertex;
+    const uint totalComponents = uint(pv.size() / 2);
+    if (totalComponents == 0)
+        return;
+    // Keep the slots in sync with the scene (drop/grow as needed).
+    self->ResizeComponentTextures(totalComponents);
+
+    const MasterThread *mt = nullptr;
+    std::vector<std::pair<std::string, FunctionParser *>> userDefined;
+    std::string colorFunctParameters;
+    double lacunarity = 0.0, gain = 0.0, octaves = 0.0;
+    if (type == 1)
+    {
+        if (self->IsoObjet == nullptr || self->IsoObjet->masterthread == nullptr)
+            return;
+        mt = self->IsoObjet->masterthread;
+        for (uint j = 0; j < mt->FunctSize; j++)
+            userDefined.push_back({mt->FunctNames[j], self->IsoObjet->masterthread->Fct + j});
+        colorFunctParameters = self->IsoObjet->masterthread->IsoParametersList.ColorFunctParameters;
+        lacunarity = mt->Lacunarity;
+        gain = mt->Gain;
+        octaves = mt->Octaves;
+    }
+    else
+    {
+        if (self->ParObjet == nullptr || self->ParObjet->masterthread == nullptr)
+            return;
+        mt = self->ParObjet->masterthread;
+        for (uint j = 0; j < mt->FunctSize; j++)
+            userDefined.push_back({mt->FunctNames[j], self->ParObjet->masterthread->Fct + j});
+        colorFunctParameters = self->ParObjet->masterthread->ParParametersList.ColorFunctParameters;
+        lacunarity = mt->Lacunarity;
+        gain = mt->Gain;
+        octaves = mt->Octaves;
+    }
+
+    const uint vertxNumber = self->LocalScene.VertxNumber;
+    const uint maxComponent = uint(self->m_componentTextures.size());
+    for (uint c = 0; c < totalComponents; c++)
+    {
+        if (c >= maxComponent)
+            break;
+        const auto &slot = self->m_componentTextures[c];
+        if (slot.json.isEmpty() || slot.isPigment != isPigment)
+            continue;
+
+        ComponentTextureProgram prog = CompileComponentTexture(
+            slot.json, isPigment,
+            mt->ConstNames, mt->ConstValues,
+            mt->SliderNames, mt->SliderValues,
+            mt->ImportedInternalFunctions,
+            userDefined,
+            lacunarity, gain, octaves,
+            colorFunctParameters);
+        if (!prog.valid)
+            continue;
+
+        uint start = pv[2 * c];
+        uint end = pv[2 * c + 1];
+        // Vertices beyond the last component's end (CND clipping vertices)
+        // fall back to the last component's slot.
+        if (c == totalComponents - 1)
+            end = vertxNumber - 1;
+        if (end >= vertxNumber)
+            end = vertxNumber - 1;
+
+        double val[16] = {0};
+        double tmp = 1.0;
+        for (uint i = start; i <= end; i++)
+        {
+            val[0] = self->difMaximum *
+                     double(self->LocalScene.ArrayNorVer_localPt[i * 10 + 7]) /
+                     self->hauteur_fenetre - self->decalage_xo;
+            val[1] = self->difMaximum *
+                     double(self->LocalScene.ArrayNorVer_localPt[i * 10 + 8]) /
+                     self->hauteur_fenetre - self->decalage_yo;
+            val[2] = self->difMaximum *
+                     double(self->LocalScene.ArrayNorVer_localPt[i * 10 + 9]) /
+                     self->hauteur_fenetre - self->decalage_zo;
+            if (type != 1)
+            {
+                uint Jprime = (i) % (self->ParObjet->Vgrid);
+                val[3] = double(Jprime) / double(self->ParObjet->Vgrid);
+                val[3] = val[3] * self->ParObjet->masterthread->dif_u[0] +
+                         self->ParObjet->masterthread->u_inf[0];
+                Jprime = (i) / (self->ParObjet->Ugrid);
+                val[4] = double(Jprime) / double(self->ParObjet->Ugrid);
+                val[4] = val[4] * self->ParObjet->masterthread->dif_v[0] +
+                         self->ParObjet->masterthread->v_inf[0];
+                // cmpId (global component index)
+                val[10] = double(c);
+            }
+            else
+            {
+                // cmpId (global component index)
+                val[4] = double(c);
+            }
+            if (prog.hasNoise)
+                tmp = prog.noiseParser.Eval(val);
+            else
+                tmp = 1.0;
+            val[0] *= tmp;
+            val[1] *= tmp;
+            val[2] *= tmp;
+            if (type != 1)
+            {
+                val[3] *= tmp;
+                val[4] *= tmp;
+            }
+            if (!prog.isPigment)
+            {
+                for (uint k = 0; k < prog.channels.size() && k < 4; k++)
+                    self->LocalScene.ArrayNorVer_localPt[i * 10 + k] =
+                        float(prog.channels[k].Eval(val));
+            }
+            else
+            {
+                tmp = prog.gradientParser.Eval(val);
+                int c0 = int(tmp);
+                tmp = std::abs(tmp - double(c0));
+                for (uint j = 0; j < prog.vrgbts.size() && j < 95; j += 5)
+                {
+                    if (j + 4 >= prog.vrgbts.size())
+                        break;
+                    if (tmp <= prog.vrgbts[j].Eval(val))
+                    {
+                        self->LocalScene.ArrayNorVer_localPt[i * 10] =
+                            float(prog.vrgbts[j + 1].Eval(val));
+                        self->LocalScene.ArrayNorVer_localPt[i * 10 + 1] =
+                            float(prog.vrgbts[j + 2].Eval(val));
+                        self->LocalScene.ArrayNorVer_localPt[i * 10 + 2] =
+                            float(prog.vrgbts[j + 3].Eval(val));
+                        self->LocalScene.ArrayNorVer_localPt[i * 10 + 3] =
+                            float(prog.vrgbts[j + 4].Eval(val));
+                        j = 100; // break out of the loop
+                    }
+                }
+            }
+        }
+    }
+}
+} // namespace
+
+void MathMod::CalculateTexturePoints(int type)
+{
+    double tmp, val[16] = {0};
+    uint Jprime;
+    // The global flow only runs when the model carries a global texture
+    // (>= 4 channels). Otherwise the global parsers are invalid and the
+    // coloring is left to the per-component slots (applied at the end).
+    const bool globalActive = (type == 1)
+        ? (IsoObjet != nullptr && IsoObjet->masterthread != nullptr &&
+           IsoObjet->masterthread->RgbtSize >= 4)
+        : (ParObjet != nullptr && ParObjet->masterthread != nullptr &&
+           ParObjet->masterthread->RgbtSize >= 4);
+    if (globalActive)
+    {
+        LocalScene.componentsinfos.ThereisRGBA[0] = true;
+        LocalScene.componentsinfos.NoiseParam[0].NoiseType = 1;
+        if (type == 1)
+        {
+            LocalScene.componentsinfos.NoiseParam[0].RgbtParser =
+                IsoObjet->masterthread->RgbtParser;
+            LocalScene.componentsinfos.NoiseParam[0].NoiseParser =
+                IsoObjet->masterthread->NoiseParser;
+            IsoObjet->masterthread->NOISE_STR == ""
+            ? LocalScene.componentsinfos.NoiseParam[0].NoiseShape = 0
+                    : LocalScene.componentsinfos.NoiseParam[0].NoiseShape = 1;
+        }
+        else // (type == 0)
+        {
+            LocalScene.componentsinfos.NoiseParam[0].RgbtParser =
+                ParObjet->masterthread->RgbtParser;
+            LocalScene.componentsinfos.NoiseParam[0].NoiseParser =
+                ParObjet->masterthread->NoiseParser;
+            ParObjet->masterthread->NOISE_STR == ""
+            ? LocalScene.componentsinfos.NoiseParam[0].NoiseShape = 0
+                    : LocalScene.componentsinfos.NoiseParam[0].NoiseShape = 1;
+        }
+        for (uint i = 0; i < LocalScene.VertxNumber; i++)
+        {
+            val[0] = difMaximum *
+                     double(LocalScene.ArrayNorVer_localPt[i * 10 + 7]) /
+                     hauteur_fenetre -
+                     decalage_xo;
+            val[1] = difMaximum *
+                     double(LocalScene.ArrayNorVer_localPt[i * 10 + 8]) /
+                     hauteur_fenetre -
+                     decalage_yo;
+            val[2] = difMaximum *
+                     double(LocalScene.ArrayNorVer_localPt[i * 10 + 9]) /
+                     hauteur_fenetre -
+                     decalage_zo;
+            if (type != 1)
+            {
+                Jprime = (i) % (ParObjet->Vgrid);
+                val[3] = double(Jprime) / double(ParObjet->Vgrid);
+                val[3] = val[3] * ParObjet->masterthread->dif_u[0] +
+                         ParObjet->masterthread->u_inf[0];
+                Jprime = (i) / (ParObjet->Ugrid);
+                val[4] = double(Jprime) / double(ParObjet->Ugrid);
+                val[4] = val[4] * ParObjet->masterthread->dif_v[0] +
+                         ParObjet->masterthread->v_inf[0];
+            }
+            if (LocalScene.componentsinfos.NoiseParam[0].NoiseShape != 0)
+            {
+                tmp = LocalScene.componentsinfos.NoiseParam[0].NoiseParser->Eval(val);
+            }
+            else
+            {
+                tmp = 1.0;
+            }
+            val[0] *= tmp;
+            val[1] *= tmp;
+            val[2] *= tmp;
+            val[3] *= tmp;
+            val[4] *= tmp;
+            LocalScene.ArrayNorVer_localPt[i * 10] =
+                float(LocalScene.componentsinfos.NoiseParam[0].RgbtParser[0].Eval(val));
+            LocalScene.ArrayNorVer_localPt[i * 10 + 1] =
+                float(LocalScene.componentsinfos.NoiseParam[0].RgbtParser[1].Eval(val));
+            LocalScene.ArrayNorVer_localPt[i * 10 + 2] =
+                float(LocalScene.componentsinfos.NoiseParam[0].RgbtParser[2].Eval(val));
+            LocalScene.ArrayNorVer_localPt[i * 10 + 3] =
+                float(LocalScene.componentsinfos.NoiseParam[0].RgbtParser[3].Eval(val));
+        }
+    }
+    ApplyComponentTextureSlots(this, type, false);
 }
 
 void MathMod::CalculatePigmentPoints(int type)
 {
-    double tmp, val[4];
-    LocalScene.componentsinfos.ThereisRGBA[0] = true;
-    LocalScene.componentsinfos.NoiseParam[0].NoiseType = 0; // Pigments
-    if (type == 1)
+    double tmp, val[16] = {0};
+    // The global flow only runs when the model carries a global pigment.
+    // Otherwise the global parsers are invalid and the coloring is left to
+    // the per-component slots (applied at the end).
+    const bool globalActive = (type == 1)
+        ? (IsoObjet != nullptr && IsoObjet->masterthread != nullptr &&
+           IsoObjet->masterthread->VRgbtSize > 0)
+        : (ParObjet != nullptr && ParObjet->masterthread != nullptr &&
+           ParObjet->masterthread->VRgbtSize > 0);
+    if (globalActive)
     {
-        LocalScene.componentsinfos.NoiseParam[0].VRgbtParser =
-            IsoObjet->masterthread->VRgbtParser;
-        LocalScene.componentsinfos.NoiseParam[0].GradientParser =
-            IsoObjet->masterthread->GradientParser;
-        LocalScene.componentsinfos.NoiseParam[0].Nb_vrgbts =
-            IsoObjet->masterthread->VRgbtSize;
-        LocalScene.componentsinfos.NoiseParam[0].NoiseParser =
-            IsoObjet->masterthread->NoiseParser;
-        IsoObjet->masterthread->NOISE_STR == ""
-        ? LocalScene.componentsinfos.NoiseParam[0].NoiseShape = 0
-                : LocalScene.componentsinfos.NoiseParam[0].NoiseShape = 1;
+        LocalScene.componentsinfos.ThereisRGBA[0] = true;
+        LocalScene.componentsinfos.NoiseParam[0].NoiseType = 0; // Pigments
+        if (type == 1)
+        {
+            LocalScene.componentsinfos.NoiseParam[0].VRgbtParser =
+                IsoObjet->masterthread->VRgbtParser;
+            LocalScene.componentsinfos.NoiseParam[0].GradientParser =
+                IsoObjet->masterthread->GradientParser;
+            LocalScene.componentsinfos.NoiseParam[0].Nb_vrgbts =
+                IsoObjet->masterthread->VRgbtSize;
+            LocalScene.componentsinfos.NoiseParam[0].NoiseParser =
+                IsoObjet->masterthread->NoiseParser;
+            IsoObjet->masterthread->NOISE_STR == ""
+            ? LocalScene.componentsinfos.NoiseParam[0].NoiseShape = 0
+                    : LocalScene.componentsinfos.NoiseParam[0].NoiseShape = 1;
+        }
+        else // (type == 0)
+        {
+            LocalScene.componentsinfos.NoiseParam[0].VRgbtParser =
+                ParObjet->masterthread->VRgbtParser;
+            LocalScene.componentsinfos.NoiseParam[0].GradientParser =
+                ParObjet->masterthread->GradientParser;
+            LocalScene.componentsinfos.NoiseParam[0].Nb_vrgbts =
+                ParObjet->masterthread->VRgbtSize;
+            LocalScene.componentsinfos.NoiseParam[0].NoiseParser =
+                ParObjet->masterthread->NoiseParser;
+            ParObjet->masterthread->NOISE_STR == ""
+            ? LocalScene.componentsinfos.NoiseParam[0].NoiseShape = 0
+                    : LocalScene.componentsinfos.NoiseParam[0].NoiseShape = 1;
+        }
+        for (uint i = 0; i < LocalScene.VertxNumber; i++)
+        {
+            val[0] = difMaximum *
+                     double(LocalScene.ArrayNorVer_localPt[i * 10 + 7]) /
+                     hauteur_fenetre -
+                     decalage_xo;
+            val[1] = difMaximum *
+                     double(LocalScene.ArrayNorVer_localPt[i * 10 + 8]) /
+                     hauteur_fenetre -
+                     decalage_yo;
+            val[2] = difMaximum *
+                     double(LocalScene.ArrayNorVer_localPt[i * 10 + 9]) /
+                     hauteur_fenetre -
+                     decalage_zo;
+            if (LocalScene.componentsinfos.NoiseParam[0].NoiseShape != 0)
+                tmp = LocalScene.componentsinfos.NoiseParam[0].NoiseParser->Eval(val);
+            else
+                tmp = 1.0;
+            val[0] *= tmp;
+            val[1] *= tmp;
+            val[2] *= tmp;
+            tmp = LocalScene.componentsinfos.NoiseParam[0].GradientParser->Eval(val);
+            int c = int(tmp);
+            tmp = std::abs(tmp - double(c));
+            for (uint j = 0;
+                    j < LocalScene.componentsinfos.NoiseParam[0].Nb_vrgbts && j < 95;
+                    j += 5)
+                if (tmp <= LocalScene.componentsinfos.NoiseParam[0].VRgbtParser[j].Eval(val))
+                {
+                    LocalScene.ArrayNorVer_localPt[i*10  ] = float(LocalScene.componentsinfos.NoiseParam[0].VRgbtParser[j+1].Eval(val));
+                    LocalScene.ArrayNorVer_localPt[i*10+1] = float(LocalScene.componentsinfos.NoiseParam[0].VRgbtParser[j+2].Eval(val));
+                    LocalScene.ArrayNorVer_localPt[i*10+2] = float(LocalScene.componentsinfos.NoiseParam[0].VRgbtParser[j+3].Eval(val));
+                    LocalScene.ArrayNorVer_localPt[i*10+3] = float(LocalScene.componentsinfos.NoiseParam[0].VRgbtParser[j+4].Eval(val));
+                    j = 100;
+                }
+        }
     }
-    else // (type == 0)
-    {
-        LocalScene.componentsinfos.NoiseParam[0].VRgbtParser =
-            ParObjet->masterthread->VRgbtParser;
-        LocalScene.componentsinfos.NoiseParam[0].GradientParser =
-            ParObjet->masterthread->GradientParser;
-        LocalScene.componentsinfos.NoiseParam[0].Nb_vrgbts =
-            ParObjet->masterthread->VRgbtSize;
-        LocalScene.componentsinfos.NoiseParam[0].NoiseParser =
-            ParObjet->masterthread->NoiseParser;
-        ParObjet->masterthread->NOISE_STR == ""
-        ? LocalScene.componentsinfos.NoiseParam[0].NoiseShape = 0
-                : LocalScene.componentsinfos.NoiseParam[0].NoiseShape = 1;
-    }
-    for (uint i = 0; i < LocalScene.VertxNumber; i++)
-    {
-        val[0] = difMaximum *
-                 double(LocalScene.ArrayNorVer_localPt[i * 10 + 7]) /
-                 hauteur_fenetre -
-                 decalage_xo;
-        val[1] = difMaximum *
-                 double(LocalScene.ArrayNorVer_localPt[i * 10 + 8]) /
-                 hauteur_fenetre -
-                 decalage_yo;
-        val[2] = difMaximum *
-                 double(LocalScene.ArrayNorVer_localPt[i * 10 + 9]) /
-                 hauteur_fenetre -
-                 decalage_zo;
-        if (LocalScene.componentsinfos.NoiseParam[0].NoiseShape != 0)
-            tmp = LocalScene.componentsinfos.NoiseParam[0].NoiseParser->Eval(val);
-        else
-            tmp = 1.0;
-        val[0] *= tmp;
-        val[1] *= tmp;
-        val[2] *= tmp;
-        tmp = LocalScene.componentsinfos.NoiseParam[0].GradientParser->Eval(val);
-        int c = int(tmp);
-        tmp = std::abs(tmp - double(c));
-        for (uint j = 0;
-                j < LocalScene.componentsinfos.NoiseParam[0].Nb_vrgbts && j < 95;
-                j += 5)
-            if (tmp <= LocalScene.componentsinfos.NoiseParam[0].VRgbtParser[j].Eval(val))
-            {
-                LocalScene.ArrayNorVer_localPt[i*10  ] = float(LocalScene.componentsinfos.NoiseParam[0].VRgbtParser[j+1].Eval(val));
-                LocalScene.ArrayNorVer_localPt[i*10+1] = float(LocalScene.componentsinfos.NoiseParam[0].VRgbtParser[j+2].Eval(val));
-                LocalScene.ArrayNorVer_localPt[i*10+2] = float(LocalScene.componentsinfos.NoiseParam[0].VRgbtParser[j+3].Eval(val));
-                LocalScene.ArrayNorVer_localPt[i*10+3] = float(LocalScene.componentsinfos.NoiseParam[0].VRgbtParser[j+4].Eval(val));
-                j = 100;
-            }
-    }
+    ApplyComponentTextureSlots(this, type, true);
 }
 
 int MathMod::memoryallocation(uint nbthreads, uint initparGrid, uint initisoGrid, int *pt)
@@ -932,7 +1260,7 @@ void MathMod::DrawPariso(ObjectProperties *scene, uint ParisoTypeIndex,
             uint nNot_c = (c < perNot.size() ? perNot[c] : 0);
             // Per-component uniforms + image texture (same pattern as the
             // non-CND path).
-            if (!scene->componentsinfos.ThereisRGBA[ParisoTypeIndex])
+            if (!ComponentUsesVertexColors(cmpIndex, ParisoTypeIndex))
             {
                 for (uint j = 0; j < 4; j++)
                 {
@@ -990,7 +1318,7 @@ void MathMod::DrawPariso(ObjectProperties *scene, uint ParisoTypeIndex,
                 if ((opaqueOnly && ComponentIsTransparent(scene, cmpIndex)) ||
                     (transparentOnly && !ComponentIsTransparent(scene, cmpIndex)))
                     continue;
-                if (!scene->componentsinfos.ThereisRGBA[ParisoTypeIndex])
+                if (!ComponentUsesVertexColors(cmpIndex, ParisoTypeIndex))
                 {
                     for (uint j = 0; j < 4; j++)
                     {
@@ -2595,6 +2923,37 @@ void MathMod::ResizeImageTextureComponents(uint count)
         m_imageTextureComponents.push_back(ImageTextureComponent());
 }
 
+void MathMod::ResizeComponentTextures(uint count)
+{
+    if (count < m_componentTextures.size())
+    {
+        m_componentTextures.resize(count);
+        return;
+    }
+    while (m_componentTextures.size() < count)
+        m_componentTextures.push_back(ComponentTextureSlot());
+}
+
+void MathMod::SetComponentTexture(uint component, const QJsonObject &texture, bool isPigment)
+{
+    if (component >= m_componentTextures.size())
+        m_componentTextures.resize(component + 1);
+    m_componentTextures[component].json = texture;
+    m_componentTextures[component].isPigment = isPigment;
+}
+
+bool MathMod::ComponentUsesVertexColors(uint cmpIndex, uint typeIndex) const
+{
+    // When the global flow is active (the model carries a global texture or
+    // pigment), the whole scene is colored with vertex colors. Otherwise a
+    // component renders with vertex colors only when it carries a slot.
+    if (typeIndex < LocalScene.componentsinfos.ThereisRGBA.size() &&
+        LocalScene.componentsinfos.ThereisRGBA[typeIndex])
+        return true;
+    return cmpIndex < m_componentTextures.size() &&
+           !m_componentTextures[cmpIndex].json.isEmpty();
+}
+
 void MathMod::BindImageTextureForComponent(uint component)
 {
     if (imageTextureEnabled && component < m_imageTextureComponents.size())
@@ -2727,6 +3086,7 @@ void MathMod::draw(ObjectProperties *scene)
     for (uint i = 0; i < scene->componentsinfos.NbComponentsType.size(); i++)
         totalComponents += scene->componentsinfos.NbComponentsType[i];
     ResizeImageTextureComponents(totalComponents);
+    ResizeComponentTextures(totalComponents);
     // Keep the multi-component selection set in sync with the scene.
     ResizeSelectedComponents(totalComponents);
     // The primary may have been dropped by the resize: keep it a valid index.
