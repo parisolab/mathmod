@@ -10413,6 +10413,40 @@
                 "T=1"],
             "Name": "Dream",
             "Noise": ""    }
+    },
+    {
+      "Iso3D": {
+        "Name": [ "KleinianLimitSet"],
+        "Description": [ "3D Kleinian Limit Set  with uncut tangent spheres, tertiary golden filigree, and radius-mapped coloring."],
+        "Component": [ "KleinianLimitSet"],
+        "Const": [ "MAXD=12",
+            "R2=0.5",
+            "RC=0.29289321881",
+            "RP=0.07650481554",
+            "DP=0.26120387496",
+            "RT=0.03776",
+            "DT=0.34205",
+            "IX=0.42",
+            "IY=0.42",
+            "EPS=1/1000000"],
+        "Funct": [ "S1=sqrt(x*x+y*y+z*z)-RC",
+            "S2=sqrt((abs(x)-DP)*(abs(x)-DP)+(abs(y)-DP)*(abs(y)-DP)+z*z)-RP",
+            "S3=sqrt((abs(x)-DT)*(abs(x)-DT)+(abs(y)-DT)*(abs(y)-DT)+z*z)-RT",
+            "S=min(S1(x,y,z,t),min(S2(x,y,z,t),S3(x,y,z,t)))",
+            "R0=if(S1(x,y,z,t)<=S2(x,y,z,t),if(S1(x,y,z,t)<=S3(x,y,z,t),RC,RT),if(S2(x,y,z,t)<=S3(x,y,z,t),RP,RT))",
+            "P=psh(1,(x-1)*(x-1)+y*y+z*z+EPS)*psh(2,(x+1)*(x+1)+y*y+z*z+EPS)*psh(3,x*x+(y-1)*(y-1)+z*z+EPS)*psh(4,x*x+(y+1)*(y+1)+z*z+EPS)*if(t>=MAXD,psh(5,R0(x,y,z,t)/get(0))*S(x,y,z,t)/get(0),if(get(1)<R2,psh(0,get(0)*(R2/get(1)))*eval(1+R2*(x-1)/get(1),R2*y/get(1),R2*z/get(1),t+1),if(get(2)<R2,psh(0,get(0)*(R2/get(2)))*eval(-1+R2*(x+1)/get(2),R2*y/get(2),R2*z/get(2),t+1),if(get(3)<R2,psh(0,get(0)*(R2/get(3)))*eval(R2*x/get(3),1+R2*(y-1)/get(3),R2*z/get(3),t+1),if(get(4)<R2,psh(0,get(0)*(R2/get(4)))*eval(R2*x/get(4),-1+R2*(y+1)/get(4),R2*z/get(4),t+1),psh(5,R0(x,y,z,t)/get(0))*S(x,y,z,t)/get(0))))))",
+            "M=psh(6,(x-IX)*(x-IX)+(y-IY)*(y-IY)+z*z+EPS)*psh(0,1)*P(IX+(x-IX)/get(6),IY+(y-IY)/get(6),z/get(6),0)*get(6)",
+            "W=min(1,max(0,(log(abs(M(x,y,z,0))*0+get(5)*get(6))+4.6)/4.0))"],
+        "Fxyz": [ "M(x,y,z,0)"],
+        "Grid": [ "550"],
+        "Vect": [ "7"],
+        "Xmax": [ "16"],
+        "Xmin": [ "-20"],
+        "Ymax": [ "16"],
+        "Ymin": [ "-20"],
+        "Zmax": [ "6"],
+        "Zmin": [ "-6"]
+      }
     }],
   "TexturesList": [
     {
