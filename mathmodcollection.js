@@ -10382,6 +10382,37 @@
           "Name": "square",
           "Noise": "1"
       }
+    },
+    {
+        "Iso3D": {
+            "Description": [ "Single centered 3D Kleinian sphere surrounded by its tangent recursive pearl beads (06/12/2026)"],
+            "Name": [ "Kleinian_Single_Centered"],
+            "Component": [ "Kleinian_Single_Centered"],
+            "Const": [ "MAXD=12",
+                "A=0.70710678118",
+                "RS=0.22474487139",
+                "RCLIP=0.76",
+                "EPS=1/1000000"],
+            "Funct": [ "S=min(sqrt(x*x+y*y+z*z)-RS,min(sqrt((x-0.6123724)*(x-0.6123724)+y*y+z*z)-0.1339746,min(sqrt((x+0.6123724)*(x+0.6123724)+y*y+z*z)-0.1339746,min(sqrt(x*x+(y-0.6123724)*(y-0.6123724)+z*z)-0.1339746,sqrt(x*x+(y+0.6123724)*(y+0.6123724)+z*z)-0.1339746))))",
+                "P=psh(1,(x-A)*(x-A)+(y-A)*(y-A)+(z-A)*(z-A)+EPS)*psh(2,(x-A)*(x-A)+(y+A)*(y+A)+(z+A)*(z+A)+EPS)*psh(3,(x+A)*(x+A)+(y-A)*(y-A)+(z+A)*(z+A)+EPS)*psh(4,(x+A)*(x+A)+(y+A)*(y+A)+(z-A)*(z-A)+EPS)*if(t>=MAXD,S(x,y,z,t)/get(0),if(get(1)<1,psh(0,get(0)/get(1))*eval(A+(x-A)/get(1),A+(y-A)/get(1),A+(z-A)/get(1),t+1),if(get(2)<1,psh(0,get(0)/get(2))*eval(A+(x-A)/get(2),-A+(y+A)/get(2),-A+(z+A)/get(2),t+1),if(get(3)<1,psh(0,get(0)/get(3))*eval(-A+(x+A)/get(3),A+(y-A)/get(3),-A+(z+A)/get(3),t+1),if(get(4)<1,psh(0,get(0)/get(4))*eval(-A+(x+A)/get(4),-A+(y+A)/get(4),A+(z-A)/get(4),t+1),S(x,y,z,t)/get(0))))))",
+                "C=abs(psh(0,1)*P(x,y,z,0))*0+get(0)"],
+            "Fxyz": [ "if(x*x+y*y+z*z<RCLIP*RCLIP,psh(0,1)*P(x,y,z,0),1)"],
+            "Grid": [ "1000"],
+            "Vect": [ "5"],
+            "Xmax": [ "0.8"],
+            "Xmin": [ "-0.8"],
+            "Ymax": [ "0.8"],
+            "Ymin": [ "-0.8"],
+            "Zmax": [ "0.8"],
+            "Zmin": [ "-0.8"]
+        },
+        "Texture": {
+            "Colors": [ "R= 8/10",
+                "G= 3/10",
+                "B= 1/10",
+                "T=1"],
+            "Name": "Dream",
+            "Noise": ""    }
     }],
   "TexturesList": [
     {
