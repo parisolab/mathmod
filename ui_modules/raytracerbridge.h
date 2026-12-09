@@ -21,10 +21,12 @@
 #define RAYTRACERBRIDGE_H
 
 #include <QJsonObject>
+#include <QVector3D>
 #include <QString>
 
 class Iso3D;
 class Par3D;
+class MathMod;
 namespace raytracer { class RayTracer; }
 
 /***************************************************************************
@@ -43,10 +45,22 @@ namespace mathmodbridge {
 // Build a ray-tracer scene (surfaces + shading + camera + light) from the
 // current MathMod model. `modelJson` is RootObjet.CurrentJsonObject; `iso`
 // and `par` are the viewer's implicit/parametric objects (one is used,
-// depending on the model type). Returns true on success; on failure returns
-// false and sets `error` to a user-readable reason.
+// depending on the model type). When the viewer's mesh bounds are known
+// (hasMeshBounds), they take precedence over the JSON Xmin..Zmax bounds for
+// the bounding spheres: they are the real surface extent in model space, so
+// the scan step stays fine even when the JSON bounds are missing, too large
+// or fail to evaluate. `viewer` (optional) supplies the per-component
+// shading the viewer applies: image-as-texture, per-component procedural
+// texture/pigment slots, and component colors — with the same precedence
+// (image > component slot > global texture > global pigment > component
+// color). Returns true on success; on failure returns false and
+// sets `error` to a user-readable reason.
 bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
-                raytracer::RayTracer& rt, QString& error);
+                raytracer::RayTracer& rt, QString& error,
+                bool hasMeshBounds = false,
+                const QVector3D& meshMin = QVector3D(),
+                const QVector3D& meshMax = QVector3D(),
+                MathMod* viewer = nullptr);
 
 } // namespace mathmodbridge
 

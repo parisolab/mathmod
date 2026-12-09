@@ -18,12 +18,14 @@
  ***************************************************************************/
 
 #include "raytracerbridge.h"
+#include "mathmod.h"   // pulls in Iso3D.h / Model3D.h / ParisoMathObject.h
+                      // (those headers have no include guards — include them
+                      //  only through mathmod.h)
 #include "../raytracer/raytracer.h"
-#include "../pariso/isosurface/Iso3D.h"
-#include "../pariso/parametric/Model3D.h"
 #include "../pariso/parisoobject.h"
 #include "../fparser/fparser.hh"
 
+#include <QJsonArray>
 #include <QVector3D>
 #include <cmath>
 #include <cstdlib>
@@ -77,10 +79,104 @@ double evalScalar(const std::string& expr, MasterThread* mt, bool& ok)
     return v;
 }
 
+// Parse one per-component procedural slot (the raw Texture/Pigment JSON
+// block held by the viewer) into ray-tracer shading. Returns false when the
+// slot is unusable.
+static bool slotToShading(const QJsonObject& slot, bool isPigment, raytracer::Shading& sh)
+{
+    if (!isPigment)
+    {
+        sh.mode = raytracer::Shading::Texture;
+        const QJsonArray colors = slot["Colors"].toArray();
+        for (const QJsonValue& cv : colors)
+        {
+            QString s = cv.toString();
+            const int eq = s.indexOf('=');       // strip the "R=" style prefix
+            if (eq >= 0) s = s.mid(eq + 1);
+            s = s.trimmed();
+            if (!s.isEmpty()) sh.texture.push_back(s.toStdString());
+        }
+    }
+    else
+    {
+        sh.mode = raytracer::Shading::Pigment;
+        QString g = slot["Gradient"].toString();
+        g.replace("\n", "").replace("\t", "").replace(" ", "");
+        sh.gradient = g.toStdString();
+        const QJsonArray colors = slot["Colors"].toArray();
+        for (const QJsonValue& cv : colors)
+        {
+            const QJsonArray vrgba = cv.toObject()["Color"].toObject()["Vrgba"].toArray();
+            for (const QJsonValue& vv : vrgba)
+                sh.stops.push_back(vv.toString().toStdString());
+        }
+    }
+    QString noiseStr = slot["Noise"].toString();
+    noiseStr.replace("\n", "").replace("\t", "").replace(" ", "");
+    if (!noiseStr.isEmpty()) sh.noise = noiseStr.toStdString();
+    if (isPigment)
+        return !sh.gradient.empty() && sh.stops.size() >= 5;
+    return !sh.texture.empty();
+}
+
+// Resolve one component's shading, mirroring the viewer's precedence:
+// image-as-texture > per-component procedural slot > global texture >
+// global pigment > component color (frontcols) > default.
+static raytracer::Shading componentShading(MathMod* viewer, uint component,
+                                           const raytracer::Shading& globalShading,
+                                           bool isIso, bool hasMeshBounds,
+                                           const QVector3D& meshMin, const QVector3D& meshMax)
+{
+    raytracer::Shading sh;
+    if (viewer)
+    {
+        const uint ci = component;   // single-type model: local == global index
+        if (viewer->imageTextureEnabled
+            && ci < uint(viewer->m_imageTextureComponents.size())
+            && !viewer->m_imageTextureComponents[ci].image.isNull())
+        {
+            sh.mode = raytracer::Shading::Image;
+            sh.image = viewer->m_imageTextureComponents[ci].image;
+            sh.imageProjection = viewer->imageTextureProjection;
+            if (isIso && hasMeshBounds)
+            {
+                // FLAT on an isosurface: planar (x,y) within the mesh bounds
+                // (the viewer's UVs are the same normalized planar projection).
+                sh.flatMode = 1;
+                sh.flatMinX = meshMin.x(); sh.flatMaxX = meshMax.x();
+                sh.flatMinY = meshMin.y(); sh.flatMaxY = meshMax.y();
+            }
+            return sh;
+        }
+        if (ci < uint(viewer->m_componentTextures.size())
+            && !viewer->m_componentTextures[ci].json.isEmpty()
+            && slotToShading(viewer->m_componentTextures[ci].json,
+                             viewer->m_componentTextures[ci].isPigment, sh))
+            return sh;
+    }
+    if (globalShading.mode != raytracer::Shading::Flat)
+        return globalShading;
+    // Nothing procedural: the viewer draws with the component color.
+    if (viewer)
+    {
+        const int c4 = int(component) * 4;
+        if (c4 + 3 < 400)
+            sh.flatColor = raytracer::Rgba{double(viewer->LocalScene.frontcols[c4]),
+                                           double(viewer->LocalScene.frontcols[c4 + 1]),
+                                           double(viewer->LocalScene.frontcols[c4 + 2]),
+                                           double(viewer->LocalScene.frontcols[c4 + 3])};
+    }
+    return sh;
+}
+
 } // anonymous namespace
 
 bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
-                RayTracer& rt, QString& error)
+                RayTracer& rt, QString& error,
+                bool hasMeshBounds,
+                const QVector3D& meshMin,
+                const QVector3D& meshMax,
+                MathMod* viewer)
 {
     const bool isPariso = modelJson.contains("ParIso") && modelJson["ParIso"].isArray();
     const bool isIso = modelJson.contains("Iso3D") && modelJson["Iso3D"].isObject();
@@ -167,22 +263,42 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             s.kind = Surface::Implicit;
             s.implicitExpr = is.fxyz;
             s.condition = is.cnd;
-            s.shading = shading;
+            s.shading = componentShading(viewer, i, shading, true,
+                                         hasMeshBounds, meshMin, meshMax);
 
-            bool okx, oky, okz;
-            double x0 = evalScalar(is.xmin, mt, okx), x1 = evalScalar(is.xmax, mt, okx);
-            double y0 = evalScalar(is.ymin, mt, oky), y1 = evalScalar(is.ymax, mt, oky);
-            double z0 = evalScalar(is.zmin, mt, okz), z1 = evalScalar(is.zmax, mt, okz);
-            if (okx && oky && okz && x0 <= x1 && y0 <= y1 && z0 <= z1)
+            if (hasMeshBounds)
             {
+                // The viewer's mesh bounds are the real surface extent in
+                // model space — tighter and more reliable than the JSON
+                // Xmin..Zmax (which may be missing, oversized, or fail to
+                // evaluate). Inflate 5% so sheets the mesher may have missed
+                // are still covered.
+                const QVector3D c = (meshMin + meshMax) * 0.5f;
                 s.hasBound = true;
-                s.boundCenter = QVector3D(float((x0 + x1) / 2), float((y0 + y1) / 2), float((z0 + z1) / 2));
-                s.boundRadius = float(0.5 * std::sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)
-                                                      + (z1 - z0) * (z1 - z0)));
-                bminx = std::min(bminx, x0); bmaxx = std::max(bmaxx, x1);
-                bminy = std::min(bminy, y0); bmaxy = std::max(bmaxy, y1);
-                bminz = std::min(bminz, z0); bmaxz = std::max(bmaxz, z1);
+                s.boundCenter = c;
+                s.boundRadius = float(0.5f * (meshMax - c).length() * 1.05f);
+                bminx = std::min(bminx, double(meshMin.x())); bmaxx = std::max(bmaxx, double(meshMax.x()));
+                bminy = std::min(bminy, double(meshMin.y())); bmaxy = std::max(bmaxy, double(meshMax.y()));
+                bminz = std::min(bminz, double(meshMin.z())); bmaxz = std::max(bmaxz, double(meshMax.z()));
                 haveBounds = true;
+            }
+            else
+            {
+                bool okx, oky, okz;
+                double x0 = evalScalar(is.xmin, mt, okx), x1 = evalScalar(is.xmax, mt, okx);
+                double y0 = evalScalar(is.ymin, mt, oky), y1 = evalScalar(is.ymax, mt, oky);
+                double z0 = evalScalar(is.zmin, mt, okz), z1 = evalScalar(is.zmax, mt, okz);
+                if (okx && oky && okz && x0 <= x1 && y0 <= y1 && z0 <= z1)
+                {
+                    s.hasBound = true;
+                    s.boundCenter = QVector3D(float((x0 + x1) / 2), float((y0 + y1) / 2), float((z0 + z1) / 2));
+                    s.boundRadius = float(0.5 * std::sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)
+                                                          + (z1 - z0) * (z1 - z0)));
+                    bminx = std::min(bminx, x0); bmaxx = std::max(bmaxx, x1);
+                    bminy = std::min(bminy, y0); bmaxy = std::max(bmaxy, y1);
+                    bminz = std::min(bminz, z0); bmaxz = std::max(bmaxz, z1);
+                    haveBounds = true;
+                }
             }
             rt.addSurface(s);
             ++surfaceCount;
@@ -206,7 +322,8 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             s.uMin = ps.umin; s.uMax = ps.umax;
             s.vMin = ps.vmin; s.vMax = ps.vmax;
             s.condition = ps.cnd;
-            s.shading = shading;
+            s.shading = componentShading(viewer, i, shading, false,
+                                         false, QVector3D(), QVector3D());
             rt.addSurface(s);
             ++surfaceCount;
         }

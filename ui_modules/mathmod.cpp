@@ -2207,7 +2207,17 @@ void MathMod::rayTraceCurrentModel()
 {
     raytracer::RayTracer *rt = new raytracer::RayTracer();
     QString error;
-    if (!mathmodbridge::buildScene(RootObjet.CurrentJsonObject, IsoObjet, ParObjet, *rt, error))
+    // The viewer's fitted mesh bounds (model space, BoxMin/Max members) are
+    // the real surface extent — prefer them over the JSON Xmin..Zmax for the
+    // ray tracer's bounding spheres (see buildScene).
+    const bool haveMeshBounds = PutObjectInsideCubeOk
+        && BoxMinX < BoxMaxX && BoxMinY < BoxMaxY && BoxMinZ < BoxMaxZ
+        && BoxMaxX < 1e8f && BoxMaxY < 1e8f && BoxMaxZ < 1e8f;
+    if (!mathmodbridge::buildScene(RootObjet.CurrentJsonObject, IsoObjet, ParObjet, *rt, error,
+                                   haveMeshBounds,
+                                   QVector3D(float(BoxMinX), float(BoxMinY), float(BoxMinZ)),
+                                   QVector3D(float(BoxMaxX), float(BoxMaxY), float(BoxMaxZ)),
+                                   this))
     {
         delete rt;
         QMessageBox::warning(this, tr("Ray tracer"), error);
@@ -2235,6 +2245,30 @@ void MathMod::rayTraceCurrentModel()
         cam.up = up;
         cam.fovDegrees = 60.0;             // same vertical FOV as the viewer
         rt->setCamera(cam);
+
+        // Match the viewer's shading: the Appearance panel's ambient /
+        // diffuse / specular colors and shininess drive the ray tracer's
+        // Blinn-Phong light — the same model as the viewer's fragment
+        // shader (ambient + Lambert N.L diffuse + Phong (N.H)^shininess).
+        raytracer::Light light;
+        light.ambient   = raytracer::Rgba{double(lightAmbient[0]),  double(lightAmbient[1]),  double(lightAmbient[2]),  1.0};
+        light.diffuse   = raytracer::Rgba{double(lightDiffuse[0]),  double(lightDiffuse[1]),  double(lightDiffuse[2]),  1.0};
+        light.specular  = raytracer::Rgba{double(lightSpecular[0]), double(lightSpecular[1]), double(lightSpecular[2]), 1.0};
+        light.shininess = double(shininessVal);
+        if (lightPosition[3] == 0.0f)
+        {
+            // Directional headlight (the viewer's default): the ray tracer
+            // has no distance falloff, so a point light far behind the eye
+            // along the viewing axis reproduces it.
+            light.position = cam.position - dir * 1000.0f;
+        }
+        else
+        {
+            // Point light given in eye space: world = R^-1 (q - pan).
+            light.position = inv.rotatedVector(
+                QVector3D(lightPosition[0], lightPosition[1], lightPosition[2]) - pan);
+        }
+        rt->setLight(light);
     }
 
     // Shared progress counter: render() (worker thread) stores the percent

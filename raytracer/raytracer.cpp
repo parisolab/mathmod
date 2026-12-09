@@ -127,11 +127,80 @@ struct CompiledShading
     std::vector<FunctionParser*> stops;    // flat: [thr,R,G,B,A] * nStops
     FunctionParser* noise = nullptr;
 
+    // Image mode (converted to RGB32 at build time for fast sampling).
+    QImage image;
+    int imageProjection = 0;
+    int flatMode = 0;
+    double flatMinX = 0, flatMaxX = 0, flatMinY = 0, flatMaxY = 0;
+    double pU0 = 0, pU1 = 1, pV0 = 0, pV1 = 1;   // parametric (u,v) ranges
+
+    // Bilinear sample with wrapping (like GL's REPEAT default).
+    Rgba sampleImage(double su, double sv) const
+    {
+        const int W = image.width(), H = image.height();
+        if (W < 1 || H < 1)
+            return flatColor;
+        auto wrap01 = [](double x) { x -= std::floor(x); return x; };
+        const double fx = wrap01(su) * double(W) - 0.5;
+        const double fy = wrap01(sv) * double(H) - 0.5;
+        const int x0 = int(std::floor(fx)), y0 = int(std::floor(fy));
+        const double tx = fx - x0, ty = fy - y0;
+        auto px = [&](int x) { return ((x % W) + W) % W; };
+        auto py = [&](int y) { return ((y % H) + H) % H; };
+        const QRgb* row0 = reinterpret_cast<const QRgb*>(image.constScanLine(py(y0)));
+        const QRgb* row1 = reinterpret_cast<const QRgb*>(image.constScanLine(py(y0 + 1)));
+        double r = 0, g = 0, b = 0;
+        for (int dy = 0; dy < 2; ++dy)
+        {
+            const QRgb* row = dy ? row1 : row0;
+            const double wy = dy ? ty : (1.0 - ty);
+            for (int dx = 0; dx < 2; ++dx)
+            {
+                const QRgb p = row[px(x0 + dx)];
+                const double w = wy * (dx ? tx : (1.0 - tx));
+                r += w * qRed(p); g += w * qGreen(p); b += w * qBlue(p);
+            }
+        }
+        return Rgba{r / 255.0, g / 255.0, b / 255.0, 1.0};
+    }
+
     // Variables fed to the color expressions: x,y,z,u,v,t.
     Rgba eval(double x, double y, double z, double u, double v, double t) const
     {
         if (mode == Shading::Flat)
             return flatColor;
+
+        if (mode == Shading::Image)
+        {
+            if (image.isNull())
+                return flatColor;
+            double su = 0.5, sv = 0.5;
+            if (imageProjection == 1)
+            {
+                // Spherical equirectangular, like the viewer's shader.
+                const double len = std::sqrt(x*x + y*y + z*z);
+                if (len > 1e-9)
+                {
+                    const double theta = std::atan2(y, x);
+                    const double phi = std::acos(std::max(-1.0, std::min(1.0, z / len)));
+                    su = theta / (2.0 * kPi) + 0.5;
+                    sv = phi / kPi;
+                }
+            }
+            else if (flatMode == 1)
+            {
+                // Planar (x,y) normalized by the mesh bounds (isosurfaces).
+                if (flatMaxX > flatMinX) su = (x - flatMinX) / (flatMaxX - flatMinX);
+                if (flatMaxY > flatMinY) sv = (y - flatMinY) / (flatMaxY - flatMinY);
+            }
+            else
+            {
+                // Parametric (u,v) normalized by the surface ranges.
+                if (pU1 > pU0) su = (u - pU0) / (pU1 - pU0);
+                if (pV1 > pV0) sv = (v - pV0) / (pV1 - pV0);
+            }
+            return sampleImage(su, sv);
+        }
 
         double cx = x, cy = y, cz = z, cu = u, cv = v;
         if (noise)
@@ -685,12 +754,25 @@ public:
                 cs->paramSurf->v0 = evalNumeric(s.vMin, constants, funcLinks);
                 cs->paramSurf->v1 = evalNumeric(s.vMax, constants, funcLinks);
                 cs->paramSurf->buildGrid(gridRes, time);
+                // Parametric (u,v) ranges for the FLAT image projection.
+                cs->shading.pU0 = cs->paramSurf->u0;
+                cs->shading.pU1 = cs->paramSurf->u1;
+                cs->shading.pV0 = cs->paramSurf->v0;
+                cs->shading.pV1 = cs->paramSurf->v1;
             }
 
             // Shading parsers use x,y,z,u,v,t.
             const std::string shVars = "x,y,z,u,v,t";
             cs->shading.mode = s.shading.mode;
             cs->shading.flatColor = s.shading.flatColor;
+            cs->shading.imageProjection = s.shading.imageProjection;
+            cs->shading.flatMode = s.shading.flatMode;
+            cs->shading.flatMinX = s.shading.flatMinX;
+            cs->shading.flatMaxX = s.shading.flatMaxX;
+            cs->shading.flatMinY = s.shading.flatMinY;
+            cs->shading.flatMaxY = s.shading.flatMaxY;
+            if (s.shading.mode == Shading::Image && !s.shading.image.isNull())
+                cs->shading.image = s.shading.image.convertToFormat(QImage::Format_RGB32);
             for (size_t c = 0; c < s.shading.texture.size(); ++c)
             {
                 FunctionParser* p = buildParser(s.shading.texture[c], shVars, constants, funcLinks);

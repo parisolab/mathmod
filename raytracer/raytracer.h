@@ -88,7 +88,7 @@ struct Rgba
 //----------------------------------------------------------------------------
 struct Shading
 {
-    enum Mode { Flat, Texture, Pigment };
+    enum Mode { Flat, Texture, Pigment, Image };
 
     Mode mode = Flat;
     Rgba flatColor{0.75, 0.75, 0.78, 1.0};
@@ -101,6 +101,19 @@ struct Shading
     // between the two surrounding stops and linearly interpolated.
     std::vector<std::string> stops;     //              (Pigment mode)
     std::string noise;                  // optional coordinate warp
+
+    // Image mode (image-as-texture): sample this image at the hit point
+    // (implicitly shared; typically owned by the viewer). The projection
+    // follows MathMod's image-texture projection choice:
+    //   0 = FLAT      — parametric: normalized (u,v) of the surface ranges;
+    //                   implicit: planar (x,y) within the box
+    //                   [flatMinX..flatMaxX] x [flatMinY..flatMaxY]
+    //                   (the viewer's mesh bounds).
+    //   1 = SPHERICAL — equirectangular mapping from the hit position.
+    QImage image;
+    int imageProjection = 0;
+    int flatMode = 0;                    // 0 = (u,v), 1 = planar (x,y) box
+    double flatMinX = 0, flatMaxX = 0, flatMinY = 0, flatMaxY = 0;
 };
 
 //----------------------------------------------------------------------------
