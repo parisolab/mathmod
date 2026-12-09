@@ -427,7 +427,15 @@ struct CompiledSurface
         if (hasBound && !clipToSphere(ray, boundCenter, boundRadius, tMin, tMax, tEnter, tExit))
             return false;
         if (condition)
-            return traceImplicitConditioned(ray, tEnter, tExit, hit);
+            return traceImplicitScan(ray, tEnter, tExit, hit, 600);
+        if (hasBound)
+        {
+            // Bounded scene: use the uniform fixed-step scan instead of the
+            // Newton march. Newton steps (|F|/|grad.dir|) can jump over thin
+            // sheets or sign dips between samples (e.g. Clebsch_2 clipped at
+            // the unit sphere), tunneling rays through the surface.
+            return traceImplicitScan(ray, tEnter, tExit, hit, 240);
+        }
 
         double t = tEnter;
         double prevT = t;
@@ -465,22 +473,32 @@ struct CompiledSurface
                     if (hi - lo < 1e-9) break;
                 }
                 double tf = 0.5 * (lo + hi);
-                hit.found = true; hit.t = tf; hit.pos = ray.at(tf);
-                Vec3 n = implicitSurf->gradient(hit.pos, timeValue);
-                hit.normal = (n.length() > 1e-12) ? n.normalized() : Vec3(0, 0, 1);
-                return true;
+                Vec3 hp = ray.at(tf);
+                // Root validation: a converged "zero" whose |F| is still
+                // large is a jump discontinuity (e.g. an if()-based clip in
+                // the expression), not a surface — keep marching past it.
+                if (std::fabs(implicitSurf->field(hp, timeValue)) <= 1e-3)
+                {
+                    hit.found = true; hit.t = tf; hit.pos = hp;
+                    Vec3 n = implicitSurf->gradient(hp, timeValue);
+                    hit.normal = (n.length() > 1e-12) ? n.normalized() : Vec3(0, 0, 1);
+                    return true;
+                }
+                prevT = t;
+                continue;
             }
             prevT = t;
         }
         return false;
     }
 
-    // Forward coarse-march for conditioned implicit surfaces: walking
-    // monotonically forward means CND-rejected crossings are not re-found.
-    bool traceImplicitConditioned(const Ray& ray, double tEnter, double tExit,
-                                  Hit& hit) const
+    // Forward scan for conditioned or bounded implicit surfaces: walking
+    // monotonically forward at a uniform step means thin sheets and sign
+    // dips cannot hide between samples (Newton steps can jump over them),
+    // and CND-rejected crossings are not re-found.
+    bool traceImplicitScan(const Ray& ray, double tEnter, double tExit,
+                           Hit& hit, int steps) const
     {
-        const int steps = 600;
         double h = (tExit - tEnter) / double(steps);
         if (h <= 0)
             return false;
@@ -503,7 +521,11 @@ struct CompiledSurface
                 }
                 double tf = 0.5 * (lo + hi);
                 Vec3 hp = ray.at(tf);
-                if (conditionTrue(hp.x, hp.y, hp.z, 0, 0))
+                // Root validation: a converged "zero" whose |F| is still
+                // large is a jump discontinuity, not a surface — skip it and
+                // keep scanning (the loop advances monotonically).
+                if (std::fabs(implicitSurf->field(hp, timeValue)) <= 1e-3 &&
+                    conditionTrue(hp.x, hp.y, hp.z, 0, 0))
                 {
                     hit.found = true; hit.t = tf; hit.pos = hp;
                     Vec3 n = implicitSurf->gradient(hp, timeValue);
