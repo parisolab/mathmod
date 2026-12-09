@@ -3649,21 +3649,24 @@ static QImage paintInfoTextOnImage(const QImage &src, const QString &text)
     QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing, true);
     QFont font = painter.font();
-    font.setPointSize(9);
+    font.setPointSize(12);
     painter.setFont(font);
     QFontMetrics fm(painter.font());
-    const int maxWidth = image.width() - 2 * margin;
+    const int lineHeight = fm.lineSpacing();
+    // Full-width bar pinned to the bottom of the image (matches the overlay).
+    const int boxWidth = image.width() - 2 * margin;
+    const int textWidthAvail = boxWidth - 2 * margin;  // inner padding
     // Wrap the text (hard-wrap long lines on the last space that fits).
     QStringList lines;
     for (const QString &para : text.split('\n'))
     {
         QString line = para;
-        while (fm.horizontalAdvance(line) > maxWidth && line.contains(' '))
+        while (fm.horizontalAdvance(line) > textWidthAvail && line.contains(' '))
         {
             int cut = -1;
             for (int i = line.lastIndexOf(' '); i > 0; i = line.lastIndexOf(' ', i - 1))
             {
-                if (fm.horizontalAdvance(line.left(i)) <= maxWidth)
+                if (fm.horizontalAdvance(line.left(i)) <= textWidthAvail)
                 {
                     cut = i;
                     break;
@@ -3676,22 +3679,19 @@ static QImage paintInfoTextOnImage(const QImage &src, const QString &text)
         }
         lines << line;
     }
-    const int lineHeight = fm.lineSpacing();
-    int textWidth = 0;
-    for (const QString &l : lines)
-        textWidth = qMax(textWidth, fm.horizontalAdvance(l));
-    const int boxWidth = qMin(textWidth + 2 * margin, image.width() - margin);
     const int boxHeight = lines.size() * lineHeight + 2 * margin;
-    // Semi-transparent backing pill.
+    const int boxX = margin;
+    const int boxY = image.height() - margin - boxHeight;
+    // Semi-transparent backing bar.
     painter.setPen(Qt::NoPen);
     painter.setBrush(QColor(10, 14, 18, 165));
-    painter.drawRoundedRect(margin, margin, boxWidth, boxHeight, 8, 8);
+    painter.drawRoundedRect(boxX, boxY, boxWidth, boxHeight, 8, 8);
     // Text.
     painter.setPen(QColor(235, 246, 246));
-    int y = margin;
+    int y = boxY + margin;
     for (const QString &l : lines)
     {
-        painter.drawText(QRect(margin, y, maxWidth, lineHeight),
+        painter.drawText(QRect(boxX + margin, y, textWidthAvail, lineHeight),
                          Qt::AlignLeft | Qt::AlignTop, l);
         y += lineHeight;
     }
@@ -3704,11 +3704,12 @@ void MathMod::repositionInfoOverlay()
     if (!m_infoOverlay)
         return;
     const int margin = 8;
-    const int maxWidth = qMax(120, int(width() * 0.72));
-    m_infoOverlay->setMaximumWidth(maxWidth);
-    m_infoOverlay->adjustSize();
-    QSize hint = m_infoOverlay->sizeHint();
-    m_infoOverlay->setGeometry(margin, margin, qMin(hint.width(), maxWidth), hint.height());
+    // Full viewer width (minus a small side margin); the wrapped text height is
+    // computed for that width (heightForWidth is always fresh - no stale cache).
+    const int w = qMax(120, width() - 2 * margin);
+    const int h = qMax(1, m_infoOverlay->heightForWidth(w));
+    // Pin the bar to the bottom of the viewer.
+    m_infoOverlay->setGeometry(margin, height() - margin - h, w, h);
 }
 
 void MathMod::setInfoText(QString text)
@@ -3932,7 +3933,7 @@ MathMod::MathMod(QWidget *parent, uint nbthreads,
     m_infoOverlay->setIndent(0);
     m_infoOverlay->setTextInteractionFlags(Qt::NoTextInteraction);
     QFont infoFont = m_infoOverlay->font();
-    infoFont.setPointSize(9);
+    infoFont.setPointSize(12);
     m_infoOverlay->setFont(infoFont);
     m_infoOverlay->setStyleSheet(
         "QLabel { background: rgba(10, 14, 18, 165); color: #eaf6f6;"
