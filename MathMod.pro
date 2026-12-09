@@ -22,7 +22,9 @@ HEADERS   = ui_modules/drawingoptions.h \
             ui_modules/addparam.h \
             ui_modules/editor.h \
             ui_modules/uicontrolserver.h \
-            fparser/fpconfig.hh
+            fparser/fpconfig.hh \
+            raytracer/raytracer.h \
+            ui_modules/raytracerbridge.h
 SOURCES   = ui_modules/drawingoptions.cpp \
             ui_modules/about.cpp \
             ui_modules/ParisoMathObject.cpp \
@@ -46,7 +48,9 @@ SOURCES   = ui_modules/drawingoptions.cpp \
             pariso/isosurface/internalfunctions.cpp \
             ui_modules/sliderparam.cpp \
             ui_modules/addparam.cpp \
-            ui_modules/uicontrolserver.cpp
+            ui_modules/uicontrolserver.cpp \
+            raytracer/raytracer.cpp \
+            ui_modules/raytracerbridge.cpp
 
 FORMS     = ui_forms/drawingoptions.ui \
             ui_forms/about.ui \

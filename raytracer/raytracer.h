@@ -1,0 +1,232 @@
+/***************************************************************************
+ *   Copyright (C) 2025 by Abderrahman Taha                                *
+ *                                                                         *
+ *   This program is free software; you can redistribute it and/or modify  *
+ *   it under the terms of the GNU General Public License as published by  *
+ *   the Free Software Foundation; either version 2 of the License, or     *
+ *   (at your option) any later version.                                   *
+ *                                                                         *
+ *   This program is distributed in the hope that it will be useful,       *
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
+ *   GNU General Public License for more details.                          *
+ *                                                                         *
+ *   You should have received a copy of the GNU General Public License     *
+ *   along with this program; if not, write to the                         *
+ *   Free Software Foundation, Inc.,                                       *
+ *   51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA          *
+ ***************************************************************************/
+
+#ifndef RAYTRACER_H
+#define RAYTRACER_H
+
+#include <QImage>
+#include <QVector3D>
+#include <string>
+#include <vector>
+
+/***************************************************************************
+ *  A standalone ray tracer for MathMod's parametric and implicit surfaces.
+ *
+ *  Unlike the OpenGL viewer, this tracer never touches the triangle mesh:
+ *  it evaluates the mathematical expressions themselves (through the very
+ *  same expression parser, fparser, that MathMod uses) to find where rays
+ *  meet the surfaces:
+ *
+ *    - implicit surfaces   F(x,y,z,t) = 0   -> Newton/sphere tracing along
+ *                                              the ray, normal = grad(F);
+ *    - parametric surfaces S(u,v,t)=(Fx,Fy,Fz) -> sphere tracing against a
+ *                                              distance-to-surface estimator
+ *                                              (nearest point on the surface
+ *                                              found by a coarse-to-fine
+ *                                              (u,v) search refined by
+ *                                              Gauss-Newton), normal =
+ *                                              dS/du x dS/dv.
+ *
+ *  Surfaces are colored with MathMod's own model: a flat color, a texture
+ *  (R,G,B[,A] expressions evaluated at the hit point) or a pigment (a
+ *  gradient expression sampled between color stops), optionally warped by a
+ *  noise expression. Shading is Blinn-Phong (ambient + diffuse + specular),
+ *  matching the viewer's fragment shader, and the camera is a simple
+ *  look-at perspective camera.
+ *
+ *  Expressions use MathMod's syntax and built-ins (if, psh, get, floor,
+ *  sqrt, ... plus user-defined internal functions such as G1(u,v,t)).
+ ***************************************************************************/
+
+namespace raytracer {
+
+//----------------------------------------------------------------------------
+// A color with alpha. Components live in [0,1].
+//----------------------------------------------------------------------------
+struct Rgba
+{
+    double r = 0.0;
+    double g = 0.0;
+    double b = 0.0;
+    double a = 1.0;
+};
+
+//----------------------------------------------------------------------------
+// How a surface is colored. Mirrors MathMod's color model:
+//
+//   Flat    - a single constant color (flatColor).
+//   Texture - up to four expressions (R,G,B[,A]) evaluated at the hit point.
+//             The expressions may use x,y,z (hit position), u,v (parametric
+//             coordinates of parametric surfaces), t, and any constants /
+//             internal functions registered on the tracer.
+//   Pigment - a gradient expression gives a position along a color ramp; the
+//             ramp is a list of stops "threshold,R,G,B,A" and the color is
+//             linearly interpolated between the two surrounding stops
+//             (exactly like MathMod's VRgbts + Gradient).
+//
+//   noise   - an optional expression; when present it multiplies the (x,y,z)
+//             (and u,v) fed to the color expressions, like MathMod's
+//             NoiseParser coordinate warping.
+//----------------------------------------------------------------------------
+struct Shading
+{
+    enum Mode { Flat, Texture, Pigment };
+
+    Mode mode = Flat;
+    Rgba flatColor{0.75, 0.75, 0.78, 1.0};
+
+    std::vector<std::string> texture;   // R,G,B[,A]   (Texture mode)
+    std::string gradient;               //              (Pigment mode)
+    // Pigment ramp, flat like MathMod's VRgbts: the entries are grouped in
+    // fives (threshold, R, G, B, A); each entry is a single-value expression
+    // (a plain number is a valid expression). The gradient value is sampled
+    // between the two surrounding stops and linearly interpolated.
+    std::vector<std::string> stops;     //              (Pigment mode)
+    std::string noise;                  // optional coordinate warp
+};
+
+//----------------------------------------------------------------------------
+// A surface to ray trace: either an implicit level set or a parametric patch.
+//----------------------------------------------------------------------------
+struct Surface
+{
+    enum Kind { Implicit, Parametric };
+
+    Kind kind = Implicit;
+
+    // Implicit: the level-set expression F(x,y,z,t); the surface is F = 0.
+    std::string implicitExpr;
+
+    // Parametric: S(u,v,t) = (fx(u,v,t), fy(u,v,t), fz(u,v,t)).
+    std::string fx, fy, fz;
+
+    // Parametric domain. Numeric strings (e.g. "0", "6.28318") or any constant
+    // expression; defaults to [0,1] x [0,1].
+    std::string uMin = "0", uMax = "1";
+    std::string vMin = "0", vMax = "1";
+
+    Shading shading;
+    bool visible = true;
+
+    // Optional clipping condition (MathMod's "Cnd"): the surface exists only
+    // where this expression evaluates greater than 0.5. It uses the same
+    // variables as the shading expressions (x,y,z,u,v,t). When set, implicit
+    // surfaces are traced with a forward coarse-march so that clipped hits are
+    // skipped instead of being returned (mirrors MathMod dropping vertices
+    // where the CND is false).
+    std::string condition;
+
+    // Optional bounding sphere. When set, ray marching is clipped to it - a
+    // large speed-up for implicit surfaces and the range the CND coarse-march
+    // walks. Parametric surfaces always derive one from their (u,v) grid.
+    bool hasBound = false;
+    QVector3D boundCenter{0, 0, 0};
+    double boundRadius = 0;
+};
+
+//----------------------------------------------------------------------------
+// Look-at perspective camera.
+//----------------------------------------------------------------------------
+struct Camera
+{
+    QVector3D position{0.0f, 0.0f, 3.0f};
+    QVector3D target{0.0f, 0.0f, 0.0f};
+    QVector3D up{0.0f, 1.0f, 0.0f};
+    double fovDegrees = 60.0;   // vertical field of view
+};
+
+//----------------------------------------------------------------------------
+// A light. The ambient/diffuse/specular colors and the shininess exponent feed
+// the same Blinn-Phong equation as MathMod's fragment shader:
+//
+//   color = ambient*albedo
+//         + diffuse*albedo*max(dot(N,L),0)
+//         + specular*albedo*pow(max(dot(N,H),0),shininess)
+//----------------------------------------------------------------------------
+struct Light
+{
+    QVector3D position{4.0f, 6.0f, 4.0f};   // world-space point light
+    Rgba ambient{0.18, 0.18, 0.20, 1.0};
+    Rgba diffuse{0.65, 0.65, 0.65, 1.0};
+    Rgba specular{0.50, 0.50, 0.50, 1.0};
+    double shininess = 20.0;
+};
+
+//----------------------------------------------------------------------------
+// The ray tracer.
+//
+// Typical use:
+//
+//   raytracer::RayTracer rt;
+//   rt.addConstant("a", 1.0);
+//   rt.addInternalFunction("G1", "u,v,t", "-(1/2)*u*u + v");
+//   raytracer::Surface s;
+//   s.kind = raytracer::Surface::Implicit;
+//   s.implicitExpr = "x*x+y*y+z*z-1";
+//   s.shading.mode = raytracer::Shading::Pigment;
+//   ...
+//   rt.addSurface(s);
+//   rt.setCamera(cam);
+//   QImage img = rt.render(800, 600);
+//----------------------------------------------------------------------------
+class RayTracer
+{
+public:
+    RayTracer();
+    ~RayTracer();
+
+    // Register a global constant (like a MathMod "Const"). "pi" is provided
+    // automatically. Constants are visible to every expression.
+    void addConstant(const std::string& name, double value);
+
+    // Register a user-defined internal function (like MathMod's G1(u,v,t) or
+    // H(x,y,z,t)). It can then be called by name from any surface or shading
+    // expression. Add internal functions before the surfaces that use them.
+    void addInternalFunction(const std::string& name,
+                             const std::string& vars,
+                             const std::string& expr);
+
+    // Add a surface to the scene.
+    void addSurface(const Surface& surface);
+
+    // Camera and lighting.
+    void setCamera(const Camera& camera);
+    void setLight(const Light& light);     // primary light
+    void addLight(const Light& light);     // extra light
+
+    // Render settings.
+    void setGamma(double gamma);                    // output gamma (default 2.2)
+    void setBackground(const Rgba& color);          // miss color (default near-black)
+    void setAntiAliasing(int samplesPerPixel);      // supersampling (default 1)
+    void setImplicitQuality(int maxSteps, double hitThreshold);
+    void setParametricQuality(int maxSteps, double hitThreshold, int gridRes);
+    // Time parameter t used when evaluating the surfaces (default 0).
+    void setTime(double t);
+
+    // Render the scene and return the image. Returns a null image on error.
+    QImage render(int width, int height);
+
+private:
+    class Impl;
+    Impl* d;
+};
+
+} // namespace raytracer
+
+#endif // RAYTRACER_H

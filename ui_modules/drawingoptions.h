@@ -329,6 +329,7 @@ public slots:
     void on_checkBoxImageTexture_toggled(bool);
     void on_pushButtonChooseImage_clicked();
     void on_pushButtonClearImage_clicked();
+    void on_actionRayTrace_triggered();
     void on_comboBoxImageProjection_activated(int);
     void on_comboBoxColorComponent_currentIndexChanged(int);
     void on_C1ScrollBar_valueChanged(int);

@@ -508,6 +508,7 @@ public slots:
     void SaveSceneAsObjTrian(int n = 0);
     void CalculateTexturePoints(int type);
     void CalculatePigmentPoints(int type);
+    void rayTraceCurrentModel();
     void LoadShadersFiles();
     void UpdateGL();
     int  TorsionIso();

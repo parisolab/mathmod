@@ -11666,6 +11666,7 @@ li.checked::marker { content: &quot;\2612&quot;; }
     <addaction name="actionInfos"/>
     <addaction name="separator"/>
     <addaction name="actionScreenshot"/>
+    <addaction name="actionRayTrace"/>
     <addaction name="actionEditor"/>
     <addaction name="actionFrames"/>
     <addaction name="actionScripts_selection"/>
@@ -11729,6 +11730,7 @@ li.checked::marker { content: &quot;\2612&quot;; }
    <addaction name="separator"/>
    <addaction name="actionFill"/>
    <addaction name="separator"/>
+   <addaction name="actionRayTrace"/>
   </widget>
   <action name="action_Exit">
    <property name="text">
@@ -12061,6 +12063,14 @@ li.checked::marker { content: &quot;\2612&quot;; }
    </property>
    <property name="shortcut">
     <string>Ctrl+Shift+C</string>
+   </property>
+  </action>
+  <action name="actionRayTrace">
+   <property name="text">
+    <string>Ray Trace</string>
+   </property>
+   <property name="toolTip">
+    <string>Ray Trace Current Model (renders the current model from its mathematical functions)</string>
    </property>
   </action>
  </widget>

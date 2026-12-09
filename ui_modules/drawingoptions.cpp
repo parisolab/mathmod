@@ -5236,6 +5236,11 @@ void DrawingOptions::on_comboBoxImageProjection_activated(int index)
     MathmodRef->SetImageTextureProjection(index);
 }
 
+void DrawingOptions::on_actionRayTrace_triggered()
+{
+    MathmodRef->rayTraceCurrentModel();
+}
+
 void DrawingOptions::on_C1ScrollBar_valueChanged(int val)
 {
     CScrollBar_valueChanged(val, 0);

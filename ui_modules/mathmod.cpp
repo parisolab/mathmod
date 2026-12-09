@@ -18,6 +18,16 @@
  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA            *
  ***************************************************************************/
 #include "mathmod.h"
+#include "raytracerbridge.h"
+#include "../raytracer/raytracer.h"
+
+#include <QCoreApplication>
+#include <QDialog>
+#include <QHBoxLayout>
+#include <QPointer>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QVBoxLayout>
 
 /*
 #ifndef GLERROR_H
@@ -2180,9 +2190,101 @@ void MathMod::keyPressEvent(QKeyEvent *e)
     case Qt::CTRL|Qt::Key_P:
         morph();
         break;
+    case Qt::Key_T:
+        // Ctrl+Alt+T launches the ray tracer (plain T is left free).
+        if (e->modifiers().testFlag(Qt::ControlModifier) && e->modifiers().testFlag(Qt::AltModifier))
+            rayTraceCurrentModel();
+        break;
     }
     update();
 }
+
+// Renders the current model directly from its mathematical functions with
+// the standalone ray tracer (no mesh). The scene is built synchronously from
+// the loaded model, then traced on a worker thread so the UI stays alive;
+// the result appears in a dialog with Save / Close buttons.
+void MathMod::rayTraceCurrentModel()
+{
+    raytracer::RayTracer *rt = new raytracer::RayTracer();
+    QString error;
+    if (!mathmodbridge::buildScene(RootObjet.CurrentJsonObject, IsoObjet, ParObjet, *rt, error))
+    {
+        delete rt;
+        QMessageBox::warning(this, tr("Ray tracer"), error);
+        return;
+    }
+    rt->setAntiAliasing(2);
+
+    QDialog *dlg = new QDialog(this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowTitle(tr("Ray tracer"));
+    dlg->resize(820, 640);
+
+    QVBoxLayout *layout = new QVBoxLayout(dlg);
+    QLabel *info = new QLabel(tr("Rendering the model from its mathematical functions...\nThis can take a while."), dlg);
+    info->setAlignment(Qt::AlignCenter);
+    layout->addWidget(info);
+    QProgressBar *bar = new QProgressBar(dlg);
+    bar->setRange(0, 0);                    // indeterminate while rendering
+    layout->addWidget(bar);
+    dlg->show();
+
+    const int renderWidth  = qBound(640, width(),  1024);
+    const int renderHeight = qBound(480, height(), 768);
+
+    // QPointer guards: if the dialog is closed while rendering, the pointers
+    // go null and the completion lambda below does nothing. They are only
+    // dereferenced back on the GUI thread (inside invokeMethod).
+    QPointer<QDialog> guard(dlg);
+    QPointer<QLabel> infoGuard(info);
+    QPointer<QProgressBar> barGuard(bar);
+    QPointer<QVBoxLayout> layoutGuard(layout);
+
+    QThread *worker = QThread::create([rt, guard, infoGuard, barGuard, layoutGuard, renderWidth, renderHeight]()
+    {
+        QImage image = rt->render(renderWidth, renderHeight);
+        delete rt;
+        QMetaObject::invokeMethod(QCoreApplication::instance(),
+            [guard, infoGuard, barGuard, layoutGuard, image]()
+        {
+            if (!guard)                     // dialog closed meanwhile
+                return;
+            guard->setWindowTitle(QObject::tr("Ray tracer — result"));
+            if (barGuard)
+                barGuard->hide();
+            if (infoGuard)
+                infoGuard->setText(image.isNull() ? QObject::tr("Rendering failed.") : QString());
+            if (!image.isNull() && infoGuard && layoutGuard)
+            {
+                QLabel *view = new QLabel(guard);
+                view->setPixmap(QPixmap::fromImage(image));
+                view->setAlignment(Qt::AlignCenter);
+                layoutGuard->insertWidget(0, view);
+
+                QHBoxLayout *buttons = new QHBoxLayout();
+                QPushButton *save = new QPushButton(QObject::tr("Save..."), guard);
+                QPushButton *close = new QPushButton(QObject::tr("Close"), guard);
+                buttons->addStretch();
+                buttons->addWidget(save);
+                buttons->addWidget(close);
+                layoutGuard->addLayout(buttons);
+
+                QObject::connect(save, &QPushButton::clicked, [guard, image]()
+                {
+                    QString path = QFileDialog::getSaveFileName(guard, QObject::tr("Save render"),
+                                                                QStringLiteral("raytrace.png"),
+                                                                QStringLiteral("PNG (*.png);;JPEG (*.jpg)"));
+                    if (!path.isEmpty())
+                        image.save(path);
+                });
+                QObject::connect(close, &QPushButton::clicked, guard, &QDialog::close);
+            }
+        });
+    });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    worker->start();
+}
+
 void MathMod::FillOk()
 {
     LocalScene.fill *= -1;
@@ -3919,6 +4021,9 @@ MathMod::MathMod(QWidget *parent, uint nbthreads,
     hauteur_fenetre = 2*wh;
     timer = new QBasicTimer();
     xyzactivated = uvactivated = uvactivated4D = 1;
+    // The viewer must be able to take keyboard focus so shortcuts such as
+    // 'T' (ray trace) reach keyPressEvent after a click in the viewer.
+    setFocusPolicy(Qt::StrongFocus);
     if (memoryallocation(nbthreads, initparGrid, initisoGrid, pt) != 1)
         exit(0);
     // In-viewer info overlay: a transparent label pinned to the top-left of
