@@ -2215,6 +2215,28 @@ void MathMod::rayTraceCurrentModel()
     }
     rt->setAntiAliasing(2);
 
+    // Reuse the viewer's camera instead of the bridge's automatic one.
+    // The viewer view matrix is T(panX, panY, -cameraDistance) * R(rotation)
+    // with a 60-degree vertical FOV (see proj() and draw()). The mesh is
+    // drawn fit-normalized as x_norm = hauteur_fenetre*(x_model + decalage)/
+    // difMaximum (PutObjectInsideCube), so the camera derived in normalized
+    // space is mapped back to the ray tracer's model space here.
+    if (difMaximum > 0.0)
+    {
+        const QQuaternion inv = rotation.conjugated();         // R inverse
+        const QVector3D pan(panX, panY, -cameraDistance);
+        const QVector3D posNorm = inv.rotatedVector(-pan);      // eye position, normalized space
+        const QVector3D dir = inv.rotatedVector(QVector3D(0.0f, 0.0f, -1.0f));
+        const QVector3D up = inv.rotatedVector(QVector3D(0.0f, 1.0f, 0.0f));
+        const float s = float(hauteur_fenetre / difMaximum);
+        raytracer::Camera cam;
+        cam.position = posNorm / s - QVector3D(float(decalage_xo), float(decalage_yo), float(decalage_zo));
+        cam.target = cam.position + dir;   // any point along the viewing direction
+        cam.up = up;
+        cam.fovDegrees = 60.0;             // same vertical FOV as the viewer
+        rt->setCamera(cam);
+    }
+
     QDialog *dlg = new QDialog(this);
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     dlg->setWindowTitle(tr("Ray tracer"));
