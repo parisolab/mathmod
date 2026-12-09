@@ -638,6 +638,31 @@ component name):
   kept until cleared or dropped by a shrink of the component count (e.g. a
   different model loaded with fewer components).
 
+### 9.7 Viewer info inside the OpenGLES viewer
+
+The viewer-info text (per-component `Grid[…]`, `Vertices[…]`, `Triangls[…]`,
+`Polygons[…]`, `X[…] Y[…] Z[…]` ranges — plus the workers' live progress text,
+e.g. `1) Cmp:1/3==> Math calculation`) is shown **inside the viewer**, not in a
+separate bottom text panel:
+
+- `MathMod` keeps a `QLabel` overlay (`m_infoOverlay`) pinned to the top-left
+  of the GL widget (semi-transparent dark backing, light text, word-wrapped,
+  max 72 % of the viewer width, `WA_TransparentForMouseEvents` so it never
+  blocks rotation/pan/picking).
+- `MathMod::setInfoText(QString)` (the slot fed by the `UpdateMessageSignal`
+  connections in `main.cpp`) stores the text, updates the overlay, and is
+  also the single source of truth for the screenshot text pass.
+- `MathMod::setInfoVisible(bool)` toggles the overlay (the **Infos** action);
+  the overlay is **shown by default**. The overlay re-positions/resizes on
+  every `resizeEvent`.
+- The same text is **painted onto screenshots** — `screenshot()`,
+  `Copyscreenshot()` and `FramesSave()` paint it onto the grabbed
+  framebuffer (a `QPainter` pass with a semi-transparent backing pill), so
+  saved screenshots/video frames carry the info too.
+- The MCP/control server reports the same string via `ui_state` → `message`
+  (`MathMod::infoText()`); `iso_message` / `par_message` remain the workers'
+  raw progress strings.
+
 ## 10. How the app consumes the file (code map)
 
 | File | Role |
@@ -652,7 +677,7 @@ component name):
 | `pariso/commun.h` | `InternalFunctions[]` import registry; `PI` |
 | `pariso/parametric/Model3D.{h,cpp}` | parametric surfaces: mesh build, CND clipping (`clippedUVInfos`), `CalculateColorsPoints` (per-component colors + image-texture UVs) |
 | `pariso/isosurface/Iso3D.cpp` | isosurfaces: voxel mesh build, CND blocks per component |
-| `ui_modules/mathmod.{h,cpp}` | 3D viewer: per-component front/back colors, image-texture upload/binding, flat/spherical projection, middle-button camera pan, back-to-front transparency sort, Alt+Click compound picking + selected-components yellow mesh lines |
+| `ui_modules/mathmod.{h,cpp}` | 3D viewer: per-component front/back colors, image-texture upload/binding, flat/spherical projection, middle-button camera pan, back-to-front transparency sort, Alt+Click compound picking + selected-components yellow mesh lines, in-viewer info overlay (top-left text, painted onto screenshots) |
 | `fparser/` | expression compiler/interpreter (see `fparser/tests/` harness) |
 
 The loader is *permissive*: missing fields are simply absent; only the

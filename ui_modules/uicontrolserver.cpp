@@ -289,7 +289,7 @@ QJsonObject UiControlServer::stateSnapshot() const
         parameters.append(win->ui.ParametersList->itemText(i));
     st["parameters"] = parameters;
 
-    st["message"] = win->ui.Messagetext->toPlainText();
+    st["message"] = win->MathmodRef->infoText();
     st["iso_message"] = win->MathmodRef->IsoObjet->message;
     st["par_message"] = win->MathmodRef->ParObjet->message;
     st["computing_iso"] = win->MathmodRef->IsoObjet->isRunning();

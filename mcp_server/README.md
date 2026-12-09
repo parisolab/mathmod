@@ -129,7 +129,7 @@ processes only). The MCP server forwards each tool call as one HTTP request:
 
 | Tool | Purpose |
 |---|---|
-| `ui_state` | Snapshot: current model + available models, script editor text, sliders, message area, `computing_iso/par`, progress, t slider, threads, viewport (incl. camera pan), components, selected_components, color_component_target, predefined sets, view-toggle states, grid resolution, scale, undo history, visible windows |
+| `ui_state` | Snapshot: current model + available models, script editor text, sliders, the viewer info text (`message`, the in-viewer top-left info overlay — `iso_message`/`par_message` remain the workers' raw progress strings), `computing_iso/par`, progress, t slider, threads, viewport (incl. camera pan), components, selected_components, color_component_target, predefined sets, view-toggle states, grid resolution, scale, undo history, visible windows |
 | `ui_select_model(name)` | Load a model from the current collection (like the model combo) |
 | `ui_load_file(path)` | Load a `.js` collection file directly (like File > Load json script, no dialog) |
 
