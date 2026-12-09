@@ -76,10 +76,10 @@ int main(int argc, char *argv[])
                      SLOT(MemoryErrorMsg(int)));
     QObject::connect(drawingopt.MathmodRef->IsoObjet,
                      SIGNAL(UpdateMessageSignal(QString)),
-                     drawingopt.ui.Messagetext, SLOT(setText(QString)));
+                     drawingopt.MathmodRef, SLOT(setInfoText(QString)));
     QObject::connect(drawingopt.MathmodRef->ParObjet,
                      SIGNAL(UpdateMessageSignal(QString)),
-                     drawingopt.ui.Messagetext, SLOT(setText(QString)));
+                     drawingopt.MathmodRef, SLOT(setInfoText(QString)));
     QObject::connect(drawingopt.MathmodRef->ParObjet,
                      SIGNAL(finished()), drawingopt.MathmodRef,
                      SLOT(UpdateGL()), Qt::UniqueConnection);

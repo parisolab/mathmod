@@ -804,6 +804,10 @@ void MathMod::PutObjectInsideCube()
                     (double(LocalScene.ArrayNorVer_localPt[10 * i + 9]) + decalage_zo) /
                     difMaximum);
     }
+    // The vertices are now fitted: flag the VBO so draw() re-uploads them if
+    // it had copied the unfitted ones before this fit ran (repaint racing in
+    // between the mesh write and Winitialize_GL()).
+    m_fitPendingUpload = true;
     // Cube vertices and indexes
     float longX = wh * float(difX / float(difMaximum)),
           longY = wh * (difY / float(difMaximum)),
@@ -1498,6 +1502,14 @@ void MathMod::SortTransparentIndices(
 
 void MathMod::BuildWireframeBuffers(ObjectProperties *scene, bool buildWire, bool buildMin)
 {
+    // The mesh counts/pointers (PolyNumber, PolyIndices_localPt,
+    // PolyIndices_localPtMin, ...) can be mid-update or dangling while a
+    // computation thread is writing the scene arrays: bail out instead of
+    // reading them. The buffers are rebuilt once the computation finishes
+    // (finished() -> UpdateGL() -> update() -> draw()).
+    if ((ParObjet != nullptr && ParObjet->isRunning())
+            || (IsoObjet != nullptr && IsoObjet->isRunning()))
+        return;
     if (buildWire)
     {
         // Every triangle loop (a,b,c) becomes the three independent line
@@ -3105,11 +3117,30 @@ void MathMod::draw(ObjectProperties *scene)
     // useImageTexture uniform is reset after glUseProgram below.
     EnsureImageTextureUploaded();
 
-    const bool meshChanged = scene->componentsinfos.Interleave;
-    if (meshChanged)
+    // Never touch the mesh while a computation thread is writing it: the
+    // scene arrays (ArrayNorVer_localPt / PolyIndices_localPt / ...) are raw
+    // pointers into the workers' vectors and can be mid-update or dangling.
+    // Uploading them (or rebuilding the wireframe index buffers from them) in
+    // that state reads freed/inconsistent memory and crashes. The mesh is
+    // (re)uploaded when the computation finishes (finished() -> UpdateGL()
+    // -> update()), so skipping it here only delays the update by one frame.
+    const bool computing = (ParObjet != nullptr && ParObjet->isRunning())
+                        || (IsoObjet != nullptr && IsoObjet->isRunning());
+    const bool meshNew = scene->componentsinfos.Interleave && !computing;
+    // Upload the mesh only once it has been fitted into the camera cube
+    // (m_fitPendingUpload is set by PutObjectInsideCube). The fit runs in the
+    // queued finished() -> UpdateGL(), which can be delayed behind repaints
+    // triggered by the info overlay; uploading before the fit would flash the
+    // object out of focus. Until the new mesh is fitted, keep drawing the
+    // previously fitted mesh (no flicker).
+    bool meshUploaded = false;
+    if (meshNew && m_fitPendingUpload)
     {
+        // New mesh, already fitted: upload it.
         CopyData(scene);
         scene->componentsinfos.Interleave = false;
+        m_fitPendingUpload = false;
+        meshUploaded = true;
         // The mesh was replaced: the batched wireframe index buffers now hold
         // indices for the previous mesh. Invalidate them so they are rebuilt
         // the next time a wireframe display mode (triangles grid, minimal
@@ -3121,6 +3152,18 @@ void MathMod::draw(ObjectProperties *scene)
         minTopoCount = 0;
         minTopoTypeDrawing = 0;
     }
+    else if (m_fitPendingUpload && !meshNew)
+    {
+        // Safety net: the mesh was copied into the VBO before the fit ran (an
+        // older code path), and the fit only updates the vertex array in
+        // memory. Re-upload the fitted vertices here so the object does not
+        // stay rendered out of the camera focus. The wireframe index buffers
+        // stay valid (the fit does not change the indices).
+        CopyData(scene);
+        m_fitPendingUpload = false;
+    }
+    // meshNew && !m_fitPendingUpload: the new mesh is not fitted yet - skip
+    // the upload and keep drawing the previously fitted mesh.
     glUseProgram(shaderprogramId);
     // The image texture uniform starts disabled for the frame; DrawPariso
     // enables it per component (per image) for the surface fill.
@@ -3298,10 +3341,10 @@ void MathMod::draw(ObjectProperties *scene)
         }
     }
 
-    // (Re)build the batched wireframe index buffers: after a mesh change, after
-    // a transparency sort reordered the indices, or lazily the first time a
-    // wireframe display mode is active.
-    if (meshChanged || indicesResorted)
+    // (Re)build the batched wireframe index buffers: after the mesh was
+    // uploaded, after a transparency sort reordered the indices, or lazily the
+    // first time a wireframe display mode is active.
+    if (meshUploaded || indicesResorted)
         EnsureWireframeBuffers(scene, true);
     else
         EnsureWireframeBuffers(scene, false);
@@ -3594,10 +3637,105 @@ bool MathMod::event(QEvent *event)
         return gestureEvent(static_cast<QGestureEvent*>(event));
     return QWidget::event(event);
 }
+// Painter-based text pass for the in-viewer info overlay: paints the same
+// text that is shown as the Qt overlay onto a grabbed framebuffer image, so
+// screenshots (screenshot()/Copyscreenshot()/FramesSave()) carry the info too.
+static QImage paintInfoTextOnImage(const QImage &src, const QString &text)
+{
+    if (text.trimmed().isEmpty())
+        return src;
+    QImage image = src.copy();
+    const int margin = 14;
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    QFont font = painter.font();
+    font.setPointSize(9);
+    painter.setFont(font);
+    QFontMetrics fm(painter.font());
+    const int maxWidth = image.width() - 2 * margin;
+    // Wrap the text (hard-wrap long lines on the last space that fits).
+    QStringList lines;
+    for (const QString &para : text.split('\n'))
+    {
+        QString line = para;
+        while (fm.horizontalAdvance(line) > maxWidth && line.contains(' '))
+        {
+            int cut = -1;
+            for (int i = line.lastIndexOf(' '); i > 0; i = line.lastIndexOf(' ', i - 1))
+            {
+                if (fm.horizontalAdvance(line.left(i)) <= maxWidth)
+                {
+                    cut = i;
+                    break;
+                }
+            }
+            if (cut <= 0)
+                break;
+            lines << line.left(cut);
+            line = line.mid(cut + 1);
+        }
+        lines << line;
+    }
+    const int lineHeight = fm.lineSpacing();
+    int textWidth = 0;
+    for (const QString &l : lines)
+        textWidth = qMax(textWidth, fm.horizontalAdvance(l));
+    const int boxWidth = qMin(textWidth + 2 * margin, image.width() - margin);
+    const int boxHeight = lines.size() * lineHeight + 2 * margin;
+    // Semi-transparent backing pill.
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(10, 14, 18, 165));
+    painter.drawRoundedRect(margin, margin, boxWidth, boxHeight, 8, 8);
+    // Text.
+    painter.setPen(QColor(235, 246, 246));
+    int y = margin;
+    for (const QString &l : lines)
+    {
+        painter.drawText(QRect(margin, y, maxWidth, lineHeight),
+                         Qt::AlignLeft | Qt::AlignTop, l);
+        y += lineHeight;
+    }
+    painter.end();
+    return image;
+}
+
+void MathMod::repositionInfoOverlay()
+{
+    if (!m_infoOverlay)
+        return;
+    const int margin = 8;
+    const int maxWidth = qMax(120, int(width() * 0.72));
+    m_infoOverlay->setMaximumWidth(maxWidth);
+    m_infoOverlay->adjustSize();
+    QSize hint = m_infoOverlay->sizeHint();
+    m_infoOverlay->setGeometry(margin, margin, qMin(hint.width(), maxWidth), hint.height());
+}
+
+void MathMod::setInfoText(QString text)
+{
+    m_infoText = text;
+    if (m_infoOverlay)
+    {
+        m_infoOverlay->setText(text);
+        repositionInfoOverlay();
+        m_infoOverlay->setVisible(m_infoVisible && !text.trimmed().isEmpty());
+    }
+}
+
+void MathMod::setInfoVisible(bool visible)
+{
+    m_infoVisible = visible;
+    if (m_infoOverlay)
+    {
+        repositionInfoOverlay();
+        m_infoOverlay->setVisible(visible && !m_infoText.trimmed().isEmpty());
+    }
+}
+
 //! [event handler]
 void MathMod::screenshot()
 {
-    QImage image = QOpenGLWidget::grabFramebuffer();
+    QImage image = paintInfoTextOnImage(QOpenGLWidget::grabFramebuffer(), m_infoText);
     if (LocalScene.png_ok == 1)
         image.save("GLscreenshot.png", "PNG", LocalScene.quality_image);
     if (LocalScene.bmp_ok == 1)
@@ -3622,7 +3760,7 @@ void MathMod::FramesSave()
     static int Index = 0;
     if (LocalScene.frame == 1)
     {
-        QImage image = QOpenGLWidget::grabFramebuffer();   //:grabFrameBuffer();
+        QImage image = paintInfoTextOnImage(QOpenGLWidget::grabFramebuffer(), m_infoText);
         QString FileName =
             FramesDir + QString("%1").arg(Index, 5, 10, QChar('0')) + ".png";
         Index += 1;
@@ -3632,7 +3770,7 @@ void MathMod::FramesSave()
 
 QImage MathMod::Copyscreenshot()
 {
-    return (QOpenGLWidget::grabFramebuffer());
+    return (paintInfoTextOnImage(QOpenGLWidget::grabFramebuffer(), m_infoText));
 }
 
 void MathMod::transparency(int cl, int currentposition)
@@ -3782,6 +3920,24 @@ MathMod::MathMod(QWidget *parent, uint nbthreads,
     xyzactivated = uvactivated = uvactivated4D = 1;
     if (memoryallocation(nbthreads, initparGrid, initisoGrid, pt) != 1)
         exit(0);
+    // In-viewer info overlay: a transparent label pinned to the top-left of
+    // the GL widget. It is WA_TransparentForMouseEvents so it never blocks
+    // viewer interaction (rotation/pan/picking).
+    m_infoOverlay = new QLabel(this);
+    m_infoOverlay->setWordWrap(true);
+    m_infoOverlay->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    m_infoOverlay->setAttribute(Qt::WA_TransparentForMouseEvents);
+    m_infoOverlay->setAttribute(Qt::WA_NoSystemBackground);
+    m_infoOverlay->setTextFormat(Qt::PlainText);
+    m_infoOverlay->setIndent(0);
+    m_infoOverlay->setTextInteractionFlags(Qt::NoTextInteraction);
+    QFont infoFont = m_infoOverlay->font();
+    infoFont.setPointSize(9);
+    m_infoOverlay->setFont(infoFont);
+    m_infoOverlay->setStyleSheet(
+        "QLabel { background: rgba(10, 14, 18, 165); color: #eaf6f6;"
+        " padding: 6px 10px; border-radius: 6px; }");
+    m_infoOverlay->setVisible(false);
 }
 
 void MathMod::fill()
@@ -3957,6 +4113,10 @@ void MathMod::ParametricSurfaceProcess(int type)
             return;
         LocalScene.typedrawing = -1;
         ParObjet->localScene = &(LocalScene);
+        // A new mesh is about to be computed: drop any pending fit-upload so a
+        // stale flag from a previous model cannot upload the new (unfitted)
+        // mesh early.
+        m_fitPendingUpload = false;
         ParObjet->start(QThread::LowPriority);
     }
 }
@@ -3977,6 +4137,10 @@ void MathMod::ParisoObjectProcess()
         if (result == -1)
             return;
         ParObjet->localScene = &(LocalScene);
+        // A new mesh is about to be computed: drop any pending fit-upload so a
+        // stale flag from a previous model cannot upload the new (unfitted)
+        // mesh early.
+        m_fitPendingUpload = false;
         ParObjet->start(QThread::LowPriority);
         ParObjet->wait();
     }
@@ -4012,6 +4176,10 @@ void MathMod::ProcessNewIsoSurface()
             return;
         LocalScene.typedrawing = 1;
         IsoObjet->localScene = &(LocalScene);
+        // A new mesh is about to be computed: drop any pending fit-upload so a
+        // stale flag from a previous model cannot upload the new (unfitted)
+        // mesh early.
+        m_fitPendingUpload = false;
         IsoObjet->start(QThread::LowPriority);
     }
 }

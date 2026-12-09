@@ -307,9 +307,27 @@ public:
     std::vector<uint32_t> sortBucketCursor;
     qreal acc;
     QVector3D n;
+    // In-viewer info overlay: the viewer-info text rendered as a Qt overlay
+    // on top of the GL widget (top-left, semi-transparent backing). m_infoText
+    // is kept in sync with the overlay and is painted onto screenshots
+    // (screenshot()/Copyscreenshot()/FramesSave()).
+    QLabel *m_infoOverlay = nullptr;
+    QString m_infoText;
+    bool m_infoVisible = true;
+    void repositionInfoOverlay();
+    // Set by PutObjectInsideCube() after the vertices are fitted: the VBO may
+    // hold the unfitted vertices if a repaint copied them (CopyData in draw())
+    // before Winitialize_GL() fitted them. draw() then re-uploads the fitted
+    // vertices instead of leaving the object rendered out of the camera focus.
+    bool m_fitPendingUpload = false;
 public:
     MathMod(QWidget *, uint  th= Threads[0], uint initpargrid = InitParGrid, uint initisogrid = InitIsoGrid, int *pt = CalculFactor);
     ~MathMod();
+    // In-viewer info overlay: infoText() feeds the MCP/control server and
+    // the screenshot text pass; setInfoText/setInfoVisible are slots (see the
+    // public slots section) fed by the UpdateMessageSignal connections in
+    // main.cpp.
+    QString infoText() const { return m_infoText; }
     void ParametricSurfaceProcess(int type = 1);
     void ParisoObjectProcess();
     void Initparametricpage();
@@ -366,6 +384,11 @@ public:
     // Draw the selected components' triangle-mesh edges in a yellowish colour.
     void drawSelectedComponentLines(ObjectProperties *scene);
 public slots:
+    // In-viewer info overlay (see members above): setInfoText is the slot
+    // fed by the UpdateMessageSignal connections in main.cpp; setInfoVisible
+    // toggles it (Infos action).
+    void setInfoText(QString text);
+    void setInfoVisible(bool visible);
     void fill();
     void draw_norm_clicked();
     void linecolumn_valueChanged(int, ModelType type=PAR_TYPE);

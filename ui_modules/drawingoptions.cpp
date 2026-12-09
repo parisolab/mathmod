@@ -73,6 +73,12 @@ DrawingOptions::~DrawingOptions()
 DrawingOptions::DrawingOptions(QWidget *parent) : QMainWindow(parent)
 {
     ui.setupUi(this);
+    // Give the GL viewer (last child of the top-level horizontal splitter) a
+    // non-zero stretch factor so it fills the space next to the controls column.
+    // The viewer's sizeHint is empty (QOpenGLWidget has no content), so with all
+    // stretch factors at 0 it would stay tiny and the GL viewport would be wrong.
+    if (ui.splitter_9 != nullptr && ui.splitter_9->count() >= 2)
+        ui.splitter_9->setStretchFactor(ui.splitter_9->count() - 1, 1);
     // Populate the image-texture projection combo once (Flat = current behavior).
     ui.comboBoxImageProjection->addItem("Flat");
     ui.comboBoxImageProjection->addItem("Spherical");
@@ -3063,11 +3069,7 @@ void DrawingOptions::on_actionTriangles_triggered()
 void DrawingOptions::on_actionInfos_triggered()
 {
     infos *= -1;
-    if(infos == 1)
-       ui.Messagetext->show();
-    else
-        ui.Messagetext->hide();
-    //MathmodRef->iso_infos();
+    MathmodRef->setInfoVisible(infos == 1);
 }
 
 void DrawingOptions::on_actionFill_triggered()
@@ -4653,7 +4655,7 @@ void DrawingOptions::UpdateGui()
     ui.choice->insertItems(0, LstModelTexture.listeModels);
     ui.comboBoxTexture->insertItems(0, LstModelTexture.listeTextures);
     ui.comboBoxPigment->insertItems(0, LstModelTexture.listePigments);
-    ui.Messagetext->hide();
+    MathmodRef->setInfoVisible(infos == 1);
     AddListModels();
 
     // Threads setting:
@@ -4679,9 +4681,6 @@ void DrawingOptions::UpdateGui()
     ui.textureEdit->hide();
     // Hide all sliders
     HideSliders();
-
-    // ProgressBar + text informations (set to minimum size 0)
-    ui.Messagetext->setFontPointSize(12);
 
     // Script Editor font size
     ui.ScriptEditor->setFontPointSize(Parameters->scripteditorfontsize);
