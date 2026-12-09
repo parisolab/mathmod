@@ -228,6 +228,13 @@ public:
     // destroyed.
     void setProgressCounter(std::shared_ptr<std::atomic<int> > counter);
 
+    // Optional cancellation: when a flag is set, render() checks it while
+    // tracing and aborts early (returning a null QImage) as soon as it
+    // becomes true. The caller keeps its own std::shared_ptr, so it can set
+    // the flag from another thread (e.g. when its window is closed) while a
+    // render is in flight.
+    void setCancelFlag(std::shared_ptr<std::atomic<bool> > flag);
+
     // Render the scene and return the image. Returns a null image on error.
     QImage render(int width, int height);
 

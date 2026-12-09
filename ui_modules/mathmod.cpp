@@ -2243,10 +2243,19 @@ void MathMod::rayTraceCurrentModel()
     std::shared_ptr<std::atomic<int> > progress = std::make_shared<std::atomic<int>>(0);
     rt->setProgressCounter(progress);
 
+    // Cancellation flag: when the dialog is destroyed (closed mid-render),
+    // the render worker sees it and aborts promptly instead of running to
+    // completion with the CPU busy.
+    std::shared_ptr<std::atomic<bool> > cancel = std::make_shared<std::atomic<bool>>(false);
+    rt->setCancelFlag(cancel);
+
     QDialog *dlg = new QDialog(this);
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     dlg->setWindowTitle(tr("Ray tracer"));
     dlg->resize(820, 640);
+    // The lambda only touches the shared flag, never the dialog, so it stays
+    // valid through the dialog's own destruction.
+    connect(dlg, &QObject::destroyed, [cancel]() { cancel->store(true); });
 
     QVBoxLayout *layout = new QVBoxLayout(dlg);
     QLabel *info = new QLabel(tr("Rendering the model from its mathematical functions...\nThis can take a while."), dlg);

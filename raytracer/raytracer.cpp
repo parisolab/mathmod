@@ -593,6 +593,7 @@ public:
     int gridRes = 24;
     double time = 0.0;
     std::shared_ptr<std::atomic<int> > progressCounter;
+    std::shared_ptr<std::atomic<bool> > cancelFlag;
 
     Impl() { lights.push_back(Light()); }   // default light so a scene renders out of the box
 
@@ -733,6 +734,9 @@ public:
             QRgb* line = reinterpret_cast<QRgb*>(image.scanLine(py));
             for (int px = 0; px < width; ++px)
             {
+                // Cancellation: abort promptly even inside an expensive row.
+                if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+                    return QImage();
                 double ar = 0, ag = 0, ab = 0;
                 int count = 0;
                 for (int sy = 0; sy < int(sub.size()); ++sy)
@@ -925,6 +929,11 @@ void RayTracer::setTime(double t) { d->time = t; }
 void RayTracer::setProgressCounter(std::shared_ptr<std::atomic<int> > counter)
 {
     d->progressCounter = counter;
+}
+
+void RayTracer::setCancelFlag(std::shared_ptr<std::atomic<bool> > flag)
+{
+    d->cancelFlag = flag;
 }
 
 QImage RayTracer::render(int width, int height)
