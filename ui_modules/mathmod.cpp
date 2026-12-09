@@ -2237,6 +2237,12 @@ void MathMod::rayTraceCurrentModel()
         rt->setCamera(cam);
     }
 
+    // Shared progress counter: render() (worker thread) stores the percent
+    // done into it; the dialog polls it on a timer. The shared_ptr keeps the
+    // counter alive independently of the RayTracer's own lifetime.
+    std::shared_ptr<std::atomic<int> > progress = std::make_shared<std::atomic<int>>(0);
+    rt->setProgressCounter(progress);
+
     QDialog *dlg = new QDialog(this);
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     dlg->setWindowTitle(tr("Ray tracer"));
@@ -2247,8 +2253,20 @@ void MathMod::rayTraceCurrentModel()
     info->setAlignment(Qt::AlignCenter);
     layout->addWidget(info);
     QProgressBar *bar = new QProgressBar(dlg);
-    bar->setRange(0, 0);                    // indeterminate while rendering
+    bar->setRange(0, 100);
+    bar->setValue(0);
     layout->addWidget(bar);
+
+    // Poll the progress counter every 100 ms. The timer is a child of the
+    // dialog, so it dies (and stops firing) with it.
+    QTimer *ptimer = new QTimer(dlg);
+    connect(ptimer, &QTimer::timeout, [this, progress, bar, info]()
+    {
+        const int p = progress->load();
+        bar->setValue(p);
+        info->setText(tr("Rendering the model from its mathematical functions...\n%1% done").arg(p));
+    });
+    ptimer->start(100);
     dlg->show();
 
     const int renderWidth  = qBound(640, width(),  1024);
@@ -2261,19 +2279,25 @@ void MathMod::rayTraceCurrentModel()
     QPointer<QLabel> infoGuard(info);
     QPointer<QProgressBar> barGuard(bar);
     QPointer<QVBoxLayout> layoutGuard(layout);
+    QPointer<QTimer> ptimerGuard(ptimer);
 
-    QThread *worker = QThread::create([rt, guard, infoGuard, barGuard, layoutGuard, renderWidth, renderHeight]()
+    QThread *worker = QThread::create([rt, guard, infoGuard, barGuard, layoutGuard, ptimerGuard, renderWidth, renderHeight]()
     {
         QImage image = rt->render(renderWidth, renderHeight);
         delete rt;
         QMetaObject::invokeMethod(QCoreApplication::instance(),
-            [guard, infoGuard, barGuard, layoutGuard, image]()
+            [guard, infoGuard, barGuard, layoutGuard, ptimerGuard, image]()
         {
             if (!guard)                     // dialog closed meanwhile
                 return;
             guard->setWindowTitle(QObject::tr("Ray tracer — result"));
+            if (ptimerGuard)
+                ptimerGuard->stop();
             if (barGuard)
+            {
+                barGuard->setValue(100);
                 barGuard->hide();
+            }
             if (infoGuard)
                 infoGuard->setText(image.isNull() ? QObject::tr("Rendering failed.") : QString());
             if (!image.isNull() && infoGuard && layoutGuard)

@@ -24,6 +24,8 @@
 #include <QVector3D>
 #include <string>
 #include <vector>
+#include <atomic>
+#include <memory>
 
 /***************************************************************************
  *  A standalone ray tracer for MathMod's parametric and implicit surfaces.
@@ -218,6 +220,13 @@ public:
     void setParametricQuality(int maxSteps, double hitThreshold, int gridRes);
     // Time parameter t used when evaluating the surfaces (default 0).
     void setTime(double t);
+
+    // Optional progress reporting for long renders: when a counter is set,
+    // render() stores the percent done (0-100) into it as it traces scanlines.
+    // The caller keeps its own std::shared_ptr, so the counter stays readable
+    // (from another thread) even after render() returns or the RayTracer is
+    // destroyed.
+    void setProgressCounter(std::shared_ptr<std::atomic<int> > counter);
 
     // Render the scene and return the image. Returns a null image on error.
     QImage render(int width, int height);

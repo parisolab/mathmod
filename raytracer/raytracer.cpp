@@ -592,6 +592,7 @@ public:
     double paramThreshold = 1e-5;
     int gridRes = 24;
     double time = 0.0;
+    std::shared_ptr<std::atomic<int> > progressCounter;
 
     Impl() { lights.push_back(Light()); }   // default light so a scene renders out of the box
 
@@ -727,6 +728,8 @@ public:
 
         for (int py = 0; py < height; ++py)
         {
+            if (progressCounter)
+                progressCounter->store(int(double(py) * 100.0 / double(height)));
             QRgb* line = reinterpret_cast<QRgb*>(image.scanLine(py));
             for (int px = 0; px < width; ++px)
             {
@@ -918,6 +921,11 @@ void RayTracer::setParametricQuality(int maxSteps, double hitThreshold, int grid
 }
 
 void RayTracer::setTime(double t) { d->time = t; }
+
+void RayTracer::setProgressCounter(std::shared_ptr<std::atomic<int> > counter)
+{
+    d->progressCounter = counter;
+}
 
 QImage RayTracer::render(int width, int height)
 {
