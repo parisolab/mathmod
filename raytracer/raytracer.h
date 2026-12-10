@@ -261,6 +261,9 @@ public:
     // Render the scene and return the image. Returns a null image on error.
     QImage render(int width, int height);
 
+    // Number of worker threads used by the last render() call.
+    unsigned threadCount() const;
+
 private:
     class Impl;
     Impl* d;

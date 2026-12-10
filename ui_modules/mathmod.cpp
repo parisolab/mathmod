@@ -26,6 +26,7 @@
 #include <QHBoxLayout>
 #include <QPointer>
 #include <QProgressBar>
+#include <QElapsedTimer>
 #include <QPushButton>
 #include <QVBoxLayout>
 
@@ -2324,12 +2325,20 @@ void MathMod::rayTraceCurrentModel()
     QPointer<QVBoxLayout> layoutGuard(layout);
     QPointer<QTimer> ptimerGuard(ptimer);
 
-    QThread *worker = QThread::create([rt, guard, infoGuard, barGuard, layoutGuard, ptimerGuard, renderWidth, renderHeight]()
+    // Model name for the result info line (same source as the model list).
+    const QString modelName = RootObjet.CurrentTreestruct.name.isEmpty()
+        ? QString() : RootObjet.CurrentTreestruct.name.first();
+
+    QThread *worker = QThread::create([rt, guard, infoGuard, barGuard, layoutGuard, ptimerGuard, renderWidth, renderHeight, modelName]()
     {
+        QElapsedTimer timer;
+        timer.start();
         QImage image = rt->render(renderWidth, renderHeight);
+        const double elapsedSec = double(timer.elapsed()) / 1000.0;
+        const unsigned threads = rt->threadCount();
         delete rt;
         QMetaObject::invokeMethod(QCoreApplication::instance(),
-            [guard, infoGuard, barGuard, layoutGuard, ptimerGuard, image]()
+            [guard, infoGuard, barGuard, layoutGuard, ptimerGuard, image, modelName, elapsedSec, threads, renderWidth, renderHeight]()
         {
             if (!guard)                     // dialog closed meanwhile
                 return;
@@ -2349,6 +2358,20 @@ void MathMod::rayTraceCurrentModel()
                 view->setPixmap(QPixmap::fromImage(image));
                 view->setAlignment(Qt::AlignCenter);
                 layoutGuard->insertWidget(0, view);
+
+                // Info line at the bottom of the image: model name,
+                // resolution, worker threads and render time.
+                if (infoGuard)
+                    infoGuard->hide();
+                QLabel *resInfo = new QLabel(guard);
+                resInfo->setAlignment(Qt::AlignCenter);
+                resInfo->setText(QString("%1   |   %2 x %3   |   %4 %5   |   %6 s")
+                    .arg(modelName.isEmpty() ? QObject::tr("(unnamed model)") : modelName)
+                    .arg(renderWidth).arg(renderHeight)
+                    .arg(threads)
+                    .arg(threads == 1 ? QObject::tr("thread") : QObject::tr("threads"))
+                    .arg(QString::number(elapsedSec, 'f', 2)));
+                layoutGuard->insertWidget(1, resInfo);
 
                 QHBoxLayout *buttons = new QHBoxLayout();
                 QPushButton *save = new QPushButton(QObject::tr("Save..."), guard);

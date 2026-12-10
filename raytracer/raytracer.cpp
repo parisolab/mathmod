@@ -1246,6 +1246,7 @@ public:
     double time = 0.0;
     std::shared_ptr<std::atomic<int> > progressCounter;
     std::shared_ptr<std::atomic<bool> > cancelFlag;
+    unsigned lastThreads = 1;   // worker threads used by the last render()
 
     Impl() { lights.push_back(Light()); }   // default light so a scene renders out of the box
 
@@ -1405,6 +1406,7 @@ public:
         if (nThreads > 32) nThreads = 32;
         if (nThreads > unsigned(height) || width * height < 65536)
             nThreads = 1;
+        lastThreads = nThreads;
 
         std::vector<std::thread> pool;
         for (unsigned t = 1; t < nThreads; ++t)
@@ -1689,6 +1691,11 @@ void RayTracer::setCancelFlag(std::shared_ptr<std::atomic<bool> > flag)
 QImage RayTracer::render(int width, int height)
 {
     return d->render(width, height);
+}
+
+unsigned RayTracer::threadCount() const
+{
+    return d->lastThreads;
 }
 
 } // namespace raytracer
