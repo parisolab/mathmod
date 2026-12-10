@@ -2225,6 +2225,9 @@ void MathMod::rayTraceCurrentModel()
         return;
     }
     rt->setAntiAliasing(qMax(1, rayTracerSamples) * qMax(1, rayTracerSamples));
+    // The viewer's fragment shader outputs linear colors (no gamma); match
+    // it so the ambient/diffuse/specular settings respond identically.
+    rt->setGamma(1.0);
 
     // Reuse the viewer's camera instead of the bridge's automatic one.
     // The viewer view matrix is T(panX, panY, -cameraDistance) * R(rotation)
@@ -2252,9 +2255,12 @@ void MathMod::rayTraceCurrentModel()
         // Blinn-Phong light — the same model as the viewer's fragment
         // shader (ambient + Lambert N.L diffuse + Phong (N.H)^shininess).
         raytracer::Light light;
-        light.ambient   = raytracer::Rgba{double(lightAmbient[0]),  double(lightAmbient[1]),  double(lightAmbient[2]),  1.0};
-        light.diffuse   = raytracer::Rgba{double(lightDiffuse[0]),  double(lightDiffuse[1]),  double(lightDiffuse[2]),  1.0};
-        light.specular  = raytracer::Rgba{double(lightSpecular[0]), double(lightSpecular[1]), double(lightSpecular[2]), 1.0};
+        // The Trans sliders (lightAmbient[3]/lightDiffuse[3]/lightSpecular[3])
+        // carry the viewer's fragment alpha — pass them through so the ray
+        // tracer composites translucency like the GL blend does.
+        light.ambient   = raytracer::Rgba{double(lightAmbient[0]),  double(lightAmbient[1]),  double(lightAmbient[2]),  double(lightAmbient[3])};
+        light.diffuse   = raytracer::Rgba{double(lightDiffuse[0]),  double(lightDiffuse[1]),  double(lightDiffuse[2]),  double(lightDiffuse[3])};
+        light.specular  = raytracer::Rgba{double(lightSpecular[0]), double(lightSpecular[1]), double(lightSpecular[2]), double(lightSpecular[3])};
         light.shininess = double(shininessVal);
         if (lightPosition[3] == 0.0f)
         {

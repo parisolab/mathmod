@@ -72,6 +72,10 @@ struct Vec3
 struct Ray
 {
     Vec3 o, d;
+    // Smallest ray parameter the marchers may consider (default 1e-4).
+    // The transparency retrace pushes it past a see-through hit so the
+    // scan cannot re-detect the same surface (seeds are never validated).
+    double tMin = 1e-4;
     Vec3 at(double t) const { return o + d * t; }
 };
 
@@ -153,7 +157,7 @@ struct CompiledShading
         auto py = [&](int y) { return ((y % H) + H) % H; };
         const QRgb* row0 = reinterpret_cast<const QRgb*>(image.constScanLine(py(y0)));
         const QRgb* row1 = reinterpret_cast<const QRgb*>(image.constScanLine(py(y0 + 1)));
-        double r = 0, g = 0, b = 0;
+        double r = 0, g = 0, b = 0, a = 0;
         for (int dy = 0; dy < 2; ++dy)
         {
             const QRgb* row = dy ? row1 : row0;
@@ -163,9 +167,10 @@ struct CompiledShading
                 const QRgb p = row[px(x0 + dx)];
                 const double w = wy * (dx ? tx : (1.0 - tx));
                 r += w * qRed(p); g += w * qGreen(p); b += w * qBlue(p);
+                a += w * qAlpha(p);
             }
         }
-        return Rgba{r / 255.0, g / 255.0, b / 255.0, 1.0};
+        return Rgba{r / 255.0, g / 255.0, b / 255.0, a / 255.0};
     }
 
     // Variables fed to the color expressions: x,y,z,u,v,t. backFacing
@@ -694,6 +699,7 @@ static void batchScanImplicit(const CompiledSurface& cs,
         if (cs.hasBox &&
             !clipToBox(rays[i], cs.boxMin, cs.boxMax, tEnter, tExit, tEnter, tExit))
         { st[i].phase = PH_MISS; continue; }
+        if (rays[i].tMin > tEnter) tEnter = rays[i].tMin;
         st[i].tEnter = tEnter;
         st[i].tExit = tExit;
         st[i].h = (tExit - tEnter) / double(steps);
@@ -862,8 +868,9 @@ static void batchNewtonImplicit(const CompiledSurface& cs,
     std::vector<St> st(R);
     for (unsigned i = 0; i < R; ++i)
     {
+        st[i].t = rays[i].tMin;
         if (cs.hasBox &&
-            !clipToBox(rays[i], cs.boxMin, cs.boxMax, 1e-4, 1e6, st[i].t, st[i].tExit))
+            !clipToBox(rays[i], cs.boxMin, cs.boxMax, st[i].t, 1e6, st[i].t, st[i].tExit))
         {
             st[i].phase = PH_MISS;
         }
@@ -1028,7 +1035,7 @@ static void batchTraceParametric(const CompiledSurface& cs,
         const double sq = std::sqrt(disc);
         double t0 = -b - sq, t1 = -b + sq;
         if (t1 < t0) std::swap(t0, t1);
-        st[i].tEnter = std::max(1e-4, t0);
+        st[i].tEnter = std::max(rays[i].tMin, t0);
         st[i].tExit = std::min(1e6, t1);
         if (st[i].tEnter >= st[i].tExit)
             continue;
@@ -1316,6 +1323,36 @@ public:
 
         QImage image(width, height, QImage::Format_RGB32);
 
+        // One surface against a batch of rays: the marcher choice mirrors
+        // the main loop — fixed-step scan for bounded/conditioned implicit
+        // surfaces (Newton steps can jump over thin sheets or sign dips and
+        // tunnel rays through the surface), Newton for unbounded ones,
+        // sphere-trace for parametric. Also used by the transparency
+        // retrace below.
+        auto marchSurface = [&](const CompiledSurface& cs, std::vector<Ray>& rr,
+                                std::vector<Hit>& hh)
+        {
+            if (cs.kind == Surface::Implicit && cs.implicitSurf && cs.implicitSurf->F)
+            {
+                if (cs.condition)
+                    batchScanImplicit(cs, rr, hh, 600);
+                else if (cs.hasBound)
+                {
+                    // Target ~0.09 world units per step so thin sheets
+                    // cannot hide between samples; small scenes keep the
+                    // base cost.
+                    int scanSteps = int(2.4 * cs.boundRadius / 0.09);
+                    if (scanSteps < 240) scanSteps = 240;
+                    if (scanSteps > 2048) scanSteps = 2048;
+                    batchScanImplicit(cs, rr, hh, scanSteps);
+                }
+                else
+                    batchNewtonImplicit(cs, rr, hh, implicitMaxSteps, implicitThreshold);
+            }
+            else if (cs.kind == Surface::Parametric && cs.paramSurf && cs.paramSurf->fx)
+                batchTraceParametric(cs, rr, hh, paramMaxSteps, paramThreshold);
+        };
+
         // ---- trace: threaded rows, batched rays ----------------------------
         // Rows are pulled from a shared counter (ray costs vary wildly);
         // every thread compiles its own scene — FunctionParser instances
@@ -1355,34 +1392,7 @@ public:
                     if (!cs.visible)
                         continue;
                     hits.assign(nRays, Hit());
-                    if (cs.kind == Surface::Implicit && cs.implicitSurf && cs.implicitSurf->F)
-                    {
-                        // Bounded or conditioned surfaces use the fixed-step
-                        // scan: Newton steps can jump over thin sheets or
-                        // sign dips and tunnel rays through the surface.
-                        // The Newton march stays for unbounded scenes.
-                        if (cs.condition)
-                            batchScanImplicit(cs, rays, hits, 600);
-                        else if (cs.hasBound)
-                        {
-                            // Target ~0.09 world units per step so thin sheets
-                            // cannot hide between samples (the old fixed 240
-                            // gave ~0.26 on large scenes and aliased their
-                            // thin rims); small scenes keep the base cost.
-                            int scanSteps = int(2.4 * cs.boundRadius / 0.09);
-                            if (scanSteps < 240) scanSteps = 240;
-                            if (scanSteps > 2048) scanSteps = 2048;
-                            batchScanImplicit(cs, rays, hits, scanSteps);
-                        }
-                        else
-                            batchNewtonImplicit(cs, rays, hits, implicitMaxSteps, implicitThreshold);
-                    }
-                    else if (cs.kind == Surface::Parametric && cs.paramSurf && cs.paramSurf->fx)
-                    {
-                        batchTraceParametric(cs, rays, hits, paramMaxSteps, paramThreshold);
-                    }
-                    else
-                        continue;
+                    marchSurface(cs, rays, hits);
                     for (int j = 0; j < nRays; ++j)
                         if (hits[j].found && (!best[j].found || hits[j].t < best[j].t))
                         {
@@ -1390,14 +1400,95 @@ public:
                             best[j].surface = int(i);
                         }
                 }
+
+                // Transparency: rays whose first hit is see-through are
+                // re-traced behind it (batched, up to 4 hits deep) and the
+                // hit chain is composited back-to-front over the background,
+                // mirroring the viewer's GL_SRC_ALPHA / GL_ONE_MINUS_SRC_ALPHA
+                // blending of translucent fragments. Opaque scenes take the
+                // fast path unchanged.
+                std::vector<Rgba> shaded(nRays);
+                std::vector<int> trIdx;
+                for (int j = 0; j < nRays; ++j)
+                {
+                    shaded[j] = shadeHit(best[j], compiled);
+                    if (best[j].found && saturate(shaded[j].a) < 1.0 - 1e-6)
+                        trIdx.push_back(j);
+                }
+                if (!trIdx.empty())
+                {
+                    std::vector<double> trNext(trIdx.size(), 0.0);
+                    std::vector<std::vector<Hit> > chains(trIdx.size());
+                    std::vector<int> active(trIdx.size());
+                    for (size_t k = 0; k < trIdx.size(); ++k)
+                    {
+                        active[k] = int(k);
+                        trNext[k] = best[trIdx[k]].t;
+                        chains[k].push_back(best[trIdx[k]]);
+                    }
+                    for (int depth = 0; depth < 3 && !active.empty(); ++depth)
+                    {
+                        std::vector<Ray> trrays;
+                        trrays.reserve(active.size());
+                        for (size_t a = 0; a < active.size(); ++a)
+                        {
+                            const int j = trIdx[active[a]];
+                            Ray r = rays[j];
+                            // Step strictly past the previous hit so the
+                            // scan cannot re-detect the same surface.
+                            const double tp = trNext[active[a]];
+                            r.tMin = tp + 1e-3 * (1.0 + tp);
+                            trrays.push_back(r);
+                        }
+                        std::vector<Hit> th(trrays.size());
+                        for (size_t i = 0; i < compiled.size(); ++i)
+                        {
+                            const CompiledSurface& cs = *compiled[i];
+                            if (!cs.visible)
+                                continue;
+                            std::vector<Hit> hits2;
+                            marchSurface(cs, trrays, hits2);
+                            for (size_t k = 0; k < trrays.size(); ++k)
+                                if (hits2[k].found && (!th[k].found || hits2[k].t < th[k].t))
+                                {
+                                    th[k] = hits2[k];
+                                    th[k].surface = int(i);
+                                }
+                        }
+                        std::vector<int> nextActive;
+                        for (size_t a = 0; a < active.size(); ++a)
+                            if (th[a].found)
+                            {
+                                const int k = active[a];
+                                chains[k].push_back(th[a]);
+                                trNext[k] = th[a].t;
+                                nextActive.push_back(k);
+                            }
+                        active.swap(nextActive);
+                    }
+                    for (size_t k = 0; k < trIdx.size(); ++k)
+                    {
+                        // Composite back-to-front (Porter-Duff "over").
+                        Vec3 col(background.r, background.g, background.b);
+                        for (int m = int(chains[k].size()) - 1; m >= 0; --m)
+                        {
+                            const Rgba c = shadeHit(chains[k][m], compiled);
+                            const double a = saturate(c.a);
+                            col.x = c.r * a + (1.0 - a) * col.x;
+                            col.y = c.g * a + (1.0 - a) * col.y;
+                            col.z = c.b * a + (1.0 - a) * col.z;
+                        }
+                        shaded[trIdx[k]] = Rgba{col.x, col.y, col.z, 1.0};
+                    }
+                }
                 for (int px = px0; px < px1; ++px)
                 {
                     double ar = 0, ag = 0, ab = 0;
                     int count = 0;
                     for (int s = 0; s < nsamples; ++s)
                     {
-                        const Vec3 col = shadeHit(best[(px - px0) * nsamples + s], compiled);
-                        ar += col.x; ag += col.y; ab += col.z;
+                        const Rgba& col = shaded[(px - px0) * nsamples + s];
+                        ar += col.r; ag += col.g; ab += col.b;
                         ++count;
                     }
                     if (count > 0) { ar /= count; ag /= count; ab /= count; }
@@ -1618,12 +1709,14 @@ private:
         return std::isfinite(v) ? v : 0;
     }
 
-    // Shade a hit: Blinn-Phong against the lights.
-    Vec3 shadeHit(const Hit& best,
+    // Shade the nearest hit: RGB per the viewer's Blinn-Phong model plus
+    // the fragment alpha the viewer's shader would produce (light alphas
+    // weighted by the surface color alpha) — the caller composites it.
+    Rgba shadeHit(const Hit& best,
                   const std::vector<std::unique_ptr<CompiledSurface> >& compiled)
     {
         if (!best.found)
-            return Vec3(background.r, background.g, background.b);
+            return Rgba{background.r, background.g, background.b, 1.0};
 
         // Two-sided shading: determine facing BEFORE the albedo (Flat mode
         // picks front/back colors like the viewer), then flip the normal
@@ -1638,10 +1731,16 @@ private:
 
         Vec3 N = backFacing ? -best.normal : best.normal;
 
-        Vec3 color(0, 0, 0);
+        Rgba color{0, 0, 0, 0};
         for (size_t li = 0; li < lights.size(); ++li)
         {
             const Light& L = lights[li];
+            // The viewer applies ambient unconditionally (fragColor starts
+            // as lightAmbient * color1); only diffuse/specular need N.L.
+            color.r += L.ambient.r * albedo.r;
+            color.g += L.ambient.g * albedo.g;
+            color.b += L.ambient.b * albedo.b;
+            color.a += L.ambient.a * albedo.a;
             Vec3 Lv = (lightVec(li) - best.pos).normalized();
             double ndl = N.dot(Lv);
             if (ndl <= 0)
@@ -1649,12 +1748,12 @@ private:
             Vec3 H = (Lv + V).normalized();
             double ndh = std::max(N.dot(H), 0.0);
             double spec = (ndh > 0 && L.shininess > 0) ? std::pow(ndh, L.shininess) : 0.0;
-            color.x += L.ambient.r * albedo.r + L.diffuse.r * albedo.r * ndl
-                     + L.specular.r * albedo.r * spec;
-            color.y += L.ambient.g * albedo.g + L.diffuse.g * albedo.g * ndl
-                     + L.specular.g * albedo.g * spec;
-            color.z += L.ambient.b * albedo.b + L.diffuse.b * albedo.b * ndl
-                     + L.specular.b * albedo.b * spec;
+            color.r += L.diffuse.r * albedo.r * ndl + L.specular.r * albedo.r * spec;
+            color.g += L.diffuse.g * albedo.g * ndl + L.specular.g * albedo.g * spec;
+            color.b += L.diffuse.b * albedo.b * ndl + L.specular.b * albedo.b * spec;
+            // Alpha mirrors the shader's fragColor.a: light alphas weighted
+            // by the surface color alpha (GL then clamps to [0,1]).
+            color.a += L.diffuse.a * albedo.a * ndl + L.specular.a * albedo.a * spec;
         }
         return color;
     }
