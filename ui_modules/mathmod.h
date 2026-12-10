@@ -251,6 +251,12 @@ public:
     // projection of the vertex positions for isosurfaces), 1 = SPHERICAL
     // (equirectangular mapping from the object-space position).
     int imageTextureProjection = 0;
+    // Ray tracer render settings (Appearance -> Ray Tracer tab): output
+    // resolution in pixels and the antialiasing grid side (side x side rays
+    // per pixel; 1 = no supersampling).
+    int rayTracerWidth = 1024;
+    int rayTracerHeight = 768;
+    int rayTracerSamples = 2;
     GLint uniformImageTextureProjection = -1;
     QVector2D mousePressPosition;
     qreal angularSpeed = 0;

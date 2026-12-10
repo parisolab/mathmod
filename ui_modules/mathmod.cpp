@@ -2224,7 +2224,7 @@ void MathMod::rayTraceCurrentModel()
         QMessageBox::warning(this, tr("Ray tracer"), error);
         return;
     }
-    rt->setAntiAliasing(2);
+    rt->setAntiAliasing(qMax(1, rayTracerSamples) * qMax(1, rayTracerSamples));
 
     // Reuse the viewer's camera instead of the bridge's automatic one.
     // The viewer view matrix is T(panX, panY, -cameraDistance) * R(rotation)
@@ -2313,8 +2313,8 @@ void MathMod::rayTraceCurrentModel()
     ptimer->start(100);
     dlg->show();
 
-    const int renderWidth  = qBound(640, width(),  1024);
-    const int renderHeight = qBound(480, height(), 768);
+    const int renderWidth  = qBound(256, rayTracerWidth,  4096);
+    const int renderHeight = qBound(256, rayTracerHeight, 4096);
 
     // QPointer guards: if the dialog is closed while rendering, the pointers
     // go null and the completion lambda below does nothing. They are only
@@ -2355,7 +2355,12 @@ void MathMod::rayTraceCurrentModel()
             if (!image.isNull() && infoGuard && layoutGuard)
             {
                 QLabel *view = new QLabel(guard);
-                view->setPixmap(QPixmap::fromImage(image));
+                // Fit large renders inside the dialog; the saved file keeps
+                // the full resolution.
+                QPixmap pm = QPixmap::fromImage(image);
+                pm = pm.scaled(QSize(900, 700), Qt::KeepAspectRatio,
+                               Qt::SmoothTransformation);
+                view->setPixmap(pm);
                 view->setAlignment(Qt::AlignCenter);
                 layoutGuard->insertWidget(0, view);
 

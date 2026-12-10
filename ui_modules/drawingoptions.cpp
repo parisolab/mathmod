@@ -82,6 +82,27 @@ DrawingOptions::DrawingOptions(QWidget *parent) : QMainWindow(parent)
     // Populate the image-texture projection combo once (Flat = current behavior).
     ui.comboBoxImageProjection->addItem("Flat");
     ui.comboBoxImageProjection->addItem("Spherical");
+    // Ray tracer settings (Appearance -> Ray Tracer): resolution and AA grid.
+    // The .ui defaults match MathMod's rayTracer* members; changes write
+    // through (MathmodRef is assigned right after construction in main).
+    auto syncRtValueLabels = [this]()
+    {
+        ui.rtWidthValue->setText(QString::number(ui.rtWidthSlider->value()));
+        ui.rtHeightValue->setText(QString::number(ui.rtHeightSlider->value()));
+        const int side = ui.rtSamplesSlider->value();
+        ui.rtSamplesValue->setText(side == 1 ? QStringLiteral("1")
+                                             : QString("%1x%2").arg(side).arg(side));
+    };
+    syncRtValueLabels();
+    connect(ui.rtWidthSlider, &QSlider::valueChanged, this,
+            [this, syncRtValueLabels](int) { syncRtValueLabels();
+                if (MathmodRef) MathmodRef->rayTracerWidth = ui.rtWidthSlider->value(); });
+    connect(ui.rtHeightSlider, &QSlider::valueChanged, this,
+            [this, syncRtValueLabels](int) { syncRtValueLabels();
+                if (MathmodRef) MathmodRef->rayTracerHeight = ui.rtHeightSlider->value(); });
+    connect(ui.rtSamplesSlider, &QSlider::valueChanged, this,
+            [this, syncRtValueLabels](int) { syncRtValueLabels();
+                if (MathmodRef) MathmodRef->rayTracerSamples = ui.rtSamplesSlider->value(); });
     IndexcurrentComponent = -1;
     IsolistItemRef = nullptr;
     select.selectedoptions.showall = false;
