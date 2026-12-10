@@ -92,6 +92,11 @@ struct Shading
 
     Mode mode = Flat;
     Rgba flatColor{0.75, 0.75, 0.78, 1.0};
+    // Flat mode only: color for back-facing hits (the viewer draws
+    // frontcols on front faces and backcols on back faces). When unset,
+    // back-facing hits use flatColor like the front.
+    bool hasBackColor = false;
+    Rgba backColor{0.75, 0.75, 0.78, 1.0};
 
     std::vector<std::string> texture;   // R,G,B[,A]   (Texture mode)
     std::string gradient;               //              (Pigment mode)
@@ -163,6 +168,12 @@ struct Surface
     bool hasBox = false;
     QVector3D boxMin{0, 0, 0};
     QVector3D boxMax{0, 0, 0};
+
+    // CND acceptance mask: bit0 = accept points satisfying the condition,
+    // bit1 = accept points violating it. Default 3 (accept both) mirrors the
+    // viewer, which by default draws both the CND-verified and the
+    // CND-not-verified triangle blocks (LocalScene.cndoptions[0]/[1]).
+    unsigned char cndAccept = 3;
 };
 
 //----------------------------------------------------------------------------

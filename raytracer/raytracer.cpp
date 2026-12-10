@@ -123,6 +123,8 @@ struct CompiledShading
 {
     Shading::Mode mode = Shading::Flat;
     Rgba flatColor{0.75, 0.75, 0.78, 1.0};
+    bool hasBackColor = false;
+    Rgba backColor{0.75, 0.75, 0.78, 1.0};
 
     std::vector<FunctionParser*> texture;   // R,G,B[,A]
     FunctionParser* gradient = nullptr;     // pigment ramp position
@@ -166,11 +168,13 @@ struct CompiledShading
         return Rgba{r / 255.0, g / 255.0, b / 255.0, 1.0};
     }
 
-    // Variables fed to the color expressions: x,y,z,u,v,t.
-    Rgba eval(double x, double y, double z, double u, double v, double t) const
+    // Variables fed to the color expressions: x,y,z,u,v,t. backFacing
+    // selects the back color in Flat mode (viewer front/back behavior).
+    Rgba eval(double x, double y, double z, double u, double v, double t,
+              bool backFacing = false) const
     {
         if (mode == Shading::Flat)
-            return flatColor;
+            return (backFacing && hasBackColor) ? backColor : flatColor;
 
         if (mode == Shading::Image)
         {
@@ -464,6 +468,8 @@ struct CompiledSurface
     bool hasBox = false;
     Vec3 boxMin{0, 0, 0};
     Vec3 boxMax{0, 0, 0};
+    // CND acceptance mask (see Surface::cndAccept).
+    unsigned char cndAccept = 3;
 
     // True when the point passes the clipping condition (or when there is none).
     bool conditionTrue(double x, double y, double z, double u, double v) const
@@ -607,7 +613,16 @@ static bool clipToBox(const Ray& ray, const Vec3& bmin, const Vec3& bmax,
 // Batched gradient of an implicit field at the hit points: one 4-point
 // stencil (p, p+hx, p+hy, p+hz) per hit ray in a single Eval2, filling
 // hit.normal (same formula as ImplicitSurface::gradient).
-static void batchImplicitNormals(const CompiledSurface& cs, std::vector<Hit>& hits)
+//
+// Degenerate gradients (tangential contacts where the field touches zero
+// without crossing it, e.g. product-form "thickened" surfaces at the seam
+// of two merged sheets, or noise-level field variation) would normalize to
+// garbage and shade as scattered dark specks. Those hits fall back to a
+// viewer-facing normal, so thin/degenerate regions shade like the viewer's
+// smoothed normals instead.
+static void batchImplicitNormals(const CompiledSurface& cs,
+                                 const std::vector<Ray>& rays,
+                                 std::vector<Hit>& hits)
 {
     std::vector<unsigned> idx;
     for (size_t i = 0; i < hits.size(); ++i)
@@ -630,11 +645,18 @@ static void batchImplicitNormals(const CompiledSurface& cs, std::vector<Hit>& hi
     evalBatchRaw(cs.implicitSurf->F, 4, vars, unsigned(idx.size()) * 4, &res[0]);
     for (size_t j = 0; j < idx.size(); ++j)
     {
-        const Vec3 p = hits[idx[j]].pos;
+        const size_t i = idx[j];
+        const Vec3 p = hits[i].pos;
         const double h = 1e-6 * (1.0 + p.length());
         const double fx = res[j * 4 + 0];
         Vec3 g((res[j * 4 + 1] - fx) / h, (res[j * 4 + 2] - fx) / h, (res[j * 4 + 3] - fx) / h);
-        hits[idx[j]].normal = (g.length() > 1e-12) ? g.normalized() : Vec3(0, 0, 1);
+        const double gl = g.length();
+        // gl*h is the field change across the stencil: when it is at noise
+        // level (tangential/degenerate contact), the direction is meaningless.
+        if (!(gl > 1e-12) || gl * h < 1e-9)
+            hits[i].normal = -rays[i].d;   // viewer-facing fallback
+        else
+            hits[i].normal = g.normalized();
     }
 }
 
@@ -786,7 +808,12 @@ static void batchScanImplicit(const CompiledSurface& cs,
             {
                 St& s = st[active[condIdx[j]]];
                 const double c = cres[j];
-                if (std::isfinite(c) && c > 0.5)
+                // Accept per the mask: pass-roots need bit0, fail-roots bit1
+                // (the viewer draws both blocks by default).
+                const bool pass = std::isfinite(c) && c > 0.5;
+                const bool accept = pass ? ((cs.cndAccept & 1u) != 0)
+                                         : ((cs.cndAccept & 2u) != 0);
+                if (accept)
                     s.phase = PH_HIT;
                 else
                 {
@@ -807,7 +834,7 @@ static void batchScanImplicit(const CompiledSurface& cs,
             h.pos = rays[i].at(h.t);
             hits[i] = h;
         }
-    batchImplicitNormals(cs, hits);
+    batchImplicitNormals(cs, rays, hits);
 }
 
 // Batched Newton march of an unbounded implicit surface (no bound, no
@@ -961,7 +988,7 @@ static void batchNewtonImplicit(const CompiledSurface& cs,
             h.pos = rays[i].at(h.t);
             hits[i] = h;
         }
-    batchImplicitNormals(cs, hits);
+    batchImplicitNormals(cs, rays, hits);
 }
 
 // Batched sphere-trace march of parametric surfaces. Mirrors the former
@@ -1159,7 +1186,11 @@ static void batchTraceParametric(const CompiledSurface& cs,
             {
                 const size_t a = active[condIdx[j]];
                 const double c = cres[j];
-                if (std::isfinite(c) && c > 0.5)
+                // Accept per the mask (see batchScanImplicit).
+                const bool pass = std::isfinite(c) && c > 0.5;
+                const bool accept = pass ? ((cs.cndAccept & 1u) != 0)
+                                         : ((cs.cndAccept & 2u) != 0);
+                if (accept)
                 {
                     Hit hh;
                     hh.found = true; hh.t = st[a].t; hh.pos = rays[a].at(st[a].t);
@@ -1169,7 +1200,7 @@ static void batchTraceParametric(const CompiledSurface& cs,
                 }
                 else
                 {
-                    // Clipped by the CND: step forward and keep looking.
+                    // Rejected by the CND mask: step forward and keep looking.
                     st[a].t += std::max(st[a].dist + st[a].clipStep, st[a].clipStep);
                     if (st[a].t > st[a].tExit)
                         st[a].marching = false;
@@ -1333,7 +1364,16 @@ public:
                         if (cs.condition)
                             batchScanImplicit(cs, rays, hits, 600);
                         else if (cs.hasBound)
-                            batchScanImplicit(cs, rays, hits, 240);
+                        {
+                            // Target ~0.09 world units per step so thin sheets
+                            // cannot hide between samples (the old fixed 240
+                            // gave ~0.26 on large scenes and aliased their
+                            // thin rims); small scenes keep the base cost.
+                            int scanSteps = int(2.4 * cs.boundRadius / 0.09);
+                            if (scanSteps < 240) scanSteps = 240;
+                            if (scanSteps > 2048) scanSteps = 2048;
+                            batchScanImplicit(cs, rays, hits, scanSteps);
+                        }
                         else
                             batchNewtonImplicit(cs, rays, hits, implicitMaxSteps, implicitThreshold);
                     }
@@ -1467,6 +1507,7 @@ public:
             cs->hasBox = s.hasBox;
             cs->boxMin = Vec3(s.boxMin.x(), s.boxMin.y(), s.boxMin.z());
             cs->boxMax = Vec3(s.boxMax.x(), s.boxMax.y(), s.boxMax.z());
+            cs->cndAccept = s.cndAccept;
 
             if (s.kind == Surface::Implicit)
             {
@@ -1499,6 +1540,8 @@ public:
             const std::string shVars = "x,y,z,u,v,t";
             cs->shading.mode = s.shading.mode;
             cs->shading.flatColor = s.shading.flatColor;
+            cs->shading.hasBackColor = s.shading.hasBackColor;
+            cs->shading.backColor = s.shading.backColor;
             cs->shading.imageProjection = s.shading.imageProjection;
             cs->shading.flatMode = s.shading.flatMode;
             cs->shading.flatMinX = s.shading.flatMinX;
@@ -1582,16 +1625,18 @@ private:
         if (!best.found)
             return Vec3(background.r, background.g, background.b);
 
+        // Two-sided shading: determine facing BEFORE the albedo (Flat mode
+        // picks front/back colors like the viewer), then flip the normal
+        // toward the viewer for the lighting.
+        Vec3 V = (eyeVec() - best.pos).normalized();
+        const bool backFacing = best.normal.dot(V) < 0;
+
         // Albedo from the surface shading.
         const CompiledSurface& cs = *compiled[best.surface];
         Rgba albedo = cs.shading.eval(best.pos.x, best.pos.y, best.pos.z,
-                                      best.u, best.v, time);
+                                      best.u, best.v, time, backFacing);
 
-        // Two-sided lighting: make the normal face the viewer.
-        Vec3 N = best.normal;
-        Vec3 V = (eyeVec() - best.pos).normalized();
-        if (N.dot(V) < 0)
-            N = -N;
+        Vec3 N = backFacing ? -best.normal : best.normal;
 
         Vec3 color(0, 0, 0);
         for (size_t li = 0; li < lights.size(); ++li)

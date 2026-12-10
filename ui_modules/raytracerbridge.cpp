@@ -156,15 +156,23 @@ static raytracer::Shading componentShading(MathMod* viewer, uint component,
     }
     if (globalShading.mode != raytracer::Shading::Flat)
         return globalShading;
-    // Nothing procedural: the viewer draws with the component color.
+    // Nothing procedural: the viewer draws with the component color —
+    // frontcols on front faces, backcols on back faces.
     if (viewer)
     {
         const int c4 = int(component) * 4;
         if (c4 + 3 < 400)
+        {
             sh.flatColor = raytracer::Rgba{double(viewer->LocalScene.frontcols[c4]),
                                            double(viewer->LocalScene.frontcols[c4 + 1]),
                                            double(viewer->LocalScene.frontcols[c4 + 2]),
                                            double(viewer->LocalScene.frontcols[c4 + 3])};
+            sh.hasBackColor = true;
+            sh.backColor = raytracer::Rgba{double(viewer->LocalScene.backcols[c4]),
+                                           double(viewer->LocalScene.backcols[c4 + 1]),
+                                           double(viewer->LocalScene.backcols[c4 + 2]),
+                                           double(viewer->LocalScene.backcols[c4 + 3])};
+        }
     }
     return sh;
 }
@@ -265,6 +273,11 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             s.condition = is.cnd;
             s.shading = componentShading(viewer, i, shading, true,
                                          hasMeshBounds, meshMin, meshMax);
+            // Mirror the viewer's CND triangle-block toggles (both blocks are
+            // drawn by default).
+            if (viewer)
+                s.cndAccept = static_cast<unsigned char>((viewer->LocalScene.cndoptions[0] ? 1 : 0)
+                                          | (viewer->LocalScene.cndoptions[1] ? 2 : 0));
 
             if (hasMeshBounds)
             {
@@ -336,6 +349,10 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             s.condition = ps.cnd;
             s.shading = componentShading(viewer, i, shading, false,
                                          false, QVector3D(), QVector3D());
+            // Mirror the viewer's CND triangle-block toggles.
+            if (viewer)
+                s.cndAccept = static_cast<unsigned char>((viewer->LocalScene.cndoptions[0] ? 1 : 0)
+                                          | (viewer->LocalScene.cndoptions[1] ? 2 : 0));
             rt.addSurface(s);
             ++surfaceCount;
         }
