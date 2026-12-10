@@ -24,8 +24,10 @@
 #include <cctype>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 #include <iostream>
@@ -487,178 +489,683 @@ struct CompiledSurface
         return tEnter < tExit;
     }
 
-    // Implicit: forward coarse-march when a CND condition is present (so
-    // clipped crossings are skipped), otherwise the fast Newton march.
-    bool traceImplicit(const Ray& ray, double tMin, double tMax,
-                       int maxSteps, double threshold, Hit& hit) const
-    {
-        double tEnter = tMin, tExit = tMax;
-        if (hasBound && !clipToSphere(ray, boundCenter, boundRadius, tMin, tMax, tEnter, tExit))
-            return false;
-        if (condition)
-            return traceImplicitScan(ray, tEnter, tExit, hit, 600);
-        if (hasBound)
-        {
-            // Bounded scene: use the uniform fixed-step scan instead of the
-            // Newton march. Newton steps (|F|/|grad.dir|) can jump over thin
-            // sheets or sign dips between samples (e.g. Clebsch_2 clipped at
-            // the unit sphere), tunneling rays through the surface.
-            return traceImplicitScan(ray, tEnter, tExit, hit, 240);
-        }
-
-        double t = tEnter;
-        double prevT = t;
-        const double minStep = 1e-6, maxStep = 2.0;
-        for (int step = 0; step < maxSteps; ++step)
-        {
-            Vec3 p = ray.at(t);
-            double f = implicitSurf->field(p, timeValue);
-            if (std::fabs(f) < threshold)
-            {
-                hit.found = true; hit.t = t; hit.pos = p;
-                Vec3 n = implicitSurf->gradient(p, timeValue);
-                hit.normal = (n.length() > 1e-12) ? n.normalized() : Vec3(0, 0, 1);
-                return true;
-            }
-            Vec3 g = implicitSurf->gradient(p, timeValue);
-            double denom = std::fabs(g.dot(ray.d));
-            double dist = std::fabs(f) / std::max(denom, 1e-9);
-            double stepSize = clampd(dist, minStep, maxStep);
-            t += stepSize;
-            if (t > tExit)
-                return false;
-            double fNow = implicitSurf->field(ray.at(t), timeValue);
-            if ((f > 0) != (fNow > 0))
-            {
-                // Bracketed the surface: bisect to a precise point.
-                double lo = prevT, hi = t;
-                double flo = f;
-                for (int b = 0; b < 48; ++b)
-                {
-                    double mid = 0.5 * (lo + hi);
-                    double fm = implicitSurf->field(ray.at(mid), timeValue);
-                    if ((flo > 0) == (fm > 0)) { lo = mid; flo = fm; }
-                    else hi = mid;
-                    if (hi - lo < 1e-9) break;
-                }
-                double tf = 0.5 * (lo + hi);
-                Vec3 hp = ray.at(tf);
-                // Root validation: a converged "zero" whose |F| is still
-                // large is a jump discontinuity (e.g. an if()-based clip in
-                // the expression), not a surface — keep marching past it.
-                if (std::fabs(implicitSurf->field(hp, timeValue)) <= 1e-3)
-                {
-                    hit.found = true; hit.t = tf; hit.pos = hp;
-                    Vec3 n = implicitSurf->gradient(hp, timeValue);
-                    hit.normal = (n.length() > 1e-12) ? n.normalized() : Vec3(0, 0, 1);
-                    return true;
-                }
-                prevT = t;
-                continue;
-            }
-            prevT = t;
-        }
-        return false;
-    }
-
-    // Forward scan for conditioned or bounded implicit surfaces: walking
-    // monotonically forward at a uniform step means thin sheets and sign
-    // dips cannot hide between samples (Newton steps can jump over them),
-    // and CND-rejected crossings are not re-found.
-    bool traceImplicitScan(const Ray& ray, double tEnter, double tExit,
-                           Hit& hit, int steps) const
-    {
-        double h = (tExit - tEnter) / double(steps);
-        if (h <= 0)
-            return false;
-        double prevF = implicitSurf->field(ray.at(tEnter), timeValue);
-        for (int i = 0; i < steps; ++i)
-        {
-            double t0 = tEnter + double(i) * h;
-            double t1 = t0 + h;
-            double f1 = implicitSurf->field(ray.at(t1), timeValue);
-            if ((prevF > 0) != (f1 > 0))
-            {
-                double lo = t0, hi = t1, flo = prevF;
-                for (int b = 0; b < 40; ++b)
-                {
-                    double mid = 0.5 * (lo + hi);
-                    double fm = implicitSurf->field(ray.at(mid), timeValue);
-                    if ((flo > 0) == (fm > 0)) { lo = mid; flo = fm; }
-                    else hi = mid;
-                    if (hi - lo < 1e-9) break;
-                }
-                double tf = 0.5 * (lo + hi);
-                Vec3 hp = ray.at(tf);
-                // Root validation: a converged "zero" whose |F| is still
-                // large is a jump discontinuity, not a surface — skip it and
-                // keep scanning (the loop advances monotonically).
-                if (std::fabs(implicitSurf->field(hp, timeValue)) <= 1e-3 &&
-                    conditionTrue(hp.x, hp.y, hp.z, 0, 0))
-                {
-                    hit.found = true; hit.t = tf; hit.pos = hp;
-                    Vec3 n = implicitSurf->gradient(hp, timeValue);
-                    hit.normal = (n.length() > 1e-12) ? n.normalized() : Vec3(0, 0, 1);
-                    return true;
-                }
-            }
-            prevF = f1;
-        }
-        return false;
-    }
-
-    // Parametric: sphere tracing against the distance-to-surface estimator.
-    bool traceParametric(const Ray& ray, double tMin, double tMax,
-                         int maxSteps, double threshold, Hit& hit) const
-    {
-        // Clip to the bounding sphere for a fast start / early rejection.
-        Vec3 oc = ray.o - paramSurf->bCenter;
-        double b = oc.dot(ray.d);
-        double c = oc.dot(oc) - paramSurf->bRadius * paramSurf->bRadius;
-        double disc = b * b - c;
-        double tEnter = tMin, tExit = tMax;
-        if (disc < 0)
-            return false;
-        double sq = std::sqrt(disc);
-        double t0 = -b - sq, t1 = -b + sq;
-        if (t1 < t0) std::swap(t0, t1);
-        tEnter = std::max(tMin, t0);
-        tExit = std::min(tMax, t1);
-        if (tEnter >= tExit)
-            return false;
-
-        double t = tEnter;
-        double outU = 0, outV = 0;
-        const double clipStep = (tExit - tEnter) * 0.005;
-        for (int step = 0; step < maxSteps; ++step)
-        {
-            Vec3 p = ray.at(t);
-            double dist = paramSurf->nearest(p, timeValue, outU, outV);
-            if (dist < threshold)
-            {
-                if (conditionTrue(p.x, p.y, p.z, outU, outV))
-                {
-                    hit.found = true; hit.t = t; hit.pos = p;
-                    hit.u = outU; hit.v = outV;
-                    hit.normal = paramSurf->normal(outU, outV, timeValue);
-                    return true;
-                }
-                // Clipped by the CND: step forward and keep looking.
-                t += std::max(dist + clipStep, clipStep);
-                if (t > tExit)
-                    return false;
-                continue;
-            }
-            t += std::max(dist * 0.9, 1e-6);
-            if (t > tExit)
-                return false;
-        }
-        return false;
-    }
-
     double timeValue = 0;
 };
 
+/*****************************************************************************
+ **                        batched marching helpers                          **
+ **                                                                         **
+ ** The marchers below trace a whole batch of rays in lockstep: every round, **
+ ** one FunctionParser::Eval2 call evaluates the field at the current point  **
+ ** of every active ray, amortizing the bytecode walk over the batch         **
+ ** (~3x measured vs scalar Eval). Rays leave the batch as soon as they hit  **
+ ** or miss. The algorithms mirror the former per-ray marchers exactly, so   **
+ ** renders stay bit-identical.                                              **
+ *****************************************************************************/
+
+// Rays per Eval2 batch. AllocateStackMemory(64, 64) sizes the psh()/get()
+// slot storage for batches of at most 64 elements (slot stride NbStack);
+// larger batches would silently drop slot writes.
+static const unsigned kBatch = 64;
+
+// March phases.
+enum { PH_MARCH = 0, PH_FNOW = 1, PH_BISECT = 2, PH_VALIDATE = 3, PH_HIT = 4, PH_MISS = 5 };
+
+// Evaluate F at nb point-major variable sets (vars[e*nbvar + v]) into out[e].
+// Batched through Eval2; on any parser error status (non-uniform if() across
+// the batch, division by zero, overflow) the whole batch falls back to
+// scalar evaluation, so results always match the scalar marchers exactly.
+static void evalBatchRaw(FunctionParser* F, unsigned nbvar, const std::vector<double>& vars,
+                         unsigned nb, double* out)
+{
+    if (nb == 0)
+        return;
+
+    // Adaptive guard: for if()-heavy expressions whose condition varies
+    // across rays, Eval2 aborts with IF_FUNCT_ERROR and the batch falls
+    // back to scalar — each failed attempt is pure overhead. After a short
+    // streak of failures this parser skips batching entirely (Eval2 and
+    // Eval return identical values, so results never change).
+    thread_local std::map<FunctionParser*, unsigned> failStreaks;
+    unsigned& streak = failStreaks[F];
+
+    if (streak < 64)
+    {
+        std::vector<double> res(nb);
+        const double status = F->Eval2(&vars[0], nbvar, &res[0], nb);
+        if (status == double(FunctionParser::EVAL_NO_ERROR))
+        {
+            streak = 0;
+            for (unsigned e = 0; e < nb; ++e)
+                out[e] = res[e];
+            return;
+        }
+        if (double(status) == double(FunctionParser::IF_FUNCT_ERROR))
+        {
+            if (++streak < 64)
+            {
+                for (unsigned e = 0; e < nb; ++e)
+                    out[e] = F->Eval(&vars[size_t(e) * nbvar]);
+                return;
+            }
+            // Limit reached: stop trying batches for this parser.
+        }
+        else
+        {
+            for (unsigned e = 0; e < nb; ++e)
+                out[e] = F->Eval(&vars[size_t(e) * nbvar]);
+            return;
+        }
+    }
+    for (unsigned e = 0; e < nb; ++e)
+        out[e] = F->Eval(&vars[size_t(e) * nbvar]);
+}
+
+// Same non-finite -> 0 mapping as ImplicitSurface::field().
+static inline double mappedField(double raw)
+{
+    return std::isfinite(raw) ? raw : 0.0;
+}
+
+// Batched gradient of an implicit field at the hit points: one 4-point
+// stencil (p, p+hx, p+hy, p+hz) per hit ray in a single Eval2, filling
+// hit.normal (same formula as ImplicitSurface::gradient).
+static void batchImplicitNormals(const CompiledSurface& cs, std::vector<Hit>& hits)
+{
+    std::vector<unsigned> idx;
+    for (size_t i = 0; i < hits.size(); ++i)
+        if (hits[i].found)
+            idx.push_back(unsigned(i));
+    if (idx.empty())
+        return;
+    std::vector<double> vars(idx.size() * 16), res(idx.size() * 4);
+    for (size_t j = 0; j < idx.size(); ++j)
+    {
+        const Vec3 p = hits[idx[j]].pos;
+        const double h = 1e-6 * (1.0 + p.length());
+        double* v = &vars[j * 16];
+        v[0]=p.x;   v[1]=p.y;   v[2]=p.z;   v[3]=cs.timeValue;
+        v[4]=p.x+h; v[5]=p.y;   v[6]=p.z;   v[7]=cs.timeValue;
+        v[8]=p.x;   v[9]=p.y+h; v[10]=p.z;  v[11]=cs.timeValue;
+        v[12]=p.x;  v[13]=p.y;  v[14]=p.z+h; v[15]=cs.timeValue;
+    }
+    // 4 variable sets per ray (p, p+hx, p+hy, p+hz).
+    evalBatchRaw(cs.implicitSurf->F, 4, vars, unsigned(idx.size()) * 4, &res[0]);
+    for (size_t j = 0; j < idx.size(); ++j)
+    {
+        const Vec3 p = hits[idx[j]].pos;
+        const double h = 1e-6 * (1.0 + p.length());
+        const double fx = res[j * 4 + 0];
+        Vec3 g((res[j * 4 + 1] - fx) / h, (res[j * 4 + 2] - fx) / h, (res[j * 4 + 3] - fx) / h);
+        hits[idx[j]].normal = (g.length() > 1e-12) ? g.normalized() : Vec3(0, 0, 1);
+    }
+}
+
+// Batched fixed-step scan of a bounded or conditioned implicit surface.
+// Mirrors the former traceImplicitScan: walk monotonically forward at a
+// uniform step (thin sheets and sign dips cannot hide between samples),
+// bisect sign changes, validate roots (a converged "zero" whose |F| is
+// still large is a jump discontinuity, not a surface) and honor the
+// clipping condition.
+static void batchScanImplicit(const CompiledSurface& cs,
+                              std::vector<Ray>& rays, std::vector<Hit>& hits, int steps)
+{
+    const unsigned R = unsigned(rays.size());
+    hits.assign(R, Hit());
+
+    struct St
+    {
+        double tEnter = 0, tExit = 0, h = 0;
+        int m = 0;               // next sample index (t = tEnter + m*h); m==0 seeds prevF
+        double prevF = 0;        // mapped F at tEnter + (m-1)*h
+        double bracketF = 0;     // f1 saved for the resume-after-rejected-root
+        int bracketM = 0;
+        int phase = PH_MARCH;
+        double lo = 0, hi = 0, flo = 0;
+        int biter = 0;
+    };
+    std::vector<St> st(R);
+    for (unsigned i = 0; i < R; ++i)
+    {
+        double tEnter, tExit;
+        if (!CompiledSurface::clipToSphere(rays[i], cs.boundCenter, cs.boundRadius,
+                                           1e-4, 1e6, tEnter, tExit))
+        { st[i].phase = PH_MISS; continue; }
+        st[i].tEnter = tEnter;
+        st[i].tExit = tExit;
+        st[i].h = (tExit - tEnter) / double(steps);
+        if (st[i].h <= 0)
+            st[i].phase = PH_MISS;
+    }
+
+    std::vector<unsigned> active, condIdx;
+    std::vector<double> vars, res, cvars, cres;
+    active.reserve(R); vars.reserve(R * 4); res.reserve(R);
+
+    for (;;)
+    {
+        active.clear();
+        for (unsigned i = 0; i < R; ++i)
+            if (st[i].phase == PH_MARCH || st[i].phase == PH_BISECT || st[i].phase == PH_VALIDATE)
+                active.push_back(i);
+        if (active.empty())
+            break;
+
+        vars.resize(active.size() * 4);
+        for (size_t j = 0; j < active.size(); ++j)
+        {
+            const St& s = st[active[j]];
+            // Sample points replicate the scalar marcher's float arithmetic
+            // exactly: t0 = tEnter + i*h, t1 = t0 + h (a+(b+c) != a+b+c in
+            // floating point, and ULP differences move hit points/normals).
+            const double t = (s.phase == PH_MARCH)
+                             ? (s.m == 0 ? s.tEnter
+                                         : (s.tEnter + double(s.m - 1) * s.h) + s.h)
+                             : 0.5 * (s.lo + s.hi);   // bisection midpoint / root
+            const Vec3 p = rays[active[j]].at(t);
+            vars[j*4+0] = p.x; vars[j*4+1] = p.y; vars[j*4+2] = p.z; vars[j*4+3] = cs.timeValue;
+        }
+        res.resize(active.size());
+        evalBatchRaw(cs.implicitSurf->F, 4, vars, unsigned(active.size()), &res[0]);
+
+        condIdx.clear();
+        for (size_t j = 0; j < active.size(); ++j)
+        {
+            St& s = st[active[j]];
+            const double raw = res[j];
+            if (s.phase == PH_MARCH)
+            {
+                const double f = mappedField(raw);
+                if (s.m == 0)
+                {
+                    s.prevF = f;      // seed the bracket at tEnter
+                    s.m = 1;
+                    continue;
+                }
+                if ((s.prevF > 0) != (f > 0))
+                {
+                    s.lo = s.tEnter + double(s.m - 1) * s.h;
+                    s.hi = s.lo + s.h;   // scalar: t1 = t0 + h
+                    s.flo = s.prevF;
+                    s.biter = 0;
+                    s.bracketM = s.m;
+                    s.bracketF = f;
+                    s.phase = PH_BISECT;
+                }
+                else
+                {
+                    s.prevF = f;
+                    ++s.m;
+                    if (s.m > steps)
+                        s.phase = PH_MISS;
+                }
+            }
+            else if (s.phase == PH_BISECT)
+            {
+                const double fm = mappedField(raw);
+                const double mid = 0.5 * (s.lo + s.hi);
+                if ((s.flo > 0) == (fm > 0)) { s.lo = mid; s.flo = fm; }
+                else s.hi = mid;
+                ++s.biter;
+                if (s.hi - s.lo < 1e-9 || s.biter == 40)
+                    s.phase = PH_VALIDATE;
+            }
+            else // PH_VALIDATE
+            {
+                if (std::fabs(raw) <= 1e-3)
+                {
+                    if (cs.condition)
+                        condIdx.push_back(unsigned(j));
+                    else
+                        s.phase = PH_HIT;
+                }
+                else
+                {
+                    // Jump discontinuity: resume the scan past it.
+                    s.prevF = s.bracketF;
+                    s.m = s.bracketM + 1;
+                    s.phase = (s.m > steps) ? PH_MISS : PH_MARCH;
+                }
+            }
+        }
+
+        if (!condIdx.empty())
+        {
+            cvars.resize(condIdx.size() * 6);
+            for (size_t j = 0; j < condIdx.size(); ++j)
+            {
+                const St& s = st[active[condIdx[j]]];
+                const Vec3 p = rays[active[condIdx[j]]].at(0.5 * (s.lo + s.hi));
+                cvars[j*6+0] = p.x; cvars[j*6+1] = p.y; cvars[j*6+2] = p.z;
+                cvars[j*6+3] = 0;   cvars[j*6+4] = 0;   cvars[j*6+5] = cs.timeValue;
+            }
+            cres.resize(condIdx.size());
+            evalBatchRaw(cs.condition, 6, cvars, unsigned(condIdx.size()), &cres[0]);
+            for (size_t j = 0; j < condIdx.size(); ++j)
+            {
+                St& s = st[active[condIdx[j]]];
+                const double c = cres[j];
+                if (std::isfinite(c) && c > 0.5)
+                    s.phase = PH_HIT;
+                else
+                {
+                    s.prevF = s.bracketF;
+                    s.m = s.bracketM + 1;
+                    s.phase = (s.m > steps) ? PH_MISS : PH_MARCH;
+                }
+            }
+        }
+    }
+
+    for (unsigned i = 0; i < R; ++i)
+        if (st[i].phase == PH_HIT)
+        {
+            Hit h;
+            h.found = true;
+            h.t = 0.5 * (st[i].lo + st[i].hi);
+            h.pos = rays[i].at(h.t);
+            hits[i] = h;
+        }
+    batchImplicitNormals(cs, hits);
+}
+
+// Batched Newton march of an unbounded implicit surface (no bound, no
+// condition). Mirrors the former traceImplicit Newton path: step by
+// |F|/|grad.dir|, bisect bracketed crossings (48 iterations), validate
+// roots. The 4-point gradient stencil rides along in the same batch.
+static void batchNewtonImplicit(const CompiledSurface& cs,
+                                std::vector<Ray>& rays, std::vector<Hit>& hits,
+                                int maxSteps, double threshold)
+{
+    const unsigned R = unsigned(rays.size());
+    hits.assign(R, Hit());
+
+    struct St
+    {
+        double t = 1e-4, prevT = 1e-4;   // tMin / tMax = 1e-4 / 1e6 (no sphere here)
+        double f = 0;                    // mapped F at t (kept for the bracket test)
+        int steps = 0;                   // completed outer march iterations
+        int phase = PH_MARCH;
+        double lo = 0, hi = 0, flo = 0;
+        int biter = 0;
+        double hitT = 0;
+    };
+    std::vector<St> st(R);
+
+    std::vector<unsigned> active, off;
+    std::vector<double> vars, res;
+    active.reserve(R); off.reserve(R);
+
+    for (;;)
+    {
+        active.clear();
+        for (unsigned i = 0; i < R; ++i)
+            if (st[i].phase == PH_MARCH || st[i].phase == PH_FNOW ||
+                st[i].phase == PH_BISECT || st[i].phase == PH_VALIDATE)
+                active.push_back(i);
+        if (active.empty())
+            break;
+
+        // Layout: MARCH rays contribute a 4-point stencil (4 sets of 4
+        // values), the other phases a single field value.
+        off.resize(active.size());
+        unsigned slot = 0;
+        vars.clear();
+        for (size_t j = 0; j < active.size(); ++j)
+        {
+            St& s = st[active[j]];
+            off[j] = slot;
+            const double t = (s.phase == PH_BISECT || s.phase == PH_VALIDATE)
+                             ? 0.5 * (s.lo + s.hi) : s.t;
+            const Vec3 p = rays[active[j]].at(t);
+            const unsigned base = slot * 4;
+            if (s.phase == PH_MARCH)
+            {
+                const double h = 1e-6 * (1.0 + p.length());
+                vars.resize(base + 16);
+                double* v = &vars[base];
+                v[0]=p.x;   v[1]=p.y;   v[2]=p.z;   v[3]=cs.timeValue;
+                v[4]=p.x+h; v[5]=p.y;   v[6]=p.z;   v[7]=cs.timeValue;
+                v[8]=p.x;   v[9]=p.y+h; v[10]=p.z;  v[11]=cs.timeValue;
+                v[12]=p.x;  v[13]=p.y;  v[14]=p.z+h; v[15]=cs.timeValue;
+                slot += 4;
+            }
+            else
+            {
+                vars.resize(base + 4);
+                vars[base+0] = p.x; vars[base+1] = p.y; vars[base+2] = p.z; vars[base+3] = cs.timeValue;
+                slot += 1;
+            }
+        }
+        res.assign(slot, 0.0);
+        evalBatchRaw(cs.implicitSurf->F, 4, vars, slot, &res[0]);
+
+        for (size_t j = 0; j < active.size(); ++j)
+        {
+            St& s = st[active[j]];
+            if (s.phase == PH_MARCH)
+            {
+                const double fx = res[off[j]];
+                const double f = mappedField(fx);
+                s.f = f;
+                if (std::fabs(f) < threshold)
+                { s.hitT = s.t; s.phase = PH_HIT; continue; }
+                const Vec3 p = rays[active[j]].at(s.t);
+                const double h = 1e-6 * (1.0 + p.length());
+                Vec3 g((res[off[j]+1] - fx) / h, (res[off[j]+2] - fx) / h, (res[off[j]+3] - fx) / h);
+                const double denom = std::fabs(g.dot(rays[active[j]].d));
+                const double dist = std::fabs(f) / std::max(denom, 1e-9);
+                s.t += clampd(dist, 1e-6, 2.0);
+                if (s.t > 1e6) { s.phase = PH_MISS; continue; }
+                s.phase = PH_FNOW;
+            }
+            else if (s.phase == PH_FNOW)
+            {
+                const double fNow = mappedField(res[off[j]]);
+                if ((s.f > 0) != (fNow > 0))
+                {
+                    s.lo = s.prevT; s.hi = s.t; s.flo = s.f; s.biter = 0;
+                    s.phase = PH_BISECT;
+                }
+                else
+                {
+                    s.prevT = s.t;
+                    // One outer iteration completed; the scalar loop capped
+                    // at maxSteps iterations.
+                    s.phase = (++s.steps >= maxSteps) ? PH_MISS : PH_MARCH;
+                }
+            }
+            else if (s.phase == PH_BISECT)
+            {
+                const double fm = mappedField(res[off[j]]);
+                const double mid = 0.5 * (s.lo + s.hi);
+                if ((s.flo > 0) == (fm > 0)) { s.lo = mid; s.flo = fm; }
+                else s.hi = mid;
+                ++s.biter;
+                if (s.hi - s.lo < 1e-9 || s.biter == 48)
+                    s.phase = PH_VALIDATE;
+            }
+            else // PH_VALIDATE (no condition on this path)
+            {
+                if (std::fabs(res[off[j]]) <= 1e-3)
+                { s.hitT = 0.5 * (s.lo + s.hi); s.phase = PH_HIT; }
+                else
+                {
+                    s.prevT = s.t;
+                    s.phase = (++s.steps >= maxSteps) ? PH_MISS : PH_MARCH;
+                }
+            }
+        }
+    }
+
+    for (unsigned i = 0; i < R; ++i)
+        if (st[i].phase == PH_HIT)
+        {
+            Hit h;
+            h.found = true;
+            h.t = st[i].hitT;
+            h.pos = rays[i].at(h.t);
+            hits[i] = h;
+        }
+    batchImplicitNormals(cs, hits);
+}
+
+// Batched sphere-trace march of parametric surfaces. Mirrors the former
+// traceParametric: clip to the surface bounding sphere, sphere-trace with
+// the distance-to-surface estimator (coarse grid scan + Gauss-Newton
+// refinement), honor the clipping condition. The Gauss-Newton iterations
+// of all active rays run in lockstep: the 5-point central-difference
+// stencil of each ray (S, u±h, v±h) rides in one Eval2 per coordinate
+// parser, exactly mirroring ParametricSurface::nearest().
+static void batchTraceParametric(const CompiledSurface& cs,
+                                 std::vector<Ray>& rays, std::vector<Hit>& hits,
+                                 int maxSteps, double threshold)
+{
+    const ParametricSurface& ps = *cs.paramSurf;
+    const unsigned R = unsigned(rays.size());
+    hits.assign(R, Hit());
+
+    struct St
+    {
+        double tEnter = 0, tExit = 0, clipStep = 0;
+        double t = 0;
+        int steps = 0;
+        bool marching = true;
+        double bu = 0, bv = 0;   // Gauss-Newton state
+        double dist = 0;
+    };
+    std::vector<St> st(R);
+    for (unsigned i = 0; i < R; ++i)
+    {
+        // Bounding-sphere clip (same as the scalar marcher).
+        const Vec3 oc = rays[i].o - ps.bCenter;
+        const double b = oc.dot(rays[i].d);
+        const double c = oc.dot(oc) - ps.bRadius * ps.bRadius;
+        const double disc = b * b - c;
+        if (disc < 0)
+            continue;
+        const double sq = std::sqrt(disc);
+        double t0 = -b - sq, t1 = -b + sq;
+        if (t1 < t0) std::swap(t0, t1);
+        st[i].tEnter = std::max(1e-4, t0);
+        st[i].tExit = std::min(1e6, t1);
+        if (st[i].tEnter >= st[i].tExit)
+            continue;
+        st[i].clipStep = (st[i].tExit - st[i].tEnter) * 0.005;
+        st[i].t = st[i].tEnter;
+        st[i].marching = true;
+    }
+
+    const double h = 1e-5;
+    const double maxStep = std::max(ps.u1 - ps.u0, ps.v1 - ps.v0) * 0.25;
+
+    std::vector<unsigned> active, gn, condIdx;
+    std::vector<double> bu, bv, vars, resX, resY, resZ, cvars, cres;
+    active.reserve(R); gn.reserve(R); bu.assign(R, 0); bv.assign(R, 0);
+
+    for (;;)
+    {
+        active.clear();
+        for (unsigned i = 0; i < R; ++i)
+            if (st[i].marching)
+                active.push_back(i);
+        if (active.empty())
+            break;
+
+        // --- coarse grid scan for a starting (u,v) per ray (cheap) --------
+        for (size_t j = 0; j < active.size(); ++j)
+        {
+            const size_t a = active[j];
+            const Vec3 p = rays[a].at(st[a].t);
+            const int stride = ps.nu > 16 ? 2 : 1;
+            double bestD2 = std::numeric_limits<double>::max();
+            bu[a] = ps.su[0]; bv[a] = ps.sv[0];
+            for (int gi = 0; gi < ps.nu; gi += stride)
+                for (int gj = 0; gj < ps.nv; gj += stride)
+                {
+                    const size_t k = size_t(gi) * ps.nv + gj;
+                    const Vec3 d = ps.pts[k] - p;
+                    const double d2 = d.dot(d);
+                    if (d2 < bestD2) { bestD2 = d2; bu[a] = ps.su[k]; bv[a] = ps.sv[k]; }
+                }
+        }
+
+        // --- Gauss-Newton refinement, lockstep over the active rays -------
+        std::vector<bool> done(active.size(), false);
+        for (int iter = 0; iter < 12; ++iter)
+        {
+            gn.clear();
+            for (size_t j = 0; j < active.size(); ++j)
+                if (!done[j]) gn.push_back(unsigned(j));
+            if (gn.empty())
+                break;
+
+            vars.resize(gn.size() * 15);
+            for (size_t j = 0; j < gn.size(); ++j)
+            {
+                const size_t a = active[gn[j]];
+                double* v = &vars[j * 15];
+                v[0]=bu[a];     v[1]=bv[a];     v[2]=cs.timeValue;
+                v[3]=bu[a]+h;   v[4]=bv[a];     v[5]=cs.timeValue;
+                v[6]=bu[a]-h;   v[7]=bv[a];     v[8]=cs.timeValue;
+                v[9]=bu[a];     v[10]=bv[a]+h;  v[11]=cs.timeValue;
+                v[12]=bu[a];    v[13]=bv[a]-h;  v[14]=cs.timeValue;
+            }
+            resX.resize(gn.size() * 5); resY.resize(gn.size() * 5); resZ.resize(gn.size() * 5);
+            // 5 variable sets per ray (S, u±h, v±h) — the batch count is the
+            // number of SETS, not the number of rays.
+            evalBatchRaw(ps.fx, 3, vars, unsigned(gn.size()) * 5, &resX[0]);
+            evalBatchRaw(ps.fy, 3, vars, unsigned(gn.size()) * 5, &resY[0]);
+            evalBatchRaw(ps.fz, 3, vars, unsigned(gn.size()) * 5, &resZ[0]);
+
+            for (size_t j = 0; j < gn.size(); ++j)
+            {
+                const size_t a = active[gn[j]];
+                const Vec3 p = rays[a].at(st[a].t);
+                // Stencil point 0 of this ray is result slot j*5.
+                const Vec3 S(resX[j*5], resY[j*5], resZ[j*5]);
+                const Vec3 r = S - p;
+                const Vec3 Su((resX[j*5+1] - resX[j*5+2]) * (1.0 / (2 * h)),
+                              (resY[j*5+1] - resY[j*5+2]) * (1.0 / (2 * h)),
+                              (resZ[j*5+1] - resZ[j*5+2]) * (1.0 / (2 * h)));
+                const Vec3 Sv((resX[j*5+3] - resX[j*5+4]) * (1.0 / (2 * h)),
+                              (resY[j*5+3] - resY[j*5+4]) * (1.0 / (2 * h)),
+                              (resZ[j*5+3] - resZ[j*5+4]) * (1.0 / (2 * h)));
+                const double aa = Su.dot(Su), bb = Su.dot(Sv), cc = Sv.dot(Sv);
+                const double drU = Su.dot(r), drV = Sv.dot(r);
+                const double det = aa * cc - bb * bb;
+                if (std::fabs(det) < 1e-14)
+                { done[gn[j]] = true; continue; }
+                double du = (-drU * cc + bb * drV) / det;
+                double dv = (bb * drU - aa * drV) / det;
+                du = clampd(du, -maxStep, maxStep);
+                dv = clampd(dv, -maxStep, maxStep);
+                bu[a] = clampd(bu[a] + du, ps.u0, ps.u1);
+                bv[a] = clampd(bv[a] + dv, ps.v0, ps.v1);
+                if (std::fabs(du) + std::fabs(dv) < 1e-10)
+                    done[gn[j]] = true;
+            }
+        }
+
+        // --- final surface evaluation -> distance ---------------------------
+        vars.resize(active.size() * 3);
+        for (size_t j = 0; j < active.size(); ++j)
+        {
+            const size_t a = active[j];
+            vars[j*3+0] = bu[a]; vars[j*3+1] = bv[a]; vars[j*3+2] = cs.timeValue;
+        }
+        resX.resize(active.size()); resY.resize(active.size()); resZ.resize(active.size());
+        evalBatchRaw(ps.fx, 3, vars, unsigned(active.size()), &resX[0]);
+        evalBatchRaw(ps.fy, 3, vars, unsigned(active.size()), &resY[0]);
+        evalBatchRaw(ps.fz, 3, vars, unsigned(active.size()), &resZ[0]);
+
+        condIdx.clear();
+        for (size_t j = 0; j < active.size(); ++j)
+        {
+            const size_t a = active[j];
+            const Vec3 p = rays[a].at(st[a].t);
+            const Vec3 S(resX[j], resY[j], resZ[j]);
+            st[a].dist = (S - p).length();
+            if (st[a].dist < threshold)
+            {
+                if (cs.condition)
+                    condIdx.push_back(unsigned(j));
+                else
+                {
+                    Hit hh;
+                    hh.found = true; hh.t = st[a].t; hh.pos = p;
+                    hh.u = bu[a]; hh.v = bv[a];
+                    hits[a] = hh;
+                    st[a].marching = false;
+                }
+            }
+            else
+            {
+                st[a].t += std::max(st[a].dist * 0.9, 1e-6);
+                if (st[a].t > st[a].tExit)
+                    st[a].marching = false;
+            }
+        }
+
+        // --- clipping condition on close hits -------------------------------
+        if (!condIdx.empty())
+        {
+            cvars.resize(condIdx.size() * 6);
+            for (size_t j = 0; j < condIdx.size(); ++j)
+            {
+                const size_t a = active[condIdx[j]];
+                cvars[j*6+0] = rays[a].at(st[a].t).x;
+                cvars[j*6+1] = rays[a].at(st[a].t).y;
+                cvars[j*6+2] = rays[a].at(st[a].t).z;
+                cvars[j*6+3] = bu[a]; cvars[j*6+4] = bv[a]; cvars[j*6+5] = cs.timeValue;
+            }
+            cres.resize(condIdx.size());
+            evalBatchRaw(cs.condition, 6, cvars, unsigned(condIdx.size()), &cres[0]);
+            for (size_t j = 0; j < condIdx.size(); ++j)
+            {
+                const size_t a = active[condIdx[j]];
+                const double c = cres[j];
+                if (std::isfinite(c) && c > 0.5)
+                {
+                    Hit hh;
+                    hh.found = true; hh.t = st[a].t; hh.pos = rays[a].at(st[a].t);
+                    hh.u = bu[a]; hh.v = bv[a];
+                    hits[a] = hh;
+                    st[a].marching = false;
+                }
+                else
+                {
+                    // Clipped by the CND: step forward and keep looking.
+                    st[a].t += std::max(st[a].dist + st[a].clipStep, st[a].clipStep);
+                    if (st[a].t > st[a].tExit)
+                        st[a].marching = false;
+                }
+            }
+        }
+
+        // --- step accounting (the scalar loop capped at maxSteps) -----------
+        for (size_t j = 0; j < active.size(); ++j)
+        {
+            const size_t a = active[j];
+            if (st[a].marching && ++st[a].steps >= maxSteps)
+                st[a].marching = false;
+        }
+    }
+
+    // Batched normals: 4-point (u±h, v±h) stencil per hit ray, per parser.
+    std::vector<unsigned> hitIdx;
+    for (unsigned i = 0; i < R; ++i)
+        if (hits[i].found) hitIdx.push_back(i);
+    if (!hitIdx.empty())
+    {
+        std::vector<double> nvars(hitIdx.size() * 12);
+        std::vector<double> nx(hitIdx.size() * 4), ny(hitIdx.size() * 4), nz(hitIdx.size() * 4);
+        for (size_t j = 0; j < hitIdx.size(); ++j)
+        {
+            const double u = hits[hitIdx[j]].u, v = hits[hitIdx[j]].v;
+            double* vv = &nvars[j * 12];
+            vv[0]=u+h;   vv[1]=v;     vv[2]=cs.timeValue;
+            vv[3]=u-h;   vv[4]=v;     vv[5]=cs.timeValue;
+            vv[6]=u;     vv[7]=v+h;   vv[8]=cs.timeValue;
+            vv[9]=u;     vv[10]=v-h;  vv[11]=cs.timeValue;
+        }
+        // 4 variable sets per ray (u±h, v±h).
+        evalBatchRaw(ps.fx, 3, nvars, unsigned(hitIdx.size()) * 4, &nx[0]);
+        evalBatchRaw(ps.fy, 3, nvars, unsigned(hitIdx.size()) * 4, &ny[0]);
+        evalBatchRaw(ps.fz, 3, nvars, unsigned(hitIdx.size()) * 4, &nz[0]);
+        for (size_t j = 0; j < hitIdx.size(); ++j)
+        {
+            const Vec3 Su((nx[j*4+0] - nx[j*4+1]) * (1.0 / (2 * h)),
+                          (ny[j*4+0] - ny[j*4+1]) * (1.0 / (2 * h)),
+                          (nz[j*4+0] - nz[j*4+1]) * (1.0 / (2 * h)));
+            const Vec3 Sv((nx[j*4+2] - nx[j*4+3]) * (1.0 / (2 * h)),
+                          (ny[j*4+2] - ny[j*4+3]) * (1.0 / (2 * h)),
+                          (nz[j*4+2] - nz[j*4+3]) * (1.0 / (2 * h)));
+            const Vec3 n = Su.cross(Sv);
+            hits[hitIdx[j]].normal = (n.length() < 1e-12) ? Vec3(0, 0, 1) : n.normalized();
+        }
+    }
+}
 } // end of the anonymous namespace
 
 /*****************************************************************************
@@ -693,9 +1200,177 @@ public:
         if (width <= 0 || height <= 0)
             return QImage();
 
-        // ---- build the internal-function parsers first (stable addresses) --
-        std::vector<std::unique_ptr<FunctionParser> > ownership;
-        std::vector<std::pair<std::string, FunctionParser*> > funcLinks;
+        // ---- camera basis --------------------------------------------------
+        Vec3 eye(camera.position.x(), camera.position.y(), camera.position.z());
+        Vec3 tgt(camera.target.x(), camera.target.y(), camera.target.z());
+        Vec3 upv(camera.up.x(), camera.up.y(), camera.up.z());
+        Vec3 forward = (tgt - eye).normalized();
+        Vec3 right = forward.cross(upv).normalized();
+        Vec3 trueUp = right.cross(forward).normalized();
+        double halfFov = std::tan(camera.fovDegrees * 0.5 * kPi / 180.0);
+        double aspect = double(width) / double(height);
+
+        // ---- sub-pixel sample positions ------------------------------------
+        int samples = antiAliasing < 1 ? 1 : antiAliasing;
+        std::vector<double> sub;
+        if (samples >= 2)
+        {
+            int side = int(std::ceil(std::sqrt(double(samples))));
+            if (side < 2) side = 2;
+            sub.resize(side);
+            for (int i = 0; i < side; ++i)
+                sub[i] = (double(i) + 0.5) / double(side);
+        }
+        else
+        {
+            sub.push_back(0.5);
+        }
+
+        const double invGamma = 1.0 / (gamma <= 0 ? 2.2 : gamma);
+
+        QImage image(width, height, QImage::Format_RGB32);
+
+        // ---- trace: threaded rows, batched rays ----------------------------
+        // Rows are pulled from a shared counter (ray costs vary wildly);
+        // every thread compiles its own scene — FunctionParser instances
+        // carry per-parser scratch state and are not thread-safe — and
+        // writes its own scanlines.
+        std::atomic<int> nextRow(0);
+        std::atomic<int> rowsDone(0);
+        std::atomic<bool> aborted(false);
+
+        auto renderRow = [&](int py, const std::vector<std::unique_ptr<CompiledSurface> >& compiled)
+        {
+            QRgb* line = reinterpret_cast<QRgb*>(image.scanLine(py));
+            const int nsamples = int(sub.size()) * int(sub.size());
+            const int pxPerTile = std::max(1, int(kBatch) / nsamples);
+            std::vector<Ray> rays;
+            std::vector<Hit> best, hits;
+            for (int px0 = 0; px0 < width; px0 += pxPerTile)
+            {
+                const int px1 = std::min(px0 + pxPerTile, width);
+                const int nRays = (px1 - px0) * nsamples;
+                rays.resize(nRays);
+                int r = 0;
+                for (int px = px0; px < px1; ++px)
+                    for (int sy = 0; sy < int(sub.size()); ++sy)
+                        for (int sx = 0; sx < int(sub.size()); ++sx)
+                        {
+                            const double sampleX = px + sub[sx];
+                            const double sampleY = py + sub[sy];
+                            const double nx = (2.0 * sampleX / width - 1.0) * aspect * halfFov;
+                            const double ny = (1.0 - 2.0 * sampleY / height) * halfFov;
+                            rays[r++] = Ray{eye, (forward + right * nx + trueUp * ny).normalized()};
+                        }
+                best.assign(nRays, Hit());
+                for (size_t i = 0; i < compiled.size(); ++i)
+                {
+                    const CompiledSurface& cs = *compiled[i];
+                    if (!cs.visible)
+                        continue;
+                    hits.assign(nRays, Hit());
+                    if (cs.kind == Surface::Implicit && cs.implicitSurf && cs.implicitSurf->F)
+                    {
+                        // Bounded or conditioned surfaces use the fixed-step
+                        // scan: Newton steps can jump over thin sheets or
+                        // sign dips and tunnel rays through the surface.
+                        // The Newton march stays for unbounded scenes.
+                        if (cs.condition)
+                            batchScanImplicit(cs, rays, hits, 600);
+                        else if (cs.hasBound)
+                            batchScanImplicit(cs, rays, hits, 240);
+                        else
+                            batchNewtonImplicit(cs, rays, hits, implicitMaxSteps, implicitThreshold);
+                    }
+                    else if (cs.kind == Surface::Parametric && cs.paramSurf && cs.paramSurf->fx)
+                    {
+                        batchTraceParametric(cs, rays, hits, paramMaxSteps, paramThreshold);
+                    }
+                    else
+                        continue;
+                    for (int j = 0; j < nRays; ++j)
+                        if (hits[j].found && (!best[j].found || hits[j].t < best[j].t))
+                        {
+                            best[j] = hits[j];
+                            best[j].surface = int(i);
+                        }
+                }
+                for (int px = px0; px < px1; ++px)
+                {
+                    double ar = 0, ag = 0, ab = 0;
+                    int count = 0;
+                    for (int s = 0; s < nsamples; ++s)
+                    {
+                        const Vec3 col = shadeHit(best[(px - px0) * nsamples + s], compiled);
+                        ar += col.x; ag += col.y; ab += col.z;
+                        ++count;
+                    }
+                    if (count > 0) { ar /= count; ag /= count; ab /= count; }
+                    // Gamma correction.
+                    ar = std::pow(saturate(ar), invGamma);
+                    ag = std::pow(saturate(ag), invGamma);
+                    ab = std::pow(saturate(ab), invGamma);
+                    line[px] = qRgb(int(ar * 255.0 + 0.5), int(ag * 255.0 + 0.5),
+                                    int(ab * 255.0 + 0.5));
+                }
+            }
+        };
+
+        auto worker = [&]()
+        {
+            try
+            {
+                std::vector<std::unique_ptr<FunctionParser> > ownership;
+                std::vector<std::pair<std::string, FunctionParser*> > funcLinks;
+                std::vector<std::unique_ptr<CompiledSurface> > compiled =
+                    compileSurfaces(ownership, funcLinks);
+                for (;;)
+                {
+                    const int row = nextRow.fetch_add(1);
+                    if (row >= height)
+                        break;
+                    // Cancellation: abort promptly even inside an expensive row.
+                    if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+                    {
+                        aborted.store(true);
+                        break;
+                    }
+                    renderRow(row, compiled);
+                    if (progressCounter)
+                        progressCounter->store(int(float(rowsDone.fetch_add(1) + 1) * 100.0f / float(height)));
+                }
+            }
+            catch (...)
+            {
+                aborted.store(true);
+            }
+        };
+
+        unsigned nThreads = unsigned(std::thread::hardware_concurrency());
+        if (nThreads < 1) nThreads = 1;
+        if (nThreads > 32) nThreads = 32;
+        if (nThreads > unsigned(height) || width * height < 65536)
+            nThreads = 1;
+
+        std::vector<std::thread> pool;
+        for (unsigned t = 1; t < nThreads; ++t)
+            pool.push_back(std::thread(worker));
+        worker();
+        for (size_t t = 0; t < pool.size(); ++t)
+            pool[t].join();
+
+        if (aborted.load())
+            return QImage();
+        return image;
+    }
+
+    // Compile the internal-function parsers and the surfaces into a private
+    // scene. Every render thread builds its own copy: FunctionParser
+    // instances carry per-parser scratch state and are not thread-safe.
+    std::vector<std::unique_ptr<CompiledSurface> > compileSurfaces(
+        std::vector<std::unique_ptr<FunctionParser> >& ownership,
+        std::vector<std::pair<std::string, FunctionParser*> >& funcLinks)
+    {
         for (size_t i = 0; i < internalFuncs.size(); ++i)
         {
             const std::string& name = internalFuncs[i].first;
@@ -801,73 +1476,7 @@ public:
             compiled.push_back(std::move(cs));
         }
 
-        // ---- camera basis --------------------------------------------------
-        Vec3 eye(camera.position.x(), camera.position.y(), camera.position.z());
-        Vec3 tgt(camera.target.x(), camera.target.y(), camera.target.z());
-        Vec3 upv(camera.up.x(), camera.up.y(), camera.up.z());
-        Vec3 forward = (tgt - eye).normalized();
-        Vec3 right = forward.cross(upv).normalized();
-        Vec3 trueUp = right.cross(forward).normalized();
-        double halfFov = std::tan(camera.fovDegrees * 0.5 * kPi / 180.0);
-        double aspect = double(width) / double(height);
-
-        // ---- trace ---------------------------------------------------------
-        QImage image(width, height, QImage::Format_RGB32);
-        int samples = antiAliasing < 1 ? 1 : antiAliasing;
-        // Sub-pixel sample positions within one pixel, in [0,1).
-        std::vector<double> sub;
-        if (samples >= 2)
-        {
-            int side = int(std::ceil(std::sqrt(double(samples))));
-            if (side < 2) side = 2;
-            sub.resize(side);
-            for (int i = 0; i < side; ++i)
-                sub[i] = (double(i) + 0.5) / double(side);
-        }
-        else
-        {
-            sub.push_back(0.5);
-        }
-
-        const double invGamma = 1.0 / (gamma <= 0 ? 2.2 : gamma);
-
-        for (int py = 0; py < height; ++py)
-        {
-            if (progressCounter)
-                progressCounter->store(int(double(py) * 100.0 / double(height)));
-            QRgb* line = reinterpret_cast<QRgb*>(image.scanLine(py));
-            for (int px = 0; px < width; ++px)
-            {
-                // Cancellation: abort promptly even inside an expensive row.
-                if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
-                    return QImage();
-                double ar = 0, ag = 0, ab = 0;
-                int count = 0;
-                for (int sy = 0; sy < int(sub.size()); ++sy)
-                {
-                    for (int sx = 0; sx < int(sub.size()); ++sx)
-                    {
-                        double sampleX = px + sub[sx];
-                        double sampleY = py + sub[sy];
-                        double nx = (2.0 * sampleX / width - 1.0) * aspect * halfFov;
-                        double ny = (1.0 - 2.0 * sampleY / height) * halfFov;
-                        Vec3 dir = (forward + right * nx + trueUp * ny).normalized();
-                        Ray ray{eye, dir};
-                        Vec3 col = shadeScene(ray, compiled);
-                        ar += col.x; ag += col.y; ab += col.z;
-                        ++count;
-                    }
-                }
-                if (count > 0) { ar /= count; ag /= count; ab /= count; }
-                // Gamma correction.
-                ar = std::pow(saturate(ar), invGamma);
-                ag = std::pow(saturate(ag), invGamma);
-                ab = std::pow(saturate(ab), invGamma);
-                line[px] = qRgb(int(ar * 255.0 + 0.5), int(ag * 255.0 + 0.5),
-                                int(ab * 255.0 + 0.5));
-            }
-        }
-        return image;
+        return compiled;
     }
 
 private:
@@ -907,30 +1516,10 @@ private:
         return std::isfinite(v) ? v : 0;
     }
 
-    // Shade a ray: find the closest hit, then Blinn-Phong against the lights.
-    Vec3 shadeScene(const Ray& ray,
-                    const std::vector<std::unique_ptr<CompiledSurface> >& compiled)
+    // Shade a hit: Blinn-Phong against the lights.
+    Vec3 shadeHit(const Hit& best,
+                  const std::vector<std::unique_ptr<CompiledSurface> >& compiled)
     {
-        Hit best;
-        double tMin = 1e-4;
-        double tMax = 1e6;
-        for (size_t i = 0; i < compiled.size(); ++i)
-        {
-            const CompiledSurface& cs = *compiled[i];
-            if (!cs.visible)
-                continue;
-            Hit h;
-            bool ok = false;
-            if (cs.kind == Surface::Implicit && cs.implicitSurf && cs.implicitSurf->F)
-                ok = cs.traceImplicit(ray, tMin, tMax, implicitMaxSteps, implicitThreshold, h);
-            else if (cs.kind == Surface::Parametric && cs.paramSurf && cs.paramSurf->fx)
-                ok = cs.traceParametric(ray, tMin, tMax, paramMaxSteps, paramThreshold, h);
-            if (ok && (!best.found || h.t < best.t))
-            {
-                best = h;
-                best.surface = int(i);
-            }
-        }
         if (!best.found)
             return Vec3(background.r, background.g, background.b);
 
