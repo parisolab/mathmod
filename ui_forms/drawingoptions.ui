@@ -11729,6 +11729,8 @@ li.checked::marker { content: &quot;\2612&quot;; }
    <addaction name="actionMesh"/>
    <addaction name="separator"/>
    <addaction name="actionFill"/>
+   <addaction name="separator"/>
+   <addaction name="actionRayTrace"/>
   </widget>
   <action name="action_Exit">
    <property name="text">

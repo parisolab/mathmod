@@ -276,7 +276,15 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                 const QVector3D c = (meshMin + meshMax) * 0.5f;
                 s.hasBound = true;
                 s.boundCenter = c;
-                s.boundRadius = float(0.5f * (meshMax - c).length() * 1.05f);
+                // (meshMax - c) is already the center-to-corner half-diagonal;
+                // no extra 0.5 factor here (that halved the sphere and clipped
+                // asymmetric/large models to their center).
+                s.boundRadius = float((meshMax - c).length() * 1.05f);
+                // Domain box: the mesher's coverage — implicit tracing is
+                // clipped to it so the render matches the viewer.
+                s.hasBox = true;
+                s.boxMin = meshMin;
+                s.boxMax = meshMax;
                 bminx = std::min(bminx, double(meshMin.x())); bmaxx = std::max(bmaxx, double(meshMax.x()));
                 bminy = std::min(bminy, double(meshMin.y())); bmaxy = std::max(bmaxy, double(meshMax.y()));
                 bminz = std::min(bminz, double(meshMin.z())); bmaxz = std::max(bmaxz, double(meshMax.z()));
@@ -294,6 +302,10 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                     s.boundCenter = QVector3D(float((x0 + x1) / 2), float((y0 + y1) / 2), float((z0 + z1) / 2));
                     s.boundRadius = float(0.5 * std::sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)
                                                           + (z1 - z0) * (z1 - z0)));
+                    // Domain box: the JSON sampling domain.
+                    s.hasBox = true;
+                    s.boxMin = QVector3D(float(x0), float(y0), float(z0));
+                    s.boxMax = QVector3D(float(x1), float(y1), float(z1));
                     bminx = std::min(bminx, x0); bmaxx = std::max(bmaxx, x1);
                     bminy = std::min(bminy, y0); bmaxy = std::max(bmaxy, y1);
                     bminz = std::min(bminz, z0); bmaxz = std::max(bmaxz, z1);

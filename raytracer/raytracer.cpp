@@ -460,6 +460,10 @@ struct CompiledSurface
     bool hasBound = false;
     Vec3 boundCenter{0, 0, 0};
     double boundRadius = 0;
+    // Optional domain box (see Surface::hasBox).
+    bool hasBox = false;
+    Vec3 boxMin{0, 0, 0};
+    Vec3 boxMax{0, 0, 0};
 
     // True when the point passes the clipping condition (or when there is none).
     bool conditionTrue(double x, double y, double z, double u, double v) const
@@ -567,6 +571,39 @@ static inline double mappedField(double raw)
     return std::isfinite(raw) ? raw : 0.0;
 }
 
+// Clip [tMin,tMax] to an axis-aligned box (slab method); returns false when
+// the ray misses it. Used to restrict implicit tracing to the model's
+// sampling domain, matching what the mesher (and thus the viewer) covers.
+static bool clipToBox(const Ray& ray, const Vec3& bmin, const Vec3& bmax,
+                      double tMin, double tMax, double& tEnter, double& tExit)
+{
+    double t0 = tMin, t1 = tMax;
+    for (int a = 0; a < 3; ++a)
+    {
+        const double o = (a == 0) ? ray.o.x : ((a == 1) ? ray.o.y : ray.o.z);
+        const double d = (a == 0) ? ray.d.x : ((a == 1) ? ray.d.y : ray.d.z);
+        const double lo = (a == 0) ? bmin.x : ((a == 1) ? bmin.y : bmin.z);
+        const double hi = (a == 0) ? bmax.x : ((a == 1) ? bmax.y : bmax.z);
+        if (std::fabs(d) < 1e-12)
+        {
+            if (o < lo || o > hi)
+                return false;   // parallel and outside the slab
+        }
+        else
+        {
+            double ta = (lo - o) / d, tb = (hi - o) / d;
+            if (ta > tb) std::swap(ta, tb);
+            if (ta > t0) t0 = ta;
+            if (tb < t1) t1 = tb;
+            if (t0 >= t1)
+                return false;
+        }
+    }
+    tEnter = t0;
+    tExit = t1;
+    return tEnter < tExit;
+}
+
 // Batched gradient of an implicit field at the hit points: one 4-point
 // stencil (p, p+hx, p+hy, p+hz) per hit ray in a single Eval2, filling
 // hit.normal (same formula as ImplicitSurface::gradient).
@@ -627,9 +664,13 @@ static void batchScanImplicit(const CompiledSurface& cs,
     std::vector<St> st(R);
     for (unsigned i = 0; i < R; ++i)
     {
-        double tEnter, tExit;
-        if (!CompiledSurface::clipToSphere(rays[i], cs.boundCenter, cs.boundRadius,
-                                           1e-4, 1e6, tEnter, tExit))
+        double tEnter = 1e-4, tExit = 1e6;
+        if (cs.hasBound &&
+            !CompiledSurface::clipToSphere(rays[i], cs.boundCenter, cs.boundRadius,
+                                           tEnter, tExit, tEnter, tExit))
+        { st[i].phase = PH_MISS; continue; }
+        if (cs.hasBox &&
+            !clipToBox(rays[i], cs.boxMin, cs.boxMax, tEnter, tExit, tEnter, tExit))
         { st[i].phase = PH_MISS; continue; }
         st[i].tEnter = tEnter;
         st[i].tExit = tExit;
@@ -783,6 +824,7 @@ static void batchNewtonImplicit(const CompiledSurface& cs,
     struct St
     {
         double t = 1e-4, prevT = 1e-4;   // tMin / tMax = 1e-4 / 1e6 (no sphere here)
+        double tExit = 1e6;              // tightened by the domain box when set
         double f = 0;                    // mapped F at t (kept for the bracket test)
         int steps = 0;                   // completed outer march iterations
         int phase = PH_MARCH;
@@ -791,6 +833,18 @@ static void batchNewtonImplicit(const CompiledSurface& cs,
         double hitT = 0;
     };
     std::vector<St> st(R);
+    for (unsigned i = 0; i < R; ++i)
+    {
+        if (cs.hasBox &&
+            !clipToBox(rays[i], cs.boxMin, cs.boxMax, 1e-4, 1e6, st[i].t, st[i].tExit))
+        {
+            st[i].phase = PH_MISS;
+        }
+        else
+        {
+            st[i].prevT = st[i].t;
+        }
+    }
 
     std::vector<unsigned> active, off;
     std::vector<double> vars, res;
@@ -856,7 +910,7 @@ static void batchNewtonImplicit(const CompiledSurface& cs,
                 const double denom = std::fabs(g.dot(rays[active[j]].d));
                 const double dist = std::fabs(f) / std::max(denom, 1e-9);
                 s.t += clampd(dist, 1e-6, 2.0);
-                if (s.t > 1e6) { s.phase = PH_MISS; continue; }
+                if (s.t > s.tExit) { s.phase = PH_MISS; continue; }
                 s.phase = PH_FNOW;
             }
             else if (s.phase == PH_FNOW)
@@ -1408,6 +1462,9 @@ public:
             cs->hasBound = s.hasBound;
             cs->boundRadius = s.boundRadius;
             cs->boundCenter = Vec3(s.boundCenter.x(), s.boundCenter.y(), s.boundCenter.z());
+            cs->hasBox = s.hasBox;
+            cs->boxMin = Vec3(s.boxMin.x(), s.boxMin.y(), s.boxMin.z());
+            cs->boxMax = Vec3(s.boxMax.x(), s.boxMax.y(), s.boxMax.z());
 
             if (s.kind == Surface::Implicit)
             {

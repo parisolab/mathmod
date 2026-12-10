@@ -153,6 +153,16 @@ struct Surface
     bool hasBound = false;
     QVector3D boundCenter{0, 0, 0};
     double boundRadius = 0;
+
+    // Optional axis-aligned domain box (the model's sampling domain: JSON
+    // Xmin..Zmax or the viewer's mesh bounds). When set, ray marching is
+    // also clipped to it: implicit surfaces are traced analytically, so
+    // without the box they would appear everywhere inside the bounding
+    // sphere — including regions outside the domain that the mesher never
+    // meshed (the viewer shows none of that).
+    bool hasBox = false;
+    QVector3D boxMin{0, 0, 0};
+    QVector3D boxMax{0, 0, 0};
 };
 
 //----------------------------------------------------------------------------
