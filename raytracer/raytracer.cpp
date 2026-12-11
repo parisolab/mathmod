@@ -31,6 +31,7 @@
 #include <utility>
 #include <vector>
 #include <iostream>
+#include <functional>
 
 namespace raytracer {
 
@@ -1299,6 +1300,9 @@ public:
     Camera camera;
     std::vector<Light> lights;
 
+    // POV-Ray style mirror reflection (see raytracer.h).
+    Reflection reflection;
+
     double gamma = 2.2;
     Rgba background{0.02, 0.02, 0.03, 1.0};
     int antiAliasing = 1;
@@ -1510,6 +1514,155 @@ public:
                             col.z = c.b * a + (1.0 - a) * col.z;
                         }
                         shaded[trIdx[k]] = Rgba{col.x, col.y, col.z, 1.0};
+                    }
+                }
+
+                // ---- Reflection (POV-Ray style mirror) ---------------------
+                // Rays whose primary hit is reflective spawn a reflection ray;
+                // the reflected colors are traced recursively (batched per
+                // depth level) and composited over the primary color.
+                if ((reflection.amountMax > 0.0 || reflection.amountMin > 0.0)
+                    && reflection.maxDepth >= 1)
+                {
+                    // Reflectance weight for a given cosine of incidence
+                    // (POV-Ray's reflection block: min/max + fresnel/falloff).
+                    auto reflectionWeight = [this](double cosI) -> double
+                    {
+                        cosI = saturate(cosI);
+                        const double x = 1.0 - cosI;
+                        double w;
+                        if (reflection.fresnel)
+                        {
+                            const double r0 = (reflection.ior - 1.0) / (reflection.ior + 1.0);
+                            const double f0 = r0 * r0;
+                            w = f0 + (1.0 - f0) * x * x * x * x * x;   // Schlick
+                        }
+                        else
+                            w = (reflection.falloff > 0.0) ? std::pow(x, reflection.falloff) : 1.0;
+                        return saturate(reflection.amountMin
+                                        + (reflection.amountMax - reflection.amountMin) * w);
+                    };
+                    // Composite a reflected color over a base color
+                    // (metallic tint + exponent + linear blend).
+                    auto applyReflection = [this](const Rgba& base, Rgba refl,
+                                                  double amount, const Rgba& albedo) -> Rgba
+                    {
+                        if (reflection.metallic)
+                        {
+                            refl.r *= albedo.r; refl.g *= albedo.g; refl.b *= albedo.b;
+                        }
+                        if (reflection.exponent != 1.0)
+                        {
+                            refl.r = std::pow(saturate(refl.r), reflection.exponent);
+                            refl.g = std::pow(saturate(refl.g), reflection.exponent);
+                            refl.b = std::pow(saturate(refl.b), reflection.exponent);
+                        }
+                        return Rgba{ base.r * (1.0 - amount) + refl.r * amount,
+                                     base.g * (1.0 - amount) + refl.g * amount,
+                                     base.b * (1.0 - amount) + refl.b * amount,
+                                     1.0 };
+                    };
+                    // Reflection ray from a hit: mirror direction about the
+                    // normal, origin offset along the ray-facing side so the
+                    // scan cannot re-detect the same surface.
+                    auto reflectionRay = [](const Ray& r, const Hit& h) -> Ray
+                    {
+                        Vec3 N = h.normal.normalized();
+                        if (r.d.dot(N) > 0)
+                            N = -N;                      // face the incoming ray
+                        const Vec3 R = r.d - N * (2.0 * r.d.dot(N));
+                        const double eps = 1e-4 * (1.0 + h.pos.length());
+                        Ray r2;
+                        r2.o = h.pos + N * eps;
+                        r2.d = R;
+                        r2.tMin = 1e-3;
+                        return r2;
+                    };
+                    // Recursive batched reflection trace: returns the final
+                    // color of each ray (deeper reflections already composited).
+                    std::function<std::vector<Rgba>(std::vector<Ray>&, int)> traceReflected =
+                        [&](std::vector<Ray>& rr, int depth) -> std::vector<Rgba>
+                        {
+                            const size_t n = rr.size();
+                            std::vector<Hit> best2(n);
+                            for (size_t i = 0; i < compiled.size(); ++i)
+                            {
+                                const CompiledSurface& cs = *compiled[i];
+                                if (!cs.visible)
+                                    continue;
+                                std::vector<Hit> hh(n);
+                                marchSurface(cs, rr, hh);
+                                for (size_t j = 0; j < n; ++j)
+                                    if (hh[j].found && (!best2[j].found || hh[j].t < best2[j].t))
+                                    {
+                                        best2[j] = hh[j];
+                                        best2[j].surface = int(i);
+                                    }
+                            }
+                            std::vector<Rgba> out(n);
+                            std::vector<Ray> sub;
+                            std::vector<int> subIdx;
+                            std::vector<double> subAmt;
+                            std::vector<Rgba> subAlbedo;
+                            for (size_t j = 0; j < n; ++j)
+                            {
+                                if (!best2[j].found)
+                                {
+                                    out[j] = Rgba{background.r, background.g, background.b, 1.0};
+                                    continue;
+                                }
+                                const Hit& h = best2[j];
+                                Rgba albedo{0, 0, 0, 1};
+                                out[j] = shadeHit(h, compiled, &albedo);
+                                if (depth >= reflection.maxDepth)
+                                    continue;
+                                const double amount =
+                                    reflectionWeight(std::fabs(rr[j].d.dot(h.normal)));
+                                if (amount <= 1e-4)
+                                    continue;
+                                sub.push_back(reflectionRay(rr[j], h));
+                                subIdx.push_back(int(j));
+                                subAmt.push_back(amount);
+                                subAlbedo.push_back(albedo);
+                            }
+                            if (!sub.empty())
+                            {
+                                const std::vector<Rgba> subColors = traceReflected(sub, depth + 1);
+                                for (size_t k = 0; k < subIdx.size(); ++k)
+                                    out[subIdx[k]] = applyReflection(out[subIdx[k]],
+                                                 subColors[k], subAmt[k], subAlbedo[k]);
+                            }
+                            return out;
+                        };
+
+                    std::vector<Ray> reflRays;
+                    std::vector<int> reflIdx;
+                    std::vector<double> reflAmt;
+                    std::vector<Rgba> reflAlbedo;
+                    for (int j = 0; j < nRays; ++j)
+                    {
+                        if (!best[j].found)
+                            continue;
+                        const double amount =
+                            reflectionWeight(std::fabs(rays[j].d.dot(best[j].normal)));
+                        if (amount <= 1e-4)
+                            continue;
+                        reflRays.push_back(reflectionRay(rays[j], best[j]));
+                        reflIdx.push_back(j);
+                        reflAmt.push_back(amount);
+                        Rgba albedo{0, 0, 0, 1};
+                        shadeHit(best[j], compiled, &albedo);
+                        reflAlbedo.push_back(albedo);
+                    }
+                    if (!reflIdx.empty())
+                    {
+                        const std::vector<Rgba> reflColors = traceReflected(reflRays, 1);
+                        for (size_t k = 0; k < reflIdx.size(); ++k)
+                        {
+                            const int j = reflIdx[k];
+                            shaded[j] = applyReflection(shaded[j], reflColors[k],
+                                                       reflAmt[k], reflAlbedo[k]);
+                        }
                     }
                 }
                 for (int px = px0; px < px1; ++px)
@@ -1750,7 +1903,8 @@ private:
     // the fragment alpha the viewer's shader would produce (light alphas
     // weighted by the surface color alpha) — the caller composites it.
     Rgba shadeHit(const Hit& best,
-                  const std::vector<std::unique_ptr<CompiledSurface> >& compiled)
+                  const std::vector<std::unique_ptr<CompiledSurface> >& compiled,
+                  Rgba* albedoOut = nullptr)
     {
         if (!best.found)
             return Rgba{background.r, background.g, background.b, 1.0};
@@ -1765,6 +1919,8 @@ private:
         const CompiledSurface& cs = *compiled[best.surface];
         Rgba albedo = cs.shading.eval(best.pos.x, best.pos.y, best.pos.z,
                                       best.u, best.v, time, backFacing);
+        if (albedoOut)
+            *albedoOut = albedo;
 
         Vec3 N = backFacing ? -best.normal : best.normal;
 
@@ -1869,6 +2025,16 @@ void RayTracer::setParametricQuality(int maxSteps, double hitThreshold, int grid
 }
 
 void RayTracer::setTime(double t) { d->time = t; }
+
+void RayTracer::setReflection(const Reflection& reflection)
+{
+    d->reflection = reflection;
+}
+
+Reflection RayTracer::reflection() const
+{
+    return d->reflection;
+}
 
 void RayTracer::setProgressCounter(std::shared_ptr<std::atomic<int> > counter)
 {

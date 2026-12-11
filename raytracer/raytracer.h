@@ -205,6 +205,31 @@ struct Light
 };
 
 //----------------------------------------------------------------------------
+// POV-Ray style mirror reflection (finish { reflection { ... } }).
+//
+// The reflection coefficient blends between amountMin (face-on) and
+// amountMax (grazing incidence):
+//   - fresnel off: w = pow(1 - cos(theta_i), falloff)
+//     (falloff shapes the transition; falloff <= 0 is uniform at amountMax)
+//   - fresnel on:  w = Schlick reflectance with F0 = ((ior-1)/(ior+1))^2
+// The final amount = amountMin + (amountMax - amountMin) * w.
+// metallic tints the reflected color with the surface albedo (POV-Ray's
+// metallic=1); exponent applies a per-channel power (contrast) to the
+// reflected color; maxDepth limits the reflection recursion.
+//----------------------------------------------------------------------------
+struct Reflection
+{
+    double amountMax = 0.0;    // 0..1 — reflection at grazing angles
+    double amountMin = 0.0;    // 0..1 — reflection face-on
+    bool   fresnel   = false;  // angle-dependent (Schlick) reflection
+    double ior       = 1.5;    // index of refraction (fresnel mode)
+    double falloff   = 1.0;    // min->max transition rate (no fresnel)
+    bool   metallic  = false;  // tint reflection with the surface albedo
+    double exponent  = 1.0;    // contrast of the reflected image
+    int    maxDepth  = 3;      // recursion depth
+};
+
+//----------------------------------------------------------------------------
 // The ray tracer.
 //
 // Typical use:
@@ -261,6 +286,11 @@ public:
     void setParametricQuality(int maxSteps, double hitThreshold, int gridRes);
     // Time parameter t used when evaluating the surfaces (default 0).
     void setTime(double t);
+
+    // POV-Ray style mirror reflection (see the Reflection struct). Disabled
+    // by default (amountMax = amountMin = 0).
+    void setReflection(const Reflection& reflection);
+    Reflection reflection() const;
 
     // Optional progress reporting for long renders: when a counter is set,
     // render() stores the percent done (0-100) into it as it traces scanlines.

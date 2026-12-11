@@ -92,6 +92,12 @@ DrawingOptions::DrawingOptions(QWidget *parent) : QMainWindow(parent)
         const int side = ui.rtSamplesSlider->value();
         ui.rtSamplesValue->setText(side == 1 ? QStringLiteral("1")
                                              : QString("%1x%2").arg(side).arg(side));
+        ui.rtReflMaxValue->setText(QString::number(ui.rtReflMaxSlider->value() / 100.0, 'f', 2));
+        ui.rtReflMinValue->setText(QString::number(ui.rtReflMinSlider->value() / 100.0, 'f', 2));
+        ui.rtIorValue->setText(QString::number(ui.rtIorSlider->value() / 100.0, 'f', 2));
+        ui.rtFalloffValue->setText(QString::number(ui.rtFalloffSlider->value() / 10.0, 'f', 1));
+        ui.rtReflExpValue->setText(QString::number(ui.rtReflExpSlider->value() / 10.0, 'f', 1));
+        ui.rtReflDepthValue->setText(QString::number(ui.rtReflDepthSlider->value()));
     };
     syncRtValueLabels();
     connect(ui.rtWidthSlider, &QSlider::valueChanged, this,
@@ -103,6 +109,28 @@ DrawingOptions::DrawingOptions(QWidget *parent) : QMainWindow(parent)
     connect(ui.rtSamplesSlider, &QSlider::valueChanged, this,
             [this, syncRtValueLabels](int) { syncRtValueLabels();
                 if (MathmodRef) MathmodRef->rayTracerSamples = ui.rtSamplesSlider->value(); });
+    connect(ui.rtReflMaxSlider, &QSlider::valueChanged, this,
+            [this, syncRtValueLabels](int) { syncRtValueLabels();
+                if (MathmodRef) MathmodRef->rayTracerReflMax = ui.rtReflMaxSlider->value(); });
+    connect(ui.rtReflMinSlider, &QSlider::valueChanged, this,
+            [this, syncRtValueLabels](int) { syncRtValueLabels();
+                if (MathmodRef) MathmodRef->rayTracerReflMin = ui.rtReflMinSlider->value(); });
+    connect(ui.rtFresnelCheck, &QCheckBox::toggled, this,
+            [this](bool on) { if (MathmodRef) MathmodRef->rayTracerFresnel = on; });
+    connect(ui.rtIorSlider, &QSlider::valueChanged, this,
+            [this, syncRtValueLabels](int) { syncRtValueLabels();
+                if (MathmodRef) MathmodRef->rayTracerIor = ui.rtIorSlider->value(); });
+    connect(ui.rtFalloffSlider, &QSlider::valueChanged, this,
+            [this, syncRtValueLabels](int) { syncRtValueLabels();
+                if (MathmodRef) MathmodRef->rayTracerFalloff = ui.rtFalloffSlider->value(); });
+    connect(ui.rtMetallicCheck, &QCheckBox::toggled, this,
+            [this](bool on) { if (MathmodRef) MathmodRef->rayTracerMetallic = on; });
+    connect(ui.rtReflExpSlider, &QSlider::valueChanged, this,
+            [this, syncRtValueLabels](int) { syncRtValueLabels();
+                if (MathmodRef) MathmodRef->rayTracerReflExp = ui.rtReflExpSlider->value(); });
+    connect(ui.rtReflDepthSlider, &QSlider::valueChanged, this,
+            [this, syncRtValueLabels](int) { syncRtValueLabels();
+                if (MathmodRef) MathmodRef->rayTracerReflDepth = ui.rtReflDepthSlider->value(); });
     IndexcurrentComponent = -1;
     IsolistItemRef = nullptr;
     select.selectedoptions.showall = false;

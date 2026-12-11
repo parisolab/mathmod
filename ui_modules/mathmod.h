@@ -257,6 +257,16 @@ public:
     int rayTracerWidth = 1024;
     int rayTracerHeight = 768;
     int rayTracerSamples = 2;
+    // POV-Ray style reflection (Appearance -> Ray Tracer tab). Sliders are
+    // scaled ints: amounts ×0.01, ior ×0.01, falloff/exponent ×0.1.
+    int rayTracerReflMax = 0;        // reflection at grazing incidence (0..1)
+    int rayTracerReflMin = 0;        // reflection face-on (0..1)
+    bool rayTracerFresnel = false;   // angle-dependent (Schlick) reflection
+    int rayTracerIor = 150;          // index of refraction (1.0..2.5)
+    int rayTracerFalloff = 10;       // min->max transition rate (0.1..8.0)
+    bool rayTracerMetallic = false;  // tint reflection with the surface color
+    int rayTracerReflExp = 10;       // reflected-image contrast (0.2..5.0)
+    int rayTracerReflDepth = 3;      // reflection recursion depth (1..8)
     GLint uniformImageTextureProjection = -1;
     QVector2D mousePressPosition;
     qreal angularSpeed = 0;

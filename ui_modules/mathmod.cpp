@@ -2229,6 +2229,20 @@ void MathMod::rayTraceCurrentModel()
     // it so the ambient/diffuse/specular settings respond identically.
     rt->setGamma(1.0);
 
+    // POV-Ray style mirror reflection (Appearance -> Ray Tracer tab).
+    {
+        raytracer::Reflection refl;
+        refl.amountMax = rayTracerReflMax / 100.0;
+        refl.amountMin = rayTracerReflMin / 100.0;
+        refl.fresnel   = rayTracerFresnel;
+        refl.ior       = rayTracerIor / 100.0;
+        refl.falloff   = rayTracerFalloff / 10.0;
+        refl.metallic  = rayTracerMetallic;
+        refl.exponent  = rayTracerReflExp / 10.0;
+        refl.maxDepth  = rayTracerReflDepth;
+        rt->setReflection(refl);
+    }
+
     // Reuse the viewer's camera instead of the bridge's automatic one.
     // The viewer view matrix is T(panX, panY, -cameraDistance) * R(rotation)
     // with a 60-degree vertical FOV (see proj() and draw()). The mesh is
