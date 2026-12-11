@@ -1303,6 +1303,10 @@ public:
     // POV-Ray style mirror reflection (see raytracer.h).
     Reflection reflection;
 
+    // Optional flat color override (material presets with their own pigment).
+    bool hasColorOverride = false;
+    Rgba colorOverride{1, 1, 1, 1};
+
     double gamma = 2.2;
     Rgba background{0.02, 0.02, 0.03, 1.0};
     int antiAliasing = 1;
@@ -1919,6 +1923,9 @@ private:
         const CompiledSurface& cs = *compiled[best.surface];
         Rgba albedo = cs.shading.eval(best.pos.x, best.pos.y, best.pos.z,
                                       best.u, best.v, time, backFacing);
+        // Material presets with their own pigment replace the surface color.
+        if (hasColorOverride)
+            albedo = colorOverride;
         if (albedoOut)
             *albedoOut = albedo;
 
@@ -1938,12 +1945,19 @@ private:
             double ndl = N.dot(Lv);
             if (ndl <= 0)
                 continue;
+            // POV-Ray brilliance: sharpen the diffuse falloff (harder sheen).
+            const double ndlT = (L.brilliance > 0.0) ? std::pow(ndl, L.brilliance) : ndl;
             Vec3 H = (Lv + V).normalized();
             double ndh = std::max(N.dot(H), 0.0);
             double spec = (ndh > 0 && L.shininess > 0) ? std::pow(ndh, L.shininess) : 0.0;
-            color.r += L.diffuse.r * albedo.r * ndl + L.specular.r * albedo.r * spec;
-            color.g += L.diffuse.g * albedo.g * ndl + L.specular.g * albedo.g * spec;
-            color.b += L.diffuse.b * albedo.b * ndl + L.specular.b * albedo.b * spec;
+            // metallic=1 tints the highlight with the albedo; metallic=0
+            // (dielectric — glass/plastic) keeps it white.
+            const double sr = L.specularTinted ? albedo.r : 1.0;
+            const double sg = L.specularTinted ? albedo.g : 1.0;
+            const double sb = L.specularTinted ? albedo.b : 1.0;
+            color.r += L.diffuse.r * albedo.r * ndlT + L.specular.r * sr * spec;
+            color.g += L.diffuse.g * albedo.g * ndlT + L.specular.g * sg * spec;
+            color.b += L.diffuse.b * albedo.b * ndlT + L.specular.b * sb * spec;
             // Alpha mirrors the shader's fragColor.a: light alphas weighted
             // by the surface color alpha (GL then clamps to [0,1]).
             color.a += L.diffuse.a * albedo.a * ndl + L.specular.a * albedo.a * spec;
@@ -2006,6 +2020,19 @@ void RayTracer::setLight(const Light& light)
 }
 
 void RayTracer::addLight(const Light& light) { d->lights.push_back(light); }
+
+Light RayTracer::light() const
+{
+    return d->lights.empty() ? Light() : d->lights[0];
+}
+
+void RayTracer::setColorOverride(const Rgba& color)
+{
+    d->colorOverride = color;
+    d->hasColorOverride = true;
+}
+
+void RayTracer::clearColorOverride() { d->hasColorOverride = false; }
 
 void RayTracer::setGamma(double gamma) { d->gamma = gamma; }
 void RayTracer::setBackground(const Rgba& color) { d->background = color; }

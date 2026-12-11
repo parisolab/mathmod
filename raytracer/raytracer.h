@@ -202,6 +202,13 @@ struct Light
     Rgba diffuse{0.65, 0.65, 0.65, 1.0};
     Rgba specular{0.50, 0.50, 0.50, 1.0};
     double shininess = 20.0;
+    // POV-Ray finish mapping: brilliance sharpens the diffuse falloff
+    // (N.L -> pow(N.L, brilliance) when > 0 — harder metallic sheen);
+    // specularTinted selects whether the specular highlight takes the
+    // surface albedo (metallic, POV-Ray metallic=1) or stays white
+    // (dielectric — glass/plastic, metallic=0).
+    double brilliance = 0.0;
+    bool specularTinted = true;
 };
 
 //----------------------------------------------------------------------------
@@ -277,6 +284,13 @@ public:
     void setCamera(const Camera& camera);
     void setLight(const Light& light);     // primary light
     void addLight(const Light& light);     // extra light
+    Light light() const;                  // primary light (for material presets)
+
+    // Optional flat color override applied to every surface's albedo —
+    // material presets ("MaterialList") with their own pigment replace the
+    // model colors this way. Cleared by default.
+    void setColorOverride(const Rgba& color);
+    void clearColorOverride();
 
     // Render settings.
     void setGamma(double gamma);                    // output gamma (default 2.2)

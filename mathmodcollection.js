@@ -10590,6 +10590,168 @@
       }
     }
   ],
+  "MaterialList": [
+    {
+      "Material": {
+        "Name": "Gold",
+        "Pigment": { "Rgb": [0.85, 0.65, 0.2] },
+        "Finish": {
+          "Ambient": 0.05,
+          "Diffuse": 0.15,
+          "Brilliance": 6.0,
+          "Specular": 0.85,
+          "Roughness": 0.005,
+          "Metallic": 1.0,
+          "Reflection": { "Min": 0.75, "Max": 0.95, "Metallic": 1.0, "Falloff": 2.0, "Fresnel": false }
+        },
+        "Interior": { "Ior": 1.5 }
+      }
+    },
+    {
+      "Material": {
+        "Name": "Silver",
+        "Pigment": { "Rgb": [0.92, 0.93, 0.95] },
+        "Finish": {
+          "Ambient": 0.05,
+          "Diffuse": 0.1,
+          "Brilliance": 8.0,
+          "Specular": 0.9,
+          "Roughness": 0.003,
+          "Metallic": 1.0,
+          "Reflection": { "Min": 0.8, "Max": 0.98, "Metallic": 1.0, "Falloff": 2.0, "Fresnel": false }
+        },
+        "Interior": { "Ior": 1.5 }
+      }
+    },
+    {
+      "Material": {
+        "Name": "Chrome",
+        "Pigment": { "Rgb": [0.95, 0.96, 0.98] },
+        "Finish": {
+          "Ambient": 0.02,
+          "Diffuse": 0.05,
+          "Brilliance": 10.0,
+          "Specular": 0.95,
+          "Roughness": 0.002,
+          "Metallic": 1.0,
+          "Reflection": { "Min": 0.85, "Max": 1.0, "Metallic": 1.0, "Falloff": 1.5, "Fresnel": false }
+        },
+        "Interior": { "Ior": 1.5 }
+      }
+    },
+    {
+      "Material": {
+        "Name": "Copper",
+        "Pigment": { "Rgb": [0.95, 0.64, 0.54] },
+        "Finish": {
+          "Ambient": 0.05,
+          "Diffuse": 0.15,
+          "Brilliance": 6.0,
+          "Specular": 0.8,
+          "Roughness": 0.01,
+          "Metallic": 1.0,
+          "Reflection": { "Min": 0.7, "Max": 0.92, "Metallic": 1.0, "Falloff": 2.0, "Fresnel": false }
+        },
+        "Interior": { "Ior": 1.5 }
+      }
+    },
+    {
+      "Material": {
+        "Name": "Brass",
+        "Pigment": { "Rgb": [0.85, 0.75, 0.4] },
+        "Finish": {
+          "Ambient": 0.05,
+          "Diffuse": 0.15,
+          "Brilliance": 6.0,
+          "Specular": 0.85,
+          "Roughness": 0.02,
+          "Metallic": 1.0,
+          "Reflection": { "Min": 0.65, "Max": 0.9, "Metallic": 1.0, "Falloff": 2.0, "Fresnel": false }
+        },
+        "Interior": { "Ior": 1.5 }
+      }
+    },
+    {
+      "Material": {
+        "Name": "Glass",
+        "Pigment": { "Rgb": [0.9, 0.95, 0.97] },
+        "Finish": {
+          "Ambient": 0.02,
+          "Diffuse": 0.05,
+          "Brilliance": 4.0,
+          "Specular": 0.9,
+          "Roughness": 0.001,
+          "Metallic": 0.0,
+          "Reflection": { "Min": 0.04, "Max": 1.0, "Metallic": 0.0, "Falloff": 1.0, "Fresnel": true }
+        },
+        "Interior": { "Ior": 1.5 }
+      }
+    },
+    {
+      "Material": {
+        "Name": "Plastic",
+        "Pigment": { "Rgb": [0.8, 0.12, 0.1] },
+        "Finish": {
+          "Ambient": 0.1,
+          "Diffuse": 0.7,
+          "Brilliance": 1.0,
+          "Specular": 0.6,
+          "Roughness": 0.05,
+          "Metallic": 0.0,
+          "Reflection": { "Min": 0.05, "Max": 0.25, "Metallic": 0.0, "Falloff": 2.0, "Fresnel": false }
+        },
+        "Interior": { "Ior": 1.5 }
+      }
+    },
+    {
+      "Material": {
+        "Name": "Emerald",
+        "Pigment": { "Rgb": [0.2, 0.75, 0.45] },
+        "Finish": {
+          "Ambient": 0.05,
+          "Diffuse": 0.3,
+          "Brilliance": 3.0,
+          "Specular": 0.9,
+          "Roughness": 0.01,
+          "Metallic": 0.0,
+          "Reflection": { "Min": 0.05, "Max": 0.9, "Metallic": 0.0, "Falloff": 1.5, "Fresnel": true }
+        },
+        "Interior": { "Ior": 1.57 }
+      }
+    },
+    {
+      "Material": {
+        "Name": "Ruby",
+        "Pigment": { "Rgb": [0.8, 0.1, 0.2] },
+        "Finish": {
+          "Ambient": 0.05,
+          "Diffuse": 0.3,
+          "Brilliance": 3.0,
+          "Specular": 0.9,
+          "Roughness": 0.01,
+          "Metallic": 0.0,
+          "Reflection": { "Min": 0.05, "Max": 0.9, "Metallic": 0.0, "Falloff": 1.5, "Fresnel": true }
+        },
+        "Interior": { "Ior": 1.76 }
+      }
+    },
+    {
+      "Material": {
+        "Name": "Mirror",
+        "Pigment": { "Rgb": [0.98, 0.98, 0.98] },
+        "Finish": {
+          "Ambient": 0.01,
+          "Diffuse": 0.02,
+          "Brilliance": 1.0,
+          "Specular": 0.5,
+          "Roughness": 0.001,
+          "Metallic": 1.0,
+          "Reflection": { "Min": 0.95, "Max": 1.0, "Metallic": 1.0, "Falloff": 1.0, "Fresnel": false }
+        },
+        "Interior": { "Ior": 1.5 }
+      }
+    }
+  ],
   "PigmentsList": [
     {
       "Pigment": {

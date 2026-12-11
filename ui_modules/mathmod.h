@@ -267,6 +267,7 @@ public:
     bool rayTracerMetallic = false;  // tint reflection with the surface color
     int rayTracerReflExp = 10;       // reflected-image contrast (0.2..5.0)
     int rayTracerReflDepth = 3;      // reflection recursion depth (1..8)
+    int rayTracerMaterialIndex = 0;  // MaterialList preset (0 = None / model colors)
     GLint uniformImageTextureProjection = -1;
     QVector2D mousePressPosition;
     qreal angularSpeed = 0;

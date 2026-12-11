@@ -48,6 +48,7 @@ public:
     QList<jpariso> JParIso;
     QJsonArray JTextures;
     QJsonArray JPigments;
+    QJsonArray JMaterials;
 };
 
 #endif // PARISODEF_H

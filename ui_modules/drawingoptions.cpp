@@ -131,6 +131,10 @@ DrawingOptions::DrawingOptions(QWidget *parent) : QMainWindow(parent)
     connect(ui.rtReflDepthSlider, &QSlider::valueChanged, this,
             [this, syncRtValueLabels](int) { syncRtValueLabels();
                 if (MathmodRef) MathmodRef->rayTracerReflDepth = ui.rtReflDepthSlider->value(); });
+    // Material preset selection (index 0 = "None (model colors)").
+    connect(ui.comboBoxRayTracerMaterial,
+            QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int idx) { if (MathmodRef) MathmodRef->rayTracerMaterialIndex = idx; });
     IndexcurrentComponent = -1;
     IsolistItemRef = nullptr;
     select.selectedoptions.showall = false;
@@ -4704,6 +4708,7 @@ void DrawingOptions::UpdateGui()
     ui.choice->insertItems(0, LstModelTexture.listeModels);
     ui.comboBoxTexture->insertItems(0, LstModelTexture.listeTextures);
     ui.comboBoxPigment->insertItems(0, LstModelTexture.listePigments);
+    ui.comboBoxRayTracerMaterial->insertItems(0, LstModelTexture.listeMaterials);
     MathmodRef->setInfoVisible(infos == 1);
     AddListModels();
 

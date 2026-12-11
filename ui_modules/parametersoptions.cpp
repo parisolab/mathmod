@@ -138,7 +138,8 @@ Parametersoptions::LoadCollectionModels(QJsonObject &Jcollection,
     QStringList lst;
     QJsonArray array2 = pariso.JTextures = Collection["TexturesList"].toArray();
     QJsonArray array3 = pariso.JPigments = Collection["PigmentsList"].toArray();
-    QStringList lst_2, lst_3;
+    QJsonArray array4 = pariso.JMaterials = Collection["MaterialList"].toArray();
+    QStringList lst_2, lst_3, lst_4;
     QString a;
     QJsonObject jsobj;
     QJsonArray  jsarray;
@@ -164,6 +165,18 @@ Parametersoptions::LoadCollectionModels(QJsonObject &Jcollection,
         }
     }
     lst_3.insert(0, "PigmentsList (" + QString::number(lst_3.count()) + ")");
+    // Materials List (POV-Ray style ray-tracer presets): index 0 is the
+    // functional "None" entry (keep the model's own colors).
+    for (int i = 0; i < array4.size(); i++)
+    {
+        if ((array4[i].toObject())["Material"].isObject())
+        {
+            jsobj = (array4[i].toObject())["Material"].toObject();
+            a = (jsobj)["Name"].toString();
+            lst_4.append(a);
+        }
+    }
+    lst_4.insert(0, QStringLiteral("None (model colors)"));
 
     for (int i = 0; i < array.size(); i++)
     {
@@ -256,6 +269,7 @@ Parametersoptions::LoadCollectionModels(QJsonObject &Jcollection,
     str.listeModels = lst;
     str.listeTextures = lst_2;
     str.listePigments = lst_3;
+    str.listeMaterials = lst_4;
     return str;
 }
 

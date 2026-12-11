@@ -2200,6 +2200,62 @@ void MathMod::keyPressEvent(QKeyEvent *e)
     update();
 }
 
+// Apply a POV-Ray style material preset (mathmodcollection.js "MaterialList")
+// to the ray tracer:
+//   pigment { rgb <r,g,b> }  -> flat color override (replaces model colors)
+//   finish { ambient/diffuse/specular } -> scale the light weights;
+//            brilliance sharpens the diffuse falloff; roughness tightens
+//            (small values) or broadens (large) the specular highlight;
+//            metallic tints the specular highlight with the albedo.
+//   finish { reflection { min, max, metallic, falloff, fresnel } }
+//   interior { ior }         -> the reflection block.
+static void applyRayTracerMaterial(raytracer::RayTracer& rt, const QJsonObject& mat)
+{
+    if (mat.isEmpty())
+        return;
+    // pigment { rgb <r, g, b> }
+    const QJsonArray rgb = mat["Pigment"].toObject()["Rgb"].toArray();
+    if (rgb.size() >= 3)
+        rt.setColorOverride(raytracer::Rgba{rgb[0].toDouble(), rgb[1].toDouble(),
+                                            rgb[2].toDouble(), 1.0});
+    // finish { ... }
+    const QJsonObject finish = mat["Finish"].toObject();
+    raytracer::Light L = rt.light();
+    const double fAmb = finish["Ambient"].toDouble(1.0);
+    const double fDif = finish["Diffuse"].toDouble(1.0);
+    const double fSpe = finish["Specular"].toDouble(1.0);
+    L.ambient  = raytracer::Rgba{L.ambient.r * fAmb, L.ambient.g * fAmb,
+                                 L.ambient.b * fAmb, L.ambient.a};
+    L.diffuse  = raytracer::Rgba{L.diffuse.r * fDif, L.diffuse.g * fDif,
+                                 L.diffuse.b * fDif, L.diffuse.a};
+    L.specular = raytracer::Rgba{L.specular.r * fSpe, L.specular.g * fSpe,
+                                 L.specular.b * fSpe, L.specular.a};
+    L.brilliance = finish["Brilliance"].toDouble(0.0);
+    L.specularTinted = finish["Metallic"].toDouble(1.0) >= 0.5;
+    // Roughness: lower = tighter, shinier highlight (inverse shininess scale).
+    const double rough = finish["Roughness"].toDouble(0.0);
+    if (rough > 0.0)
+        L.shininess = qBound(1.0, L.shininess * (0.05 / rough), 1000.0);
+    rt.setLight(L);
+    // reflection { ... } + interior { ior }
+    raytracer::Reflection R = rt.reflection();
+    bool changed = false;
+    const QJsonObject refl = finish["Reflection"].toObject();
+    if (!refl.isEmpty())
+    {
+        if (refl.contains("Min")) R.amountMin = refl["Min"].toDouble();
+        if (refl.contains("Max")) R.amountMax = refl["Max"].toDouble();
+        R.metallic = refl["Metallic"].toDouble(0.0) >= 0.5;
+        if (refl.contains("Falloff")) R.falloff = refl["Falloff"].toDouble();
+        if (refl.contains("Fresnel")) R.fresnel = refl["Fresnel"].toBool();
+        changed = true;
+    }
+    const double ior = mat["Interior"].toObject()["Ior"].toDouble(0.0);
+    if (ior > 0.0) { R.ior = ior; changed = true; }
+    if (changed)
+        rt.setReflection(R);
+}
+
 // Renders the current model directly from its mathematical functions with
 // the standalone ray tracer (no mesh). The scene is built synchronously from
 // the loaded model, then traced on a worker thread so the UI stays alive;
@@ -2241,6 +2297,17 @@ void MathMod::rayTraceCurrentModel()
         refl.exponent  = rayTracerReflExp / 10.0;
         refl.maxDepth  = rayTracerReflDepth;
         rt->setReflection(refl);
+    }
+
+    // Material preset (Appearance -> Ray Tracer tab): overrides the light
+    // weights, the reflection block and the surface color (its pigment).
+    // Index 0 = "None (model colors)" keeps everything above.
+    if (rayTracerMaterialIndex >= 1 &&
+        rayTracerMaterialIndex <= collection.JMaterials.size())
+    {
+        const QJsonObject mat = collection.JMaterials[rayTracerMaterialIndex - 1]
+                                    .toObject()["Material"].toObject();
+        applyRayTracerMaterial(*rt, mat);
     }
 
     // Reuse the viewer's camera instead of the bridge's automatic one.

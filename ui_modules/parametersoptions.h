@@ -34,6 +34,7 @@ struct ListeModelTexture
     QStringList listeModels;
     QStringList listeTextures;
     QStringList listePigments;
+    QStringList listeMaterials;
 };
 
 class Parametersoptions
