@@ -229,6 +229,16 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
         rt.addInternalFunction(mt->FunctNames[j], fvars, mt->Functs[j]);
     }
 
+    // ---- imported internal functions (MathMod built-ins, e.g. NoiseW) ----
+    // The model's "Import" list references C++ entry points already resolved
+    // by the mesher; link them into the ray tracer's parsers so formulas
+    // that call them (Fxyz / Texture Noise) parse instead of failing.
+    for (size_t j = 0; j < mt->ImportedInternalFunctions.size(); ++j)
+    {
+        const InternalFuncDefinition& def = mt->ImportedInternalFunctions[j];
+        rt.addInternalFunctionPtr(def.name, def.ptr, def.param);
+    }
+
     // ---- shading (the model's global texture / pigment / noise) ----------
     Shading shading;
     shading.flatColor = Rgba{0.72, 0.74, 0.78, 1.0};
@@ -296,8 +306,46 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                 // Domain box: the mesher's coverage — implicit tracing is
                 // clipped to it so the render matches the viewer.
                 s.hasBox = true;
-                s.boxMin = meshMin;
-                s.boxMax = meshMax;
+                // Inflate by 3% per axis: mesher vertices stop up to about
+                // one grid cell short of the analytic surface's extrema, so
+                // an exact box clips rays grazing those poke-through regions
+                // (holes at lobe tips / bounding-box limits).
+                {
+                    const QVector3D ext = (meshMax - meshMin) * 0.03f;
+                    s.boxMin = meshMin - ext;
+                    s.boxMax = meshMax + ext;
+                }
+                // Per-component JSON sampling domain: the mesher meshes each
+                // component inside its own Xmin..Zmax. Periodic formulas
+                // (e.g. CheckerTexture's Schwarz/Sinus sheets) must not be
+                // traced outside it or they smear lattices across the whole
+                // scene ("components mixed"). Clip to the tighter of the
+                // mesh-bounds box and the component domain, and tighten the
+                // bounding sphere to match. Falls back to the mesh-bounds
+                // box when a domain is missing or fails to evaluate.
+                {
+                    bool dokx, doky, dokz;
+                    const double dx0 = evalScalar(is.xmin, mt, dokx), dx1 = evalScalar(is.xmax, mt, dokx);
+                    const double dy0 = evalScalar(is.ymin, mt, doky), dy1 = evalScalar(is.ymax, mt, doky);
+                    const double dz0 = evalScalar(is.zmin, mt, dokz), dz1 = evalScalar(is.zmax, mt, dokz);
+                    if (dokx && doky && dokz && dx0 < dx1 && dy0 < dy1 && dz0 < dz1)
+                    {
+                        const QVector3D ib(std::max(double(s.boxMin.x()), dx0),
+                                           std::max(double(s.boxMin.y()), dy0),
+                                           std::max(double(s.boxMin.z()), dz0));
+                        const QVector3D iX(std::min(double(s.boxMax.x()), dx1),
+                                           std::min(double(s.boxMax.y()), dy1),
+                                           std::min(double(s.boxMax.z()), dz1));
+                        if (ib.x() < iX.x() && ib.y() < iX.y() && ib.z() < iX.z())
+                        {
+                            s.boxMin = ib;
+                            s.boxMax = iX;
+                            const QVector3D c2 = (ib + iX) * 0.5;
+                            s.boundCenter = c2;
+                            s.boundRadius = float((iX - c2).length() * 1.02f);
+                        }
+                    }
+                }
                 bminx = std::min(bminx, double(meshMin.x())); bmaxx = std::max(bmaxx, double(meshMax.x()));
                 bminy = std::min(bminy, double(meshMin.y())); bmaxy = std::max(bmaxy, double(meshMax.y()));
                 bminz = std::min(bminz, double(meshMin.z())); bmaxz = std::max(bmaxz, double(meshMax.z()));
@@ -315,10 +363,16 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                     s.boundCenter = QVector3D(float((x0 + x1) / 2), float((y0 + y1) / 2), float((z0 + z1) / 2));
                     s.boundRadius = float(0.5 * std::sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)
                                                           + (z1 - z0) * (z1 - z0)));
-                    // Domain box: the JSON sampling domain.
+                    // Domain box: the JSON sampling domain, inflated by 3%
+                    // per axis (mesher grid-edge poke-through, see above).
                     s.hasBox = true;
-                    s.boxMin = QVector3D(float(x0), float(y0), float(z0));
-                    s.boxMax = QVector3D(float(x1), float(y1), float(z1));
+                    {
+                        const float ex = float(x1 - x0) * 0.03f + 1e-3f;
+                        const float ey = float(y1 - y0) * 0.03f + 1e-3f;
+                        const float ez = float(z1 - z0) * 0.03f + 1e-3f;
+                        s.boxMin = QVector3D(float(x0) - ex, float(y0) - ey, float(z0) - ez);
+                        s.boxMax = QVector3D(float(x1) + ex, float(y1) + ey, float(z1) + ez);
+                    }
                     bminx = std::min(bminx, x0); bmaxx = std::max(bmaxx, x1);
                     bminy = std::min(bminy, y0); bmaxy = std::max(bmaxy, y1);
                     bminz = std::min(bminz, z0); bmaxz = std::max(bmaxz, z1);

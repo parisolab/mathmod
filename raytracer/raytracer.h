@@ -238,6 +238,13 @@ public:
                              const std::string& vars,
                              const std::string& expr);
 
+    // Register a MathMod built-in internal function (a C++ entry point of
+    // the shape double(const double*)) — the models' "Import" list (e.g.
+    // NoiseW -> TurbulenceWorley). paramCount = number of arguments.
+    void addInternalFunctionPtr(const std::string& name,
+                                double (*fn)(const double*),
+                                unsigned paramCount);
+
     // Add a surface to the scene.
     void addSurface(const Surface& surface);
 

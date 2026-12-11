@@ -90,13 +90,32 @@ inline double saturate(double v) { return clampd(v, 0.0, 1.0); }
  **                          expression construction                        **
  *****************************************************************************/
 
+// A MathMod built-in internal function (C++ entry point of the shape
+// double(const double*)) registered for the ray tracer's parsers — the
+// model's "Import" list (e.g. NoiseW -> TurbulenceWorley).
+struct PtrFuncDef
+{
+    std::string name;
+    FunctionParser::FunctionPtr fn;
+    unsigned param;
+};
+
+// fparser wrapper around a double(const double*) entry point.
+struct PtrFunctionWrapper : public FunctionParser::FunctionWrapper
+{
+    FunctionParser::FunctionPtr fn;
+    explicit PtrFunctionWrapper(FunctionParser::FunctionPtr f) : fn(f) {}
+    double callFunction(const double* args) override { return fn(args); }
+};
+
 // Builds a FunctionParser: registers the global constants ("pi" included),
 // links every internal function, parses the expression and sizes the psh/get
 // stack. Returns nullptr (and reports to stderr) on a parse error.
 FunctionParser* buildParser(const std::string& expr,
                             const std::string& vars,
                             const std::vector<std::pair<std::string, double> >& constants,
-                            const std::vector<std::pair<std::string, FunctionParser*> >& funcs)
+                            const std::vector<std::pair<std::string, FunctionParser*> >& funcs,
+                            const std::vector<PtrFuncDef>& ptrFuncs)
 {
     if (expr.empty())
         return nullptr;
@@ -106,6 +125,12 @@ FunctionParser* buildParser(const std::string& expr,
         p->AddConstant(constants[i].first, constants[i].second);
     for (size_t i = 0; i < funcs.size(); ++i)
         p->AddFunction(funcs[i].first, *funcs[i].second);
+    // Imported built-in functions (the model's "Import" list).
+    for (size_t i = 0; i < ptrFuncs.size(); ++i)
+    {
+        PtrFunctionWrapper w(ptrFuncs[i].fn);
+        p->AddFunctionWrapper(ptrFuncs[i].name, w, ptrFuncs[i].param);
+    }
     p->Parse(expr, vars);
     if (p->GetParseErrorType() != FunctionParser::FP_NO_ERROR)
     {
@@ -1269,6 +1294,7 @@ class RayTracer::Impl
 public:
     std::vector<std::pair<std::string, double> > constants;
     std::vector<std::pair<std::string, std::pair<std::string, std::string> > > internalFuncs; // name -> (vars, expr)
+    std::vector<PtrFuncDef> ptrFuncs;   // imported built-in functions ("Import" list)
     std::vector<Surface> surfaces;
     Camera camera;
     std::vector<Light> lights;
@@ -1322,6 +1348,11 @@ public:
         const double invGamma = 1.0 / (gamma <= 0 ? 2.2 : gamma);
 
         QImage image(width, height, QImage::Format_RGB32);
+        // QImage allocates its pixel buffer lazily; force it here so the
+        // worker threads' first scanLine() calls cannot race on that
+        // allocation (concurrent first access corrupted scanlines, rendering
+        // some rows with garbage geometry).
+        image.fill(qRgb(0, 0, 0));
 
         // One surface against a batch of rays: the marcher choice mirrors
         // the main loop — fixed-step scan for bounded/conditioned implicit
@@ -1570,6 +1601,12 @@ public:
             // Link previously defined internal functions (definition order).
             for (size_t f = 0; f < funcLinks.size(); ++f)
                 p->AddFunction(funcLinks[f].first, *funcLinks[f].second);
+            // Imported built-in functions (the model's "Import" list).
+            for (size_t f = 0; f < ptrFuncs.size(); ++f)
+            {
+                PtrFunctionWrapper w(ptrFuncs[f].fn);
+                p->AddFunctionWrapper(ptrFuncs[f].name, w, ptrFuncs[f].param);
+            }
             p->Parse(expr, vars);
             if (p->GetParseErrorType() != FunctionParser::FP_NO_ERROR)
             {
@@ -1603,16 +1640,16 @@ public:
             if (s.kind == Surface::Implicit)
             {
                 cs->implicitSurf.reset(new ImplicitSurface());
-                cs->implicitSurf->F = buildParser(s.implicitExpr, "x,y,z,t", constants, funcLinks);
+                cs->implicitSurf->F = buildParser(s.implicitExpr, "x,y,z,t", constants, funcLinks, ptrFuncs);
                 if (!cs->implicitSurf->F)
                     continue;
             }
             else
             {
                 cs->paramSurf.reset(new ParametricSurface());
-                cs->paramSurf->fx = buildParser(s.fx, "u,v,t", constants, funcLinks);
-                cs->paramSurf->fy = buildParser(s.fy, "u,v,t", constants, funcLinks);
-                cs->paramSurf->fz = buildParser(s.fz, "u,v,t", constants, funcLinks);
+                cs->paramSurf->fx = buildParser(s.fx, "u,v,t", constants, funcLinks, ptrFuncs);
+                cs->paramSurf->fy = buildParser(s.fy, "u,v,t", constants, funcLinks, ptrFuncs);
+                cs->paramSurf->fz = buildParser(s.fz, "u,v,t", constants, funcLinks, ptrFuncs);
                 if (!cs->paramSurf->fx || !cs->paramSurf->fy || !cs->paramSurf->fz)
                     continue;
                 cs->paramSurf->u0 = evalNumeric(s.uMin, constants, funcLinks);
@@ -1643,27 +1680,27 @@ public:
                 cs->shading.image = s.shading.image.convertToFormat(QImage::Format_RGB32);
             for (size_t c = 0; c < s.shading.texture.size(); ++c)
             {
-                FunctionParser* p = buildParser(s.shading.texture[c], shVars, constants, funcLinks);
+                FunctionParser* p = buildParser(s.shading.texture[c], shVars, constants, funcLinks, ptrFuncs);
                 if (p) { ownership.push_back(std::unique_ptr<FunctionParser>(p)); cs->shading.texture.push_back(p); }
             }
             if (!s.shading.gradient.empty())
             {
-                FunctionParser* p = buildParser(s.shading.gradient, shVars, constants, funcLinks);
+                FunctionParser* p = buildParser(s.shading.gradient, shVars, constants, funcLinks, ptrFuncs);
                 if (p) { ownership.push_back(std::unique_ptr<FunctionParser>(p)); cs->shading.gradient = p; }
             }
             for (size_t c = 0; c < s.shading.stops.size(); ++c)
             {
-                FunctionParser* p = buildParser(s.shading.stops[c], shVars, constants, funcLinks);
+                FunctionParser* p = buildParser(s.shading.stops[c], shVars, constants, funcLinks, ptrFuncs);
                 if (p) { ownership.push_back(std::unique_ptr<FunctionParser>(p)); cs->shading.stops.push_back(p); }
             }
             if (!s.shading.noise.empty())
             {
-                FunctionParser* p = buildParser(s.shading.noise, shVars, constants, funcLinks);
+                FunctionParser* p = buildParser(s.shading.noise, shVars, constants, funcLinks, ptrFuncs);
                 if (p) { ownership.push_back(std::unique_ptr<FunctionParser>(p)); cs->shading.noise = p; }
             }
             if (!s.condition.empty())
             {
-                FunctionParser* p = buildParser(s.condition, shVars, constants, funcLinks);
+                FunctionParser* p = buildParser(s.condition, shVars, constants, funcLinks, ptrFuncs);
                 if (p) { ownership.push_back(std::unique_ptr<FunctionParser>(p)); cs->condition = p; }
             }
             compiled.push_back(std::move(cs));
@@ -1786,6 +1823,17 @@ void RayTracer::addInternalFunction(const std::string& name,
                                     const std::string& expr)
 {
     d->internalFuncs.push_back(std::make_pair(name, std::make_pair(vars, expr)));
+}
+
+void RayTracer::addInternalFunctionPtr(const std::string& name,
+                                       double (*fn)(const double*),
+                                       unsigned paramCount)
+{
+    PtrFuncDef def;
+    def.name = name;
+    def.fn = fn;
+    def.param = paramCount;
+    d->ptrFuncs.push_back(def);
 }
 
 void RayTracer::addSurface(const Surface& surface)
