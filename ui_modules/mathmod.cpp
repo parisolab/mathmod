@@ -2310,6 +2310,40 @@ void MathMod::rayTraceCurrentModel()
         applyRayTracerMaterial(*rt, mat);
     }
 
+    // Optional checker floor (Appearance -> Ray Tracer tab): a large plane
+    // just below the model. It is emissive (stays bright even under dark
+    // materials like Mirror/Glass), non-reflective (the checker stays visible
+    // instead of mirroring) and immune to the material color override — it
+    // gives mirrors something to reflect instead of the dark background.
+    if (rayTracerFloor)
+    {
+        const double ex = BoxMaxX - BoxMinX, ey = BoxMaxY - BoxMinY, ez = BoxMaxZ - BoxMinZ;
+        const double E = qMax(ex, qMax(ey, ez));
+        if (E > 1e-9)
+        {
+            const double cx = (BoxMinX + BoxMaxX) / 2, cy = (BoxMinY + BoxMaxY) / 2;
+            const double floorZ = BoxMinZ - qMax(0.02 * ez, 0.005 * E);
+            const double cell = E / 8.0;
+            raytracer::Surface floor;
+            floor.kind = raytracer::Surface::Implicit;
+            floor.implicitExpr = QString("z-(%1)").arg(floorZ, 0, 'f', 6).toStdString();
+            floor.hasBound = true;
+            floor.boundCenter = QVector3D(float(cx), float(cy), float(floorZ));
+            floor.boundRadius = float(8.5 * E);
+            floor.hasBox = true;
+            floor.boxMin = QVector3D(float(cx - 8 * E), float(cy - 8 * E), float(floorZ - 0.02 * E));
+            floor.boxMax = QVector3D(float(cx + 8 * E), float(cy + 8 * E), float(floorZ + 0.02 * E));
+            const std::string chk = QString("(int(abs(x-(%1))/%2)+int(abs(y-(%3))/%2))%2")
+                                    .arg(cx, 0, 'f', 4).arg(cell, 0, 'f', 6).arg(cy, 0, 'f', 4).toStdString();
+            floor.shading.mode = raytracer::Shading::Texture;
+            floor.shading.texture = { chk, chk, chk };
+            floor.emissive = true;
+            floor.noReflection = true;
+            floor.ignoreColorOverride = true;
+            rt->addSurface(floor);
+        }
+    }
+
     // Reuse the viewer's camera instead of the bridge's automatic one.
     // The viewer view matrix is T(panX, panY, -cameraDistance) * R(rotation)
     // with a 60-degree vertical FOV (see proj() and draw()). The mesh is

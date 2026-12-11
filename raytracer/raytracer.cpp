@@ -499,6 +499,11 @@ struct CompiledSurface
     bool hasBox = false;
     Vec3 boxMin{0, 0, 0};
     Vec3 boxMax{0, 0, 0};
+
+    // Material-rendering flags (see Surface).
+    bool emissive = false;
+    bool noReflection = false;
+    bool ignoreColorOverride = false;
     // CND acceptance mask (see Surface::cndAccept).
     unsigned char cndAccept = 3;
 
@@ -1620,6 +1625,8 @@ public:
                                 out[j] = shadeHit(h, compiled, &albedo);
                                 if (depth >= reflection.maxDepth)
                                     continue;
+                                if (compiled[h.surface]->noReflection)
+                                    continue;
                                 const double amount =
                                     reflectionWeight(std::fabs(rr[j].d.dot(h.normal)));
                                 if (amount <= 1e-4)
@@ -1646,6 +1653,8 @@ public:
                     for (int j = 0; j < nRays; ++j)
                     {
                         if (!best[j].found)
+                            continue;
+                        if (compiled[best[j].surface]->noReflection)
                             continue;
                         const double amount =
                             reflectionWeight(std::fabs(rays[j].d.dot(best[j].normal)));
@@ -1792,6 +1801,9 @@ public:
             cs->hasBox = s.hasBox;
             cs->boxMin = Vec3(s.boxMin.x(), s.boxMin.y(), s.boxMin.z());
             cs->boxMax = Vec3(s.boxMax.x(), s.boxMax.y(), s.boxMax.z());
+            cs->emissive = s.emissive;
+            cs->noReflection = s.noReflection;
+            cs->ignoreColorOverride = s.ignoreColorOverride;
             cs->cndAccept = s.cndAccept;
 
             if (s.kind == Surface::Implicit)
@@ -1923,11 +1935,15 @@ private:
         const CompiledSurface& cs = *compiled[best.surface];
         Rgba albedo = cs.shading.eval(best.pos.x, best.pos.y, best.pos.z,
                                       best.u, best.v, time, backFacing);
-        // Material presets with their own pigment replace the surface color.
-        if (hasColorOverride)
+        // Material presets with their own pigment replace the surface color
+        // (unless the surface keeps its own — the checker floor).
+        if (hasColorOverride && !cs.ignoreColorOverride)
             albedo = colorOverride;
         if (albedoOut)
             *albedoOut = albedo;
+        // Emissive surfaces (the checker floor) ignore the lights.
+        if (cs.emissive)
+            return Rgba{albedo.r, albedo.g, albedo.b, albedo.a};
 
         Vec3 N = backFacing ? -best.normal : best.normal;
 

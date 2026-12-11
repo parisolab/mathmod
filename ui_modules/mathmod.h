@@ -268,6 +268,7 @@ public:
     int rayTracerReflExp = 10;       // reflected-image contrast (0.2..5.0)
     int rayTracerReflDepth = 3;      // reflection recursion depth (1..8)
     int rayTracerMaterialIndex = 0;  // MaterialList preset (0 = None / model colors)
+    bool rayTracerFloor = false;     // optional checker floor (ray tracer only)
     GLint uniformImageTextureProjection = -1;
     QVector2D mousePressPosition;
     qreal angularSpeed = 0;

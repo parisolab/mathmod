@@ -174,6 +174,21 @@ struct Surface
     // viewer, which by default draws both the CND-verified and the
     // CND-not-verified triangle blocks (LocalScene.cndoptions[0]/[1]).
     unsigned char cndAccept = 3;
+
+    // Material-rendering flags (used by the "MaterialList" presets and the
+    // optional checker floor):
+    //   emissive            - shade the albedo unlit (full bright), ignoring
+    //                         the lights (studio-floor trick that keeps the
+    //                         floor bright under dark-finish materials such
+    //                         as Mirror/Glass).
+    //   noReflection        - this surface never spawns reflection rays (the
+    //                         checker floor stays visible instead of turning
+    //                         into a mirror under a Mirror material).
+    //   ignoreColorOverride - keep the surface's own color even when a
+    //                         material preset overrides the albedo.
+    bool emissive = false;
+    bool noReflection = false;
+    bool ignoreColorOverride = false;
 };
 
 //----------------------------------------------------------------------------

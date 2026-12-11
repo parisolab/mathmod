@@ -135,6 +135,9 @@ DrawingOptions::DrawingOptions(QWidget *parent) : QMainWindow(parent)
     connect(ui.comboBoxRayTracerMaterial,
             QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int idx) { if (MathmodRef) MathmodRef->rayTracerMaterialIndex = idx; });
+    // Optional checker floor (ray tracer only).
+    connect(ui.rtFloorCheck, &QCheckBox::toggled, this,
+            [this](bool on) { if (MathmodRef) MathmodRef->rayTracerFloor = on; });
     IndexcurrentComponent = -1;
     IsolistItemRef = nullptr;
     select.selectedoptions.showall = false;
