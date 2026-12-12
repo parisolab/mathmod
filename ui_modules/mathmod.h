@@ -213,6 +213,10 @@ public:
     GLint uniformLightAmbient;
     GLint uniformLightDiffuse;
     GLint uniformLightSpecular;
+    GLint uniformUseMaterialColor;
+    GLint uniformMaterialColor;
+    GLint uniformMaterialSpecTint;
+    GLint uniformMaterialReflect;
     GLint attribVertexPosition;
     GLint attribVertexNormal;
     GLint attribVertexColor;
@@ -242,6 +246,11 @@ public:
         bool isPigment = false;
     };
     std::vector<ComponentTextureSlot> m_componentTextures;
+    // Set when ApplyComponentTextureSlots writes vertex colors: draw() must
+    // re-upload the vertex buffer even when no mesh fit is pending, otherwise
+    // the viewer keeps showing stale vertex colors (the ray tracer evaluates
+    // the slots directly and is unaffected).
+    bool m_recolorPendingUpload = false;
     GLuint m_uvVbo = 0;
     std::vector<float> uvCoords;
     GLint uniformImageTexture = -1;
@@ -269,6 +278,21 @@ public:
     int rayTracerReflDepth = 3;      // reflection recursion depth (1..8)
     int rayTracerMaterialIndex = 0;  // MaterialList preset (0 = None / model colors)
     bool rayTracerFloor = false;     // optional checker floor (ray tracer only)
+    // Viewer-side material preset (same combo as the ray tracer): parsed
+    // coefficients kept so the OpenGL viewer stays synchronized with the
+    // ray-traced appearance (pigment color, finish light scales,
+    // roughness-derived shininess, metallic specular tint).
+    bool viewerMaterialActive = false;
+    float matColorRgb[3] = {1.0f, 1.0f, 1.0f};
+    float matAmbScale = 1.0f;
+    float matDifScale = 1.0f;
+    float matSpeScale = 1.0f;
+    float matShininess = -1.0f; // < 0: use the viewer's shininess setting
+    float matSpecTint = 0.0f;   // 1: pigment-tinted specular (metallic)
+    // Material reflection { min, max } — compensated in the fragment shader
+    // (the GL viewer has no reflection pass; metals would render black).
+    float matReflMin = 0.0f;
+    float matReflMax = 0.0f;
     GLint uniformImageTextureProjection = -1;
     QVector2D mousePressPosition;
     qreal angularSpeed = 0;
@@ -527,6 +551,7 @@ public slots:
     void CalculateTexturePoints(int type);
     void CalculatePigmentPoints(int type);
     void rayTraceCurrentModel();
+    void setViewerMaterial(int index);
     void LoadShadersFiles();
     void UpdateGL();
     int  TorsionIso();

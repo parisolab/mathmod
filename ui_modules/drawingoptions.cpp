@@ -132,9 +132,14 @@ DrawingOptions::DrawingOptions(QWidget *parent) : QMainWindow(parent)
             [this, syncRtValueLabels](int) { syncRtValueLabels();
                 if (MathmodRef) MathmodRef->rayTracerReflDepth = ui.rtReflDepthSlider->value(); });
     // Material preset selection (index 0 = "None (model colors)").
+    // Applies to both the ray tracer and the OpenGL viewer (synchronized).
     connect(ui.comboBoxRayTracerMaterial,
             QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            [this](int idx) { if (MathmodRef) MathmodRef->rayTracerMaterialIndex = idx; });
+            [this](int idx) { if (MathmodRef)
+            {
+                MathmodRef->rayTracerMaterialIndex = idx;
+                MathmodRef->setViewerMaterial(idx);
+            } });
     // Optional checker floor (ray tracer only).
     connect(ui.rtFloorCheck, &QCheckBox::toggled, this,
             [this](bool on) { if (MathmodRef) MathmodRef->rayTracerFloor = on; });
@@ -4711,7 +4716,12 @@ void DrawingOptions::UpdateGui()
     ui.choice->insertItems(0, LstModelTexture.listeModels);
     ui.comboBoxTexture->insertItems(0, LstModelTexture.listeTextures);
     ui.comboBoxPigment->insertItems(0, LstModelTexture.listePigments);
+    // Block signals while populating: inserting the first item changes the
+    // current index (-1 -> 0) and would fire currentIndexChanged, resetting
+    // rayTracerMaterialIndex to "None" on every UpdateGui.
+    ui.comboBoxRayTracerMaterial->blockSignals(true);
     ui.comboBoxRayTracerMaterial->insertItems(0, LstModelTexture.listeMaterials);
+    ui.comboBoxRayTracerMaterial->blockSignals(false);
     MathmodRef->setInfoVisible(infos == 1);
     AddListModels();
 
@@ -5046,10 +5056,17 @@ QVector<uint> DrawingOptions::comboTargetComponents() const
     const int total = qMax(0, ui.comboBoxColorComponent->count() - 2);
     if (index == ComboAllIndex)
     {
-        // "All": every component.
+        // "All": every component of the CURRENT model. Derive the count from
+        // the meshed component ranges instead of the shared combo entries:
+        // the combo is only refreshed by the model-selection path, so after
+        // an editor Run (or with a stale/empty combo) the entry count would
+        // not match the model — and an empty target list silently turned
+        // texture/pigment/color application into a no-op.
+        const uint n = uint(MathmodRef->LocalScene.componentsinfos.ParisoVertex.size() / 2);
         QVector<uint> out;
-        for (int g = 0; g < total; g++)
-            out.append(uint(g));
+        out.reserve(int(n));
+        for (uint g = 0; g < n; g++)
+            out.append(g);
         return out;
     }
     if (index == ComboSelectedIndex)
@@ -5220,6 +5237,12 @@ void DrawingOptions::on_pushButtonClearTexture_clicked()
     const auto &j = MathmodRef->RootObjet.CurrentJsonObject;
     if (j["ParIso"].isArray())
         return;
+    // Turn the vertex-color flag off first: the refreshes below turn it back
+    // on only if the model's global texture/pigment (or a remaining slot)
+    // needs vertex colors. Without this reset a previously applied
+    // per-component texture would keep showing stale vertex colors.
+    if (MathmodRef->LocalScene.componentsinfos.ThereisRGBA.size() > 0)
+        MathmodRef->LocalScene.componentsinfos.ThereisRGBA[0] = false;
     // Re-apply the model's global flow (texture or pigment - exactly one is
     // active for a model) so cleared components render with the model's own
     // colors. Slots are gone, so the slot pass is a no-op.

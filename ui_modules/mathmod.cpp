@@ -370,6 +370,17 @@ void ApplyComponentTextureSlots(MathMod *self, int type, bool isPigment)
                 }
             }
         }
+        // Per-component vertex colors were just computed: turn on the
+        // shader's vertex-color path, exactly like the global texture flow
+        // does. Without this flag the computed colors are ignored and the
+        // object falls back to its flat component color (which is why the
+        // surface appeared in a single default color regardless of the
+        // chosen Texture/Pigment).
+        if (self->LocalScene.componentsinfos.ThereisRGBA.size() > 0)
+            self->LocalScene.componentsinfos.ThereisRGBA[0] = true;
+        // The vertex buffer must be re-uploaded even when no mesh fit is
+        // pending (the colors changed on an already-fitted mesh).
+        self->m_recolorPendingUpload = true;
     }
 }
 } // namespace
@@ -1778,6 +1789,10 @@ void MathMod::CreateShaderProgram()
             uniform sampler2D imageTexture;
             uniform int useImageTexture;
             uniform int imageTextureProjection;
+            uniform int useMaterialColor;
+            uniform vec4 materialColor;
+            uniform float materialSpecTint;
+            uniform vec2 materialReflect; // { min, max } reflection amounts
             // varyings
             varying vec3 esVertex, esNormal;
             varying vec4 color;
@@ -1869,6 +1884,13 @@ void MathMod::CreateShaderProgram()
                     }
                     color1 = texture2D(imageTexture, texUV);
                 }
+                // Material preset (synced with the ray tracer): override the
+                // surface color with the material pigment. The wireframe/grid
+                // color keeps its own color (drawgridColor == 1).
+                if(useMaterialColor == 1 && drawgridColor == 0)
+                {
+                    color1 = vec4(materialColor.rgb, color1.a);
+                }
                 vec3 view = normalize(-esVertex);
                 vec3 halfv = normalize(light + view);
 
@@ -1880,7 +1902,26 @@ void MathMod::CreateShaderProgram()
                 float dotNL = max(dot(normal, light), 0.0);
                 fragColor += lightDiffuse* color1 * dotNL;          // add diffuse
                 float dotNH = max(dot(normal, halfv), 0.0);
-                fragColor += (pow(dotNH, shininess) * lightSpecular) * color1; // add specular
+                // Specular highlight: tinted by the surface color by default;
+                // with a material preset it follows materialSpecTint (white
+                // for dielectrics, pigment-tinted for metals).
+                vec4 specCol = color1;
+                if(useMaterialColor == 1 && drawgridColor == 0)
+                    specCol = vec4(mix(vec3(1.0), color1.rgb, materialSpecTint), color1.a);
+                fragColor += (pow(dotNH, shininess) * lightSpecular) * specCol; // add specular
+                // Reflection compensation: the GL viewer has no reflection
+                // pass, and metals (Gold, Brass, ...) get their luminosity
+                // from reflections — without this term they would render
+                // almost black. Approximate the mirror reflection with a
+                // fresnel-weighted mix of the material's min/max amounts,
+                // tinted by the pigment (metallic reflections).
+                if(useMaterialColor == 1 && drawgridColor == 0 &&
+                   (materialReflect.x > 0.0 || materialReflect.y > 0.0))
+                {
+                    float rfres = pow(1.0 - max(dot(normal, view), 0.0), 5.0);
+                    float reflAmt = mix(materialReflect.x, materialReflect.y, rfres);
+                    fragColor += vec4(materialColor.rgb * reflAmt, 0.0);
+                }
                 // set frag color
                 //gl_FragColor = (hsvactive == 1)? vec4(hsv2rgb(fragColor.xyz), fragColor.w) : fragColor;
                 gl_FragColor = fragColor;
@@ -2043,6 +2084,10 @@ void MathMod::CreateShaderProgram()
     uniformThereisRGBA               = glGetUniformLocation(shaderprogramId, "thereisRGBA");
     uniformHSVactive                 = glGetUniformLocation(shaderprogramId, "hsvactive");
     uniformShininess                 = glGetUniformLocation(shaderprogramId, "shininess");
+    uniformUseMaterialColor          = glGetUniformLocation(shaderprogramId, "useMaterialColor");
+    uniformMaterialColor             = glGetUniformLocation(shaderprogramId, "materialColor");
+    uniformMaterialSpecTint          = glGetUniformLocation(shaderprogramId, "materialSpecTint");
+    uniformMaterialReflect           = glGetUniformLocation(shaderprogramId, "materialReflect");
     uniformglFrontFacing_1           = glGetUniformLocation(shaderprogramId, "glFrontFacing_1");
     uniformglFrontFacing_2           = glGetUniformLocation(shaderprogramId, "glFrontFacing_2");
     uniformdrawgridColor             = glGetUniformLocation(shaderprogramId, "drawgridColor");
@@ -2055,13 +2100,27 @@ void MathMod::CreateShaderProgram()
     uniformImageTextureProjection    = glGetUniformLocation(shaderprogramId, "imageTextureProjection");
     glUniform1i(uniformUseImageTexture, 0);
     glUniform4fv(uniformLightPosition, 1, lightPosition);
-    glUniform4fv(uniformLightAmbient, 1, lightAmbient);
-    glUniform4fv(uniformLightDiffuse, 1, lightDiffuse);
-    glUniform4fv(uniformLightSpecular, 1, lightSpecular);
+    // Initial light upload honors the active material preset's finish scales
+    // (all scales are 1.0 when no material is selected).
+    {
+        const float la[4] = {lightAmbient[0] * matAmbScale, lightAmbient[1] * matAmbScale,
+                             lightAmbient[2] * matAmbScale, lightAmbient[3]};
+        const float ld[4] = {lightDiffuse[0] * matDifScale, lightDiffuse[1] * matDifScale,
+                             lightDiffuse[2] * matDifScale, lightDiffuse[3]};
+        const float ls[4] = {lightSpecular[0] * matSpeScale, lightSpecular[1] * matSpeScale,
+                             lightSpecular[2] * matSpeScale, lightSpecular[3]};
+        glUniform4fv(uniformLightAmbient, 1, la);
+        glUniform4fv(uniformLightDiffuse, 1, ld);
+        glUniform4fv(uniformLightSpecular, 1, ls);
+    }
     glUniform4fv(uniformFrontColor, 1, frontColor);
     glUniform4fv(uniformBackColor, 1, backColor);
     glUniform4fv(uniformGridColor, 1, gridcol);
-    glUniform1f(uniformShininess, shininessVal);
+    glUniform1f(uniformShininess, matShininess >= 0.0f ? matShininess : float(shininessVal));
+    glUniform1i(uniformUseMaterialColor, viewerMaterialActive ? 1 : 0);
+    glUniform4f(uniformMaterialColor, matColorRgb[0], matColorRgb[1], matColorRgb[2], 1.0f);
+    glUniform1f(uniformMaterialSpecTint, matSpecTint);
+    glUniform2f(uniformMaterialReflect, matReflMin, matReflMax);
     glUniform1i(uniformglFrontFacing_1, LocalScene.glFrontFacingSupport);
     glUniform1i(uniformglFrontFacing_2, LocalScene.glFrontFacingSupport);
     glUniform1i(uniformThereisRGBA, 0);
@@ -2256,6 +2315,57 @@ static void applyRayTracerMaterial(raytracer::RayTracer& rt, const QJsonObject& 
         rt.setReflection(R);
 }
 
+// Parses the MaterialList preset selected in the Appearance -> Ray Tracer
+// tab and caches the viewer-side coefficients (pigment color, finish light
+// scales, roughness-derived shininess, metallic specular tint) so the OpenGL
+// viewer stays synchronized with the ray tracer. Index 0 (or an unknown
+// index) clears the material and restores the plain viewer appearance.
+void MathMod::setViewerMaterial(int index)
+{
+    viewerMaterialActive = false;
+    matAmbScale = matDifScale = matSpeScale = 1.0f;
+    matShininess = -1.0f;
+    matSpecTint = 0.0f;
+    matReflMin = matReflMax = 0.0f;
+    matColorRgb[0] = matColorRgb[1] = matColorRgb[2] = 1.0f;
+    if (index >= 1 && index <= collection.JMaterials.size())
+    {
+        const QJsonObject mat = collection.JMaterials[index - 1]
+                                    .toObject()["Material"].toObject();
+        if (!mat.isEmpty())
+        {
+            // pigment { rgb <r, g, b> }
+            const QJsonArray rgb = mat["Pigment"].toObject()["Rgb"].toArray();
+            if (rgb.size() >= 3)
+            {
+                matColorRgb[0] = float(rgb[0].toDouble());
+                matColorRgb[1] = float(rgb[1].toDouble());
+                matColorRgb[2] = float(rgb[2].toDouble());
+            }
+            // finish { ... } — same mapping as applyRayTracerMaterial.
+            const QJsonObject finish = mat["Finish"].toObject();
+            matAmbScale = float(finish["Ambient"].toDouble(1.0));
+            matDifScale = float(finish["Diffuse"].toDouble(1.0));
+            matSpeScale = float(finish["Specular"].toDouble(1.0));
+            matSpecTint = finish["Metallic"].toDouble(1.0) >= 0.5 ? 1.0f : 0.0f;
+            // reflection { min, max } — viewer-side compensation (no GL
+            // reflection pass; see the fragment shader's material block).
+            const QJsonObject refl = finish["Reflection"].toObject();
+            matReflMin = float(refl["Min"].toDouble(0.0));
+            matReflMax = float(refl["Max"].toDouble(0.0));
+            const double rough = finish["Roughness"].toDouble(0.0);
+            if (rough > 0.0)
+                matShininess = float(qBound(1.0, shininessVal * (0.05 / rough), 1000.0));
+            viewerMaterialActive = true;
+        }
+    }
+    // Force the affected uniforms to be re-uploaded on the next draw.
+    LocalScene.ShininessValUpdated = true;
+    LocalScene.AmbientValUpdated = true;
+    LocalScene.DiffuseValUpdated = true;
+    update();
+}
+
 // Renders the current model directly from its mathematical functions with
 // the standalone ray tracer (no mesh). The scene is built synchronously from
 // the loaded model, then traced on a worker thread so the UI stays alive;
@@ -2333,8 +2443,14 @@ void MathMod::rayTraceCurrentModel()
             floor.hasBox = true;
             floor.boxMin = QVector3D(float(cx - 8 * E), float(cy - 8 * E), float(floorZ - 0.02 * E));
             floor.boxMax = QVector3D(float(cx + 8 * E), float(cy + 8 * E), float(floorZ + 0.02 * E));
-            const std::string chk = QString("(int(abs(x-(%1))/%2)+int(abs(y-(%3))/%2))%2")
-                                    .arg(cx, 0, 'f', 4).arg(cell, 0, 'f', 6).arg(cy, 0, 'f', 4).toStdString();
+            // Build by concatenation, NOT QString::arg: the formula ends with
+            // the literal modulo operator "%2", and arg() would replace every
+            // "%2" placeholder (all instances of the lowest marker) — which
+            // destroyed the operator and made the texture fail to parse.
+            const QString cellS = QString::number(cell, 'f', 6);
+            const std::string chk =
+                ("(int(abs(x-(" + QString::number(cx, 'f', 4) + "))/(" + cellS + "))"
+                 "+int(abs(y-(" + QString::number(cy, 'f', 4) + "))/(" + cellS + ")))" + "%2").toStdString();
             floor.shading.mode = raytracer::Shading::Texture;
             floor.shading.texture = { chk, chk, chk };
             floor.emissive = true;
@@ -3480,6 +3596,7 @@ void MathMod::draw(ObjectProperties *scene)
         CopyData(scene);
         scene->componentsinfos.Interleave = false;
         m_fitPendingUpload = false;
+        m_recolorPendingUpload = false;
         meshUploaded = true;
         // The mesh was replaced: the batched wireframe index buffers now hold
         // indices for the previous mesh. Invalidate them so they are rebuilt
@@ -3492,6 +3609,19 @@ void MathMod::draw(ObjectProperties *scene)
         minTopoCount = 0;
         minTopoTypeDrawing = 0;
     }
+    else if (meshNew && m_recolorPendingUpload)
+    {
+        // Vertex colors changed on an already-fitted mesh (a Texture/Pigment
+        // was applied). The positions are already fitted, so re-uploading is
+        // safe and cheap enough. Without this branch the recolor was skipped
+        // (the gate only uploaded after a mesh fit), and the viewer kept
+        // showing the stale vertex colors while the ray tracer — which
+        // evaluates the slots directly — looked correct.
+        CopyData(scene);
+        scene->componentsinfos.Interleave = false;
+        m_recolorPendingUpload = false;
+        meshUploaded = true;
+    }
     else if (m_fitPendingUpload && !meshNew)
     {
         // Safety net: the mesh was copied into the VBO before the fit ran (an
@@ -3502,8 +3632,9 @@ void MathMod::draw(ObjectProperties *scene)
         CopyData(scene);
         m_fitPendingUpload = false;
     }
-    // meshNew && !m_fitPendingUpload: the new mesh is not fitted yet - skip
-    // the upload and keep drawing the previously fitted mesh.
+    // meshNew && !m_fitPendingUpload && !m_recolorPendingUpload: the new mesh
+    // is not fitted yet - skip the upload and keep drawing the previously
+    // fitted mesh.
     glUseProgram(shaderprogramId);
     // The image texture uniform starts disabled for the frame; DrawPariso
     // enables it per component (per image) for the surface fill.
@@ -3529,22 +3660,36 @@ void MathMod::draw(ObjectProperties *scene)
     glUniformMatrix4fv(uniformMatrixModelView, 1, false, matrixViewx.data());
     glUniformMatrix4fv(uniformMatrixModelViewProjection, 1, false, matrixModelViewProjectionx.data());
     glUniformMatrix4fv(uniformMatrixNormal, 1, false, matrixNormalx.data());
+    // Light uploads apply the active material preset's finish scales
+    // (all scales are 1.0 when no material is selected; the alpha channel is
+    // preserved so transparency keeps working).
     if(LocalScene.ShininessValUpdated)
     {
-        glUniform1f(uniformShininess, shininessVal);
-        glUniform4fv(uniformLightSpecular, 1, lightSpecular);
+        glUniform1f(uniformShininess, matShininess >= 0.0f ? matShininess : float(shininessVal));
+        const float ls[4] = {lightSpecular[0] * matSpeScale, lightSpecular[1] * matSpeScale,
+                             lightSpecular[2] * matSpeScale, lightSpecular[3]};
+        glUniform4fv(uniformLightSpecular, 1, ls);
         LocalScene.ShininessValUpdated =false;
     }
     if(LocalScene.AmbientValUpdated)
     {
-        glUniform4fv(uniformLightAmbient, 1, lightAmbient);
+        const float la[4] = {lightAmbient[0] * matAmbScale, lightAmbient[1] * matAmbScale,
+                             lightAmbient[2] * matAmbScale, lightAmbient[3]};
+        glUniform4fv(uniformLightAmbient, 1, la);
         LocalScene.AmbientValUpdated =false;
     }
     if(LocalScene.DiffuseValUpdated)
     {
-        glUniform4fv(uniformLightDiffuse, 1, lightDiffuse);
+        const float ld[4] = {lightDiffuse[0] * matDifScale, lightDiffuse[1] * matDifScale,
+                             lightDiffuse[2] * matDifScale, lightDiffuse[3]};
+        glUniform4fv(uniformLightDiffuse, 1, ld);
         LocalScene.DiffuseValUpdated =false;
     }
+    // Material preset uniforms (cheap; kept current every frame).
+    glUniform1i(uniformUseMaterialColor, viewerMaterialActive ? 1 : 0);
+    glUniform4f(uniformMaterialColor, matColorRgb[0], matColorRgb[1], matColorRgb[2], 1.0f);
+    glUniform1f(uniformMaterialSpecTint, matSpecTint);
+    glUniform2f(uniformMaterialReflect, matReflMin, matReflMax);
     if(LocalScene.FrontSurfValUpdated)
     {
         glUniform1i(uniformglFrontFacing_1 , LocalScene.glFrontFacingSupport);
