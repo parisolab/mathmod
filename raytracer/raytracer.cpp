@@ -514,6 +514,9 @@ struct CompiledSurface
     // Opt-in divergence-tolerant batch evaluation (see Surface::eval3).
     bool eval3 = false;
 
+    // Opt-in true recursion vectorization (see Surface::eval4).
+    bool eval4 = false;
+
     // Material-rendering flags (see Surface).
     bool emissive = false;
     bool noReflection = false;
@@ -576,7 +579,7 @@ enum { PH_MARCH = 0, PH_FNOW = 1, PH_BISECT = 2, PH_VALIDATE = 3, PH_HIT = 4, PH
 // the batch, division by zero, overflow) the whole batch falls back to
 // scalar evaluation, so results always match the scalar marchers exactly.
 static void evalBatchRaw(FunctionParser* F, unsigned nbvar, const std::vector<double>& vars,
-                         unsigned nb, double* out, bool divergence = false)
+                         unsigned nb, double* out, bool divergence = false, bool eval4 = false)
 {
     if (nb == 0)
         return;
@@ -592,9 +595,11 @@ static void evalBatchRaw(FunctionParser* F, unsigned nbvar, const std::vector<do
     if (streak < 64)
     {
         std::vector<double> res(nb);
-        const double status = divergence
-            ? F->Eval3(&vars[0], nbvar, &res[0], nb)
-            : F->Eval2(&vars[0], nbvar, &res[0], nb);
+        const double status = eval4
+            ? F->Eval4(&vars[0], nbvar, &res[0], nb)
+            : divergence
+                ? F->Eval3(&vars[0], nbvar, &res[0], nb)
+                : F->Eval2(&vars[0], nbvar, &res[0], nb);
         if (status == double(FunctionParser::EVAL_NO_ERROR))
         {
             streak = 0;
@@ -694,7 +699,7 @@ static void batchImplicitNormals(const CompiledSurface& cs,
         v[12]=p.x;  v[13]=p.y;  v[14]=p.z+h; v[15]=cs.timeValue;
     }
     // 4 variable sets per ray (p, p+hx, p+hy, p+hz).
-    evalBatchRaw(cs.implicitSurf->F, 4, vars, unsigned(idx.size()) * 4, &res[0], cs.eval3);
+    evalBatchRaw(cs.implicitSurf->F, 4, vars, unsigned(idx.size()) * 4, &res[0], cs.eval3, cs.eval4);
     for (size_t j = 0; j < idx.size(); ++j)
     {
         const size_t i = idx[j];
@@ -804,7 +809,7 @@ static void batchScanImplicit(const CompiledSurface& cs,
             vars[j*4+0] = p.x; vars[j*4+1] = p.y; vars[j*4+2] = p.z; vars[j*4+3] = cs.timeValue;
         }
         res.resize(active.size());
-        evalBatchRaw(cs.implicitSurf->F, 4, vars, unsigned(active.size()), &res[0], cs.eval3);
+        evalBatchRaw(cs.implicitSurf->F, 4, vars, unsigned(active.size()), &res[0], cs.eval3, cs.eval4);
 
         condIdx.clear();
         for (size_t j = 0; j < active.size(); ++j)
@@ -1069,7 +1074,7 @@ static void batchNewtonImplicit(const CompiledSurface& cs,
             }
         }
         res.assign(slot, 0.0);
-        evalBatchRaw(cs.implicitSurf->F, 4, vars, slot, &res[0], cs.eval3);
+        evalBatchRaw(cs.implicitSurf->F, 4, vars, slot, &res[0], cs.eval3, cs.eval4);
 
         for (size_t j = 0; j < active.size(); ++j)
         {
@@ -1922,6 +1927,7 @@ public:
             cs->timeValue = time;
             cs->sphereTrace = s.sphereTrace;
             cs->eval3 = s.eval3;
+    cs->eval4 = s.eval4;
             cs->hasBound = s.hasBound;
             cs->boundRadius = s.boundRadius;
             cs->boundCenter = Vec3(s.boundCenter.x(), s.boundCenter.y(), s.boundCenter.z());

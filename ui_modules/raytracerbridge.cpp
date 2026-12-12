@@ -285,6 +285,15 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             if (v.isBool()) rtEval3All = v.toBool();
             else if (v.isArray()) rtEval3Arr = v.toArray();
         }
+        // Optional true-recursion-vectorization opt-in:
+        // Iso3D["RTEval4"] — same shape as RTSphereTrace. See Surface::eval4.
+        bool rtEval4All = false;
+        QJsonArray rtEval4Arr;
+        {
+            const QJsonValue v = modelJson["Iso3D"].toObject()["RTEval4"];
+            if (v.isBool()) rtEval4All = v.toBool();
+            else if (v.isArray()) rtEval4Arr = v.toArray();
+        }
         for (uint i = 0; i < n && i < imt->ImplicitStructs.size(); ++i)
         {
             const ImplicitStructure& is = imt->ImplicitStructs[i];
@@ -302,6 +311,8 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                 || (int(i) < rtSphereArr.size() && rtSphereArr.at(int(i)).toBool());
             s.eval3 = rtEval3All
                 || (int(i) < rtEval3Arr.size() && rtEval3Arr.at(int(i)).toBool());
+            s.eval4 = rtEval4All
+                || (int(i) < rtEval4Arr.size() && rtEval4Arr.at(int(i)).toBool());
             // Mirror the viewer's CND triangle-block toggles (both blocks are
             // drawn by default).
             if (viewer)

@@ -158,6 +158,13 @@ struct Surface
     // fparser.hh for the limitations.
     bool eval3 = false;
 
+    // Opt-in true recursion vectorization (script key Iso3D["RTEval4"],
+    // true or a per-component array): the ray tracer uses fparser's Eval4,
+    // which runs the recursive group as vectorized sub-batches at every
+    // recursion level. This is the mode that can beat the scalar cost on
+    // recursion-dominant fields (Indra). Takes precedence over eval3.
+    bool eval4 = false;
+
     // Opt-in DE-aware sphere tracing for implicit surfaces (script key
     // Iso3D["RTSphereTrace"], true or a per-component array). The marcher
     // advances by a relaxed fraction of |F| instead of a fixed step, so a

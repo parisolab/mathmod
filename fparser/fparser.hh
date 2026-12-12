@@ -114,9 +114,29 @@ class FunctionParserBase
     //   parser after the call returns keeps the batch-state value, not the
     //   peeled-run value (DE-style models don't rely on this).
     Value_t Eval3(const Value_t* Vars, unsigned Nbvar, Value_t* results, unsigned, int position=-1, unsigned vStride=1, unsigned slotStride=0, unsigned slotOffset=0);
-    // Internal engine behind Eval2/Eval3 (the extra flag selects the
-    // divergence-tolerant mode). Not part of the stable API.
-    Value_t Eval2Run(const Value_t* Vars, unsigned NbVar, Value_t* results, unsigned NbStack, int SP, unsigned vStride, unsigned slotStride, unsigned slotOffset, bool divergence);
+    // True recursion vectorization (same signature as Eval2). Built on the
+    // Eval3 structure (the batch continues down the terminate branch; the
+    // recursive columns are parked), but the recursive group runs as ONE
+    // vectorized sub-batch instead of per-element scalar runs. A sub-batch
+    // carries a composed colMap so its psh()/get() touch the parent's exact
+    // shared-slot entries; its own divergent if() dispatches a further
+    // sub-batch, so every recursion level stays vectorized over the still-
+    // recursing subset. This is the only mode that can beat the scalar cost
+    // on recursion-dominant fields (e.g. Indra, where 62-63 of 64 elements
+    // recurse); Eval3 cannot help there. Opt-in per script via the ray
+    // tracer (Iso3D["RTEval4"]).
+    //
+    // Limitations: same true-branch inert-data and post-call slot-visibility
+    // caveats as Eval3; a function with a long pre-if() prefix re-executes
+    // that prefix at every recursion level (fine for DE-style bodies whose
+    // if() comes first).
+    Value_t Eval4(const Value_t* Vars, unsigned Nbvar, Value_t* results, unsigned, int position=-1, unsigned vStride=1, unsigned slotStride=0, unsigned slotOffset=0);
+    // Internal engine behind Eval2/Eval3/Eval4. colMap (null = identity):
+    // when non-null the run is a single-tile segment sub-batch whose
+    // psh()/get() slot column is colMap[Nbval] (absolute, parent-relative);
+    // segmentMode enables the vectorized recursive-group dispatch at cIf.
+    // Not part of the stable API.
+    Value_t Eval2Run(const Value_t* Vars, unsigned NbVar, Value_t* results, unsigned NbStack, int SP, unsigned vStride, unsigned slotStride, unsigned slotOffset, bool divergence, const int* colMap = nullptr, bool segmentMode = false);
     int EvalError() const;
 
     bool AddConstant(const std::string& name, Value_t value);
