@@ -116,7 +116,8 @@ FunctionParser* buildParser(const std::string& expr,
                             const std::string& vars,
                             const std::vector<std::pair<std::string, double> >& constants,
                             const std::vector<std::pair<std::string, FunctionParser*> >& funcs,
-                            const std::vector<PtrFuncDef>& ptrFuncs)
+                            const std::vector<PtrFuncDef>& ptrFuncs,
+                            std::vector<double>* sharedSlots = 0)
 {
     if (expr.empty())
         return nullptr;
@@ -142,6 +143,11 @@ FunctionParser* buildParser(const std::string& expr,
     }
     // Size the evaluation / psh-get stacks (mirrors MathMod's setup).
     p->AllocateStackMemory(64, 64);
+    // Model-wide psh()/get() slots shared with the other parsers of this
+    // thread (mirrors MathMod's SharedSlots), so a function reads slots
+    // written by its caller.
+    if (sharedSlots)
+        p->SetSharedStackSave(sharedSlots);
     return p;
 }
 
@@ -254,7 +260,9 @@ struct CompiledShading
 
         if (mode == Shading::Texture)
         {
-            Rgba c{0, 0, 0, 1};
+            // Unparseable channels fall back to the flat color instead of
+            // black (a silent parse failure used to shade the surface black).
+            Rgba c = flatColor;
             if (texture.size() > 0) c.r = texture[0]->Eval(vals);
             if (texture.size() > 1) c.g = texture[1]->Eval(vals);
             if (texture.size() > 2) c.b = texture[2]->Eval(vals);
@@ -500,6 +508,9 @@ struct CompiledSurface
     Vec3 boxMin{0, 0, 0};
     Vec3 boxMax{0, 0, 0};
 
+    // Opt-in DE-aware sphere tracing (see Surface::sphereTrace).
+    bool sphereTrace = false;
+
     // Material-rendering flags (see Surface).
     bool emissive = false;
     bool noReflection = false;
@@ -719,7 +730,23 @@ static void batchScanImplicit(const CompiledSurface& cs,
         int phase = PH_MARCH;
         double lo = 0, hi = 0, flo = 0;
         int biter = 0;
+        // DE-aware sphere tracing state (cs.sphereTrace).
+        double tCur = 0, tPrev = 0;
+        int iter = 0;
     };
+    // DE-aware sphere tracing (opt-in per surface): the ray advances by a
+    // relaxed fraction of |F| — empty space is crossed in a few large steps
+    // and the surface is reached geometrically fast. omega < 1 leaves margin
+    // for fields that overestimate the distance; the hit threshold scales
+    // with the bounding sphere. The iteration budget equals the fixed-step
+    // scan's, so a miss never costs more than the uniform march, and sign
+    // changes still bisect exactly as before.
+    const double kSphereOmega = 0.5;
+    // Max step as a fraction of the marched span: jump fields (|F| huge but
+    // not a distance — escape-time indicators) must not leap over the whole
+    // volume in one step.
+    const double kSphereSpanFrac = 1.0 / 16.0;
+    const double epsHit = std::max(1e-6, 1e-5 * cs.boundRadius);
     std::vector<St> st(R);
     for (unsigned i = 0; i < R; ++i)
     {
@@ -735,6 +762,8 @@ static void batchScanImplicit(const CompiledSurface& cs,
         st[i].tEnter = tEnter;
         st[i].tExit = tExit;
         st[i].h = (tExit - tEnter) / double(steps);
+        st[i].tCur = tEnter;
+        st[i].tPrev = tEnter;
         if (st[i].h <= 0)
             st[i].phase = PH_MISS;
     }
@@ -759,9 +788,12 @@ static void batchScanImplicit(const CompiledSurface& cs,
             // Sample points replicate the scalar marcher's float arithmetic
             // exactly: t0 = tEnter + i*h, t1 = t0 + h (a+(b+c) != a+b+c in
             // floating point, and ULP differences move hit points/normals).
+            // Sphere tracing samples at its own adaptive position instead.
             const double t = (s.phase == PH_MARCH)
-                             ? (s.m == 0 ? s.tEnter
-                                         : (s.tEnter + double(s.m - 1) * s.h) + s.h)
+                             ? (cs.sphereTrace
+                                    ? s.tCur
+                                    : (s.m == 0 ? s.tEnter
+                                                : (s.tEnter + double(s.m - 1) * s.h) + s.h))
                              : 0.5 * (s.lo + s.hi);   // bisection midpoint / root
             const Vec3 p = rays[active[j]].at(t);
             vars[j*4+0] = p.x; vars[j*4+1] = p.y; vars[j*4+2] = p.z; vars[j*4+3] = cs.timeValue;
@@ -776,6 +808,63 @@ static void batchScanImplicit(const CompiledSurface& cs,
             const double raw = res[j];
             if (s.phase == PH_MARCH)
             {
+                if (cs.sphereTrace)
+                {
+                    const double f = mappedField(raw);
+                    if (s.m == 0)
+                    {
+                        s.prevF = f;       // seed the bracket at tEnter
+                        s.tPrev = s.tCur;
+                        s.m = 1;
+                        s.iter = 1;
+                        continue;
+                    }
+                    if ((s.prevF > 0) != (f > 0))
+                    {
+                        // Sign change: bisect exactly as the uniform march.
+                        s.lo = s.tPrev;
+                        s.hi = s.tCur;
+                        s.flo = s.prevF;
+                        s.biter = 0;
+                        s.bracketF = f;
+                        s.phase = PH_BISECT;
+                    }
+                    else if (std::fabs(raw) < epsHit)
+                    {
+                        // Converged onto the surface (|F| ~ 0).
+                        s.lo = s.hi = s.tCur;
+                        if (cs.condition)
+                            condIdx.push_back(unsigned(j));
+                        else
+                            s.phase = PH_HIT;
+                    }
+                    else
+                    {
+                        // Relaxed DE step clamped to [h, span/16]:
+                        // - the floor h (the fixed-step scan's step) keeps at
+                        //   least the uniform scan's coverage, so the march
+                        //   never misses a surface the uniform scan finds and
+                        //   never costs more than it (collapsing/indicator
+                        //   fields degrade to the uniform march);
+                        // - the ceiling stops jump fields from leaping over
+                        //   the volume (|F| huge but not a distance).
+                        double step = kSphereOmega * std::fabs(raw);
+                        if (step < s.h) step = s.h;
+                        const double hiStep = kSphereSpanFrac * (s.tExit - s.tEnter);
+                        if (step > hiStep) step = hiStep;
+                        if (s.tCur + step >= s.tExit)
+                            s.phase = PH_MISS;   // left the volume without converging
+                        else
+                        {
+                            s.tPrev = s.tCur;
+                            s.tCur += step;
+                            ++s.iter;
+                            if (s.iter > steps)
+                                s.phase = PH_MISS;
+                        }
+                    }
+                    continue;
+                }
                 const double f = mappedField(raw);
                 if (s.m == 0)
                 {
@@ -829,9 +918,20 @@ static void batchScanImplicit(const CompiledSurface& cs,
                 else
                 {
                     // Non-finite field: resume the scan past it.
-                    s.prevF = s.bracketF;
-                    s.m = s.bracketM + 1;
-                    s.phase = (s.m > steps) ? PH_MISS : PH_MARCH;
+                    if (cs.sphereTrace)
+                    {
+                        // Sphere mode: re-sample from the rejected root.
+                        s.tPrev = s.hi;
+                        s.tCur = s.hi;
+                        s.prevF = s.bracketF;
+                        s.phase = PH_MARCH;
+                    }
+                    else
+                    {
+                        s.prevF = s.bracketF;
+                        s.m = s.bracketM + 1;
+                        s.phase = (s.m > steps) ? PH_MISS : PH_MARCH;
+                    }
                 }
             }
         }
@@ -1715,8 +1815,9 @@ public:
             {
                 std::vector<std::unique_ptr<FunctionParser> > ownership;
                 std::vector<std::pair<std::string, FunctionParser*> > funcLinks;
+                std::vector<double> sharedSlots;
                 std::vector<std::unique_ptr<CompiledSurface> > compiled =
-                    compileSurfaces(ownership, funcLinks);
+                    compileSurfaces(ownership, funcLinks, sharedSlots);
                 for (;;)
                 {
                     const int row = nextRow.fetch_add(1);
@@ -1763,8 +1864,16 @@ public:
     // instances carry per-parser scratch state and are not thread-safe.
     std::vector<std::unique_ptr<CompiledSurface> > compileSurfaces(
         std::vector<std::unique_ptr<FunctionParser> >& ownership,
-        std::vector<std::pair<std::string, FunctionParser*> >& funcLinks)
+        std::vector<std::pair<std::string, FunctionParser*> >& funcLinks,
+        std::vector<double>& sharedSlots)
     {
+        // Model-wide psh()/get() slot storage shared by every parser of this
+        // thread (mirrors MathMod's SharedSlots): a function reads slots
+        // written by its caller (e.g. InitPrep fills the slots that
+        // SphereDE/get() consume). Sized like AllocateStackMemory(64, 64)
+        // private storage (nbvar*NbStack = 4096).
+        if (sharedSlots.empty())
+            sharedSlots.assign(64 * 64, 0.0);
         for (size_t i = 0; i < internalFuncs.size(); ++i)
         {
             const std::string& name = internalFuncs[i].first;
@@ -1792,6 +1901,7 @@ public:
                 continue;
             }
             p->AllocateStackMemory(64, 64);
+            p->SetSharedStackSave(&sharedSlots);
             ownership.push_back(std::unique_ptr<FunctionParser>(p));
             funcLinks.push_back(std::make_pair(name, p));
         }
@@ -1805,6 +1915,7 @@ public:
             cs->kind = s.kind;
             cs->visible = s.visible;
             cs->timeValue = time;
+            cs->sphereTrace = s.sphereTrace;
             cs->hasBound = s.hasBound;
             cs->boundRadius = s.boundRadius;
             cs->boundCenter = Vec3(s.boundCenter.x(), s.boundCenter.y(), s.boundCenter.z());
@@ -1819,16 +1930,16 @@ public:
             if (s.kind == Surface::Implicit)
             {
                 cs->implicitSurf.reset(new ImplicitSurface());
-                cs->implicitSurf->F = buildParser(s.implicitExpr, "x,y,z,t", constants, funcLinks, ptrFuncs);
+                cs->implicitSurf->F = buildParser(s.implicitExpr, "x,y,z,t", constants, funcLinks, ptrFuncs, &sharedSlots);
                 if (!cs->implicitSurf->F)
                     continue;
             }
             else
             {
                 cs->paramSurf.reset(new ParametricSurface());
-                cs->paramSurf->fx = buildParser(s.fx, "u,v,t", constants, funcLinks, ptrFuncs);
-                cs->paramSurf->fy = buildParser(s.fy, "u,v,t", constants, funcLinks, ptrFuncs);
-                cs->paramSurf->fz = buildParser(s.fz, "u,v,t", constants, funcLinks, ptrFuncs);
+                cs->paramSurf->fx = buildParser(s.fx, "u,v,t", constants, funcLinks, ptrFuncs, &sharedSlots);
+                cs->paramSurf->fy = buildParser(s.fy, "u,v,t", constants, funcLinks, ptrFuncs, &sharedSlots);
+                cs->paramSurf->fz = buildParser(s.fz, "u,v,t", constants, funcLinks, ptrFuncs, &sharedSlots);
                 if (!cs->paramSurf->fx || !cs->paramSurf->fy || !cs->paramSurf->fz)
                     continue;
                 cs->paramSurf->u0 = evalNumeric(s.uMin, constants, funcLinks);
@@ -1857,29 +1968,35 @@ public:
             cs->shading.flatMaxY = s.shading.flatMaxY;
             if (s.shading.mode == Shading::Image && !s.shading.image.isNull())
                 cs->shading.image = s.shading.image.convertToFormat(QImage::Format_RGB32);
+            // Shading parsers may reference cmpId (the component index, as in
+            // MathMod's color parsers, e.g. two-tone textures keyed on it):
+            // supply it as a constant when the surface's component is known.
+            std::vector<std::pair<std::string, double> > shadeConst = constants;
+            if (s.colorComponent >= 0)
+                shadeConst.push_back(std::make_pair(std::string("cmpId"), double(s.colorComponent)));
             for (size_t c = 0; c < s.shading.texture.size(); ++c)
             {
-                FunctionParser* p = buildParser(s.shading.texture[c], shVars, constants, funcLinks, ptrFuncs);
+                FunctionParser* p = buildParser(s.shading.texture[c], shVars, shadeConst, funcLinks, ptrFuncs, &sharedSlots);
                 if (p) { ownership.push_back(std::unique_ptr<FunctionParser>(p)); cs->shading.texture.push_back(p); }
             }
             if (!s.shading.gradient.empty())
             {
-                FunctionParser* p = buildParser(s.shading.gradient, shVars, constants, funcLinks, ptrFuncs);
+                FunctionParser* p = buildParser(s.shading.gradient, shVars, shadeConst, funcLinks, ptrFuncs, &sharedSlots);
                 if (p) { ownership.push_back(std::unique_ptr<FunctionParser>(p)); cs->shading.gradient = p; }
             }
             for (size_t c = 0; c < s.shading.stops.size(); ++c)
             {
-                FunctionParser* p = buildParser(s.shading.stops[c], shVars, constants, funcLinks, ptrFuncs);
+                FunctionParser* p = buildParser(s.shading.stops[c], shVars, shadeConst, funcLinks, ptrFuncs, &sharedSlots);
                 if (p) { ownership.push_back(std::unique_ptr<FunctionParser>(p)); cs->shading.stops.push_back(p); }
             }
             if (!s.shading.noise.empty())
             {
-                FunctionParser* p = buildParser(s.shading.noise, shVars, constants, funcLinks, ptrFuncs);
+                FunctionParser* p = buildParser(s.shading.noise, shVars, shadeConst, funcLinks, ptrFuncs, &sharedSlots);
                 if (p) { ownership.push_back(std::unique_ptr<FunctionParser>(p)); cs->shading.noise = p; }
             }
             if (!s.condition.empty())
             {
-                FunctionParser* p = buildParser(s.condition, shVars, constants, funcLinks, ptrFuncs);
+                FunctionParser* p = buildParser(s.condition, shVars, constants, funcLinks, ptrFuncs, &sharedSlots);
                 if (p) { ownership.push_back(std::unique_ptr<FunctionParser>(p)); cs->condition = p; }
             }
             compiled.push_back(std::move(cs));

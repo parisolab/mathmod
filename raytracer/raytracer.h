@@ -144,6 +144,28 @@ struct Surface
     Shading shading;
     bool visible = true;
 
+    // Component index this surface belongs to (viewer/model order). Shading
+    // parsers get it as the "cmpId" constant, mirroring MathMod's color
+    // parsers (e.g. two-tone textures keyed on cmpId).
+    int colorComponent = -1;
+
+    // Opt-in DE-aware sphere tracing for implicit surfaces (script key
+    // Iso3D["RTSphereTrace"], true or a per-component array). The marcher
+    // advances by a relaxed fraction of |F| instead of a fixed step, so a
+    // true distance estimator converges in a few dozen iterations (verified:
+    // Mandelbulb_eval ~35x faster, identical image). Steps are clamped to
+    // [uniform step, span/16] and the iteration budget equals the fixed-step
+    // scan's.
+    //
+    // ONLY enable when |F| is a genuine distance estimate. Fields that are
+    // not (scale-distorted DEs, escape-time indicators, layered sign
+    // structures) gain nothing and can render WORSE: oversized steps skip
+    // layers thinner than the step (missed surfaces), and the divergent
+    // sample positions break the batched evaluator's tile locality, forcing
+    // the slower scalar path (verified: Indra >2x slower). For those, keep
+    // the flag off — the uniform scan is the right marcher.
+    bool sphereTrace = false;
+
     // Optional clipping condition (MathMod's "Cnd"): the surface exists only
     // where this expression evaluates greater than 0.5. It uses the same
     // variables as the shading expressions (x,y,z,u,v,t). When set, implicit

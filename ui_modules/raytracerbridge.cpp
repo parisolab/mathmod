@@ -266,6 +266,16 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
     {
         IsoMasterThread* imt = iso->masterthread;
         uint n = imt->componentsNumber;
+        // Optional DE-aware sphere tracing opt-in (ray tracer only):
+        // Iso3D["RTSphereTrace"] — true for every component, or an array
+        // indexed by component. See Surface::sphereTrace.
+        bool rtSphereAll = false;
+        QJsonArray rtSphereArr;
+        {
+            const QJsonValue v = modelJson["Iso3D"].toObject()["RTSphereTrace"];
+            if (v.isBool()) rtSphereAll = v.toBool();
+            else if (v.isArray()) rtSphereArr = v.toArray();
+        }
         for (uint i = 0; i < n && i < imt->ImplicitStructs.size(); ++i)
         {
             const ImplicitStructure& is = imt->ImplicitStructs[i];
@@ -278,6 +288,9 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             s.condition = is.cnd;
             s.shading = componentShading(viewer, i, shading, true,
                                          hasMeshBounds, meshMin, meshMax);
+            s.colorComponent = int(i);
+            s.sphereTrace = rtSphereAll
+                || (int(i) < rtSphereArr.size() && rtSphereArr.at(int(i)).toBool());
             // Mirror the viewer's CND triangle-block toggles (both blocks are
             // drawn by default).
             if (viewer)
@@ -396,6 +409,7 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             s.condition = ps.cnd;
             s.shading = componentShading(viewer, i, shading, false,
                                          false, QVector3D(), QVector3D());
+            s.colorComponent = int(i);
             // Mirror the viewer's CND triangle-block toggles.
             if (viewer)
                 s.cndAccept = static_cast<unsigned char>((viewer->LocalScene.cndoptions[0] ? 1 : 0)
