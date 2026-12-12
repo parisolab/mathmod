@@ -86,6 +86,37 @@ class FunctionParserBase
     // of a tiled batch passes its parent's stride and base so that all
     // parsers of the call chain index shared slots consistently.
     Value_t Eval2(const Value_t* Vars, unsigned Nbvar, Value_t* results, unsigned, int position=-1, unsigned vStride=1, unsigned slotStride=0, unsigned slotOffset=0);
+    // Divergence-tolerant batch evaluation (same signature as Eval2).
+    // Unlike Eval2, a non-uniform if() no longer aborts the whole batch
+    // (IF_FUNCT_ERROR -> scalar fallback): the elements taking the false
+    // branch are peeled to scalar evaluation (each exactly once, whole-
+    // function restart, with the batch's shared-slot state saved and
+    // restored around them so the sequential psh()/get() semantics are
+    // preserved), and the batch continues vectorized down the true branch.
+    // Their scalar results override the batch write-back at the end.
+    //
+    // Intended for distance-estimator style fields with an early-terminate
+    // branch (most samples terminate cheaply and stay vectorized, while the
+    // minority of deep recursive samples peel to scalar).
+    //
+    // Performance caveat (measured on Indra): fields whose RECURSIVE branch
+    // dominates (most samples recurse deeply — e.g. Indra recurses for
+    // 62-63 of 64 batch elements) gain nothing: peeling them to single-element
+    // runs costs about the scalar fallback plus bookkeeping, so such renders
+    // are slightly SLOWER with this mode on. Leave the opt-in off for those;
+    // the win case is a terminate-majority field where the cheap samples
+    // outnumber the recursive ones.
+    //
+    // Limitations (documented, verified on Indra/Mandelbulb):
+    // - the true branch must not raise evaluation errors on the inert data
+    //   of the peeled columns (pure-arithmetic terminate branches are fine);
+    // - a slot written by a peeled evaluation and later read by another
+    //   parser after the call returns keeps the batch-state value, not the
+    //   peeled-run value (DE-style models don't rely on this).
+    Value_t Eval3(const Value_t* Vars, unsigned Nbvar, Value_t* results, unsigned, int position=-1, unsigned vStride=1, unsigned slotStride=0, unsigned slotOffset=0);
+    // Internal engine behind Eval2/Eval3 (the extra flag selects the
+    // divergence-tolerant mode). Not part of the stable API.
+    Value_t Eval2Run(const Value_t* Vars, unsigned NbVar, Value_t* results, unsigned NbStack, int SP, unsigned vStride, unsigned slotStride, unsigned slotOffset, bool divergence);
     int EvalError() const;
 
     bool AddConstant(const std::string& name, Value_t value);

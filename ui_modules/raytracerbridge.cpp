@@ -276,6 +276,15 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             if (v.isBool()) rtSphereAll = v.toBool();
             else if (v.isArray()) rtSphereArr = v.toArray();
         }
+        // Optional divergence-tolerant batch evaluation opt-in:
+        // Iso3D["RTEval3"] — same shape as RTSphereTrace. See Surface::eval3.
+        bool rtEval3All = false;
+        QJsonArray rtEval3Arr;
+        {
+            const QJsonValue v = modelJson["Iso3D"].toObject()["RTEval3"];
+            if (v.isBool()) rtEval3All = v.toBool();
+            else if (v.isArray()) rtEval3Arr = v.toArray();
+        }
         for (uint i = 0; i < n && i < imt->ImplicitStructs.size(); ++i)
         {
             const ImplicitStructure& is = imt->ImplicitStructs[i];
@@ -291,6 +300,8 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             s.colorComponent = int(i);
             s.sphereTrace = rtSphereAll
                 || (int(i) < rtSphereArr.size() && rtSphereArr.at(int(i)).toBool());
+            s.eval3 = rtEval3All
+                || (int(i) < rtEval3Arr.size() && rtEval3Arr.at(int(i)).toBool());
             // Mirror the viewer's CND triangle-block toggles (both blocks are
             // drawn by default).
             if (viewer)

@@ -149,6 +149,15 @@ struct Surface
     // parsers (e.g. two-tone textures keyed on cmpId).
     int colorComponent = -1;
 
+    // Opt-in divergence-tolerant batch evaluation (script key
+    // Iso3D["RTEval3"], true or a per-component array): the ray tracer uses
+    // fparser's Eval3 instead of Eval2, so a non-uniform if() peels its
+    // recursive branch to scalar evaluation instead of aborting the whole
+    // batch. Best for DE-style fields with a terminate/else structure
+    // (empty-space samples stay vectorized). See the Eval3 docs in
+    // fparser.hh for the limitations.
+    bool eval3 = false;
+
     // Opt-in DE-aware sphere tracing for implicit surfaces (script key
     // Iso3D["RTSphereTrace"], true or a per-component array). The marcher
     // advances by a relaxed fraction of |F| instead of a fixed step, so a

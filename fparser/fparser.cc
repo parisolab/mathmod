@@ -3596,7 +3596,9 @@ void FunctionParserBase<Value_t>::SetSharedStackSave(std::vector<Value_t>* slots
 }
 
 template<typename Value_t>
-Value_t FunctionParserBase<Value_t>::Eval2(const Value_t* Vars, unsigned NbVar, Value_t* results, unsigned NbStack, int SP, unsigned vStride, unsigned slotStride, unsigned slotOffset)
+// Internal engine shared by Eval2 (divergence=false, unchanged behaviour)
+// and Eval3 (divergence=true, peel & scalar on non-uniform if()).
+Value_t FunctionParserBase<Value_t>::Eval2Run(const Value_t* Vars, unsigned NbVar, Value_t* results, unsigned NbStack, int SP, unsigned vStride, unsigned slotStride, unsigned slotOffset, bool divergence)
 {
     if(mData->mParseErrorType != FP_NO_ERROR) return Value_t(0);
 
@@ -3656,6 +3658,16 @@ Value_t FunctionParserBase<Value_t>::Eval2(const Value_t* Vars, unsigned NbVar, 
     // Results of nested eval() (cEval) recursive runs, per tile.
     std::vector<Value_t> evalRes;
     const int SP0 = SP;
+    // Divergence-tolerant mode (Eval3): per-element peel bookkeeping.
+    // Peeled elements are scalar-evaluated once at their divergent if();
+    // their results override the batch write-back at the end.
+    std::vector<unsigned char> peeledMask;
+    std::vector<Value_t> peelResults;
+    if (divergence)
+    {
+        peeledMask.assign(NbStack, 0);
+        peelResults.assign(NbStack, Value_t(0));
+    }
 
     for(tileBase=0; tileBase<NbStack; tileBase += TileSize)
     {
@@ -3837,11 +3849,69 @@ Value_t FunctionParserBase<Value_t>::Eval2(const Value_t* Vars, unsigned NbVar, 
         {
             bool valid = fp_truth(Stacki[SP*NbStack + tileBase]);
 
+            bool diverged = false;
             for(Nbval=1; Nbval<tileN; Nbval++)
                 if(valid != fp_truth(Stacki[(SP)*NbStack + tileBase + Nbval]))
+                { diverged = true; break; }
+
+            if(diverged && divergence)
+            {
+                // Peel & scalar (Eval3): the elements taking the FALSE
+                // branch (the recursive side of a terminate/else structure)
+                // are evaluated one at a time, each through a single-element
+                // Eval2Run that inherits this run's shared-slot layout
+                // (SStride, SlotBase+tileBase+e). The peeled run reads and
+                // writes exactly the slot entries the batch run uses for
+                // that element, so the sequential psh()/get() semantics hold
+                // with no layout translation - and it only ever touches that
+                // element's own entries (no save/restore needed). The peeled
+                // batch column rides the true branch as inert data; its
+                // result is overridden at the write-back.
+                std::vector<int> peelCols;
+                std::vector<Value_t> peelArgs, peelRes;
+                for(Nbval=0; Nbval<tileN; Nbval++)
+                    if(!peeledMask[tileBase+Nbval]
+                       && !fp_truth(Stacki[(SP)*NbStack + tileBase + Nbval]))
+                        peelCols.push_back(int(tileBase+Nbval));
+                // The peeled run's argument count is the parser's own
+                // variable count (NbVar is only the Vars element stride and
+                // is 1 for cPCall sub-runs, which carry several params).
+                const unsigned nVars = mData->mVariablesAmount;
+                peelArgs.resize(peelCols.size()*nVars);
+                peelRes.resize(peelCols.size());
+                mData->mEvalErrorType = EVAL_NO_ERROR;
+                for(size_t k=0; k<peelCols.size(); k++)
                 {
-                    mData->mEvalErrorType=IF_FUNCT_ERROR; return Value_t(5);
+                    const int e = peelCols[k];
+                    for(unsigned v=0; v<nVars; v++)
+                        peelArgs[k*nVars+v] =
+                            Vars[size_t(v)*vStride + NbVar*size_t(e)];
+                    Value_t singleRes;
+                    const Value_t st = Eval2Run(&peelArgs[k*nVars], nVars, &singleRes,
+                                                1, -1, 1, SStride,
+                                                size_t(SlotBase+tileBase+e), false);
+                    if(st != Value_t(6))
+                    {
+                        // Sub-run failed: propagate like any batch failure
+                        // (the caller falls back to scalar evaluation).
+                        return Value_t(0);
+                    }
+                    peelRes[k] = singleRes;
                 }
+                mData->mEvalErrorType = EVAL_NO_ERROR;
+                for(size_t k=0; k<peelCols.size(); k++)
+                {
+                    peeledMask[peelCols[k]] = 1;
+                    peelResults[peelCols[k]] = peelRes[k];
+                }
+                IP += 2;   // the batch continues down the true branch
+                SP--;
+                break;
+            }
+            if(diverged)
+            {
+                mData->mEvalErrorType=IF_FUNCT_ERROR; return Value_t(5);
+            }
             if(valid)
                 IP += 2;
             else
@@ -3973,9 +4043,10 @@ Value_t FunctionParserBase<Value_t>::Eval2(const Value_t* Vars, unsigned NbVar, 
                   savedStack.insert(savedStack.end(),
                       &Stacki[s*NbStack + tileBase],
                       &Stacki[s*NbStack + tileBase] + tileN);
-              const Value_t rest = Eval2
+              const Value_t rest = Eval2Run
                   ((N ? &evalArgs[0] : 0),
-                   1, &evalRes[0], tileN, -1, tileN, SStride, SlotBase+tileBase);
+                   1, &evalRes[0], tileN, -1, tileN, SStride, SlotBase+tileBase,
+                   divergence);
               if(rest == Value_t(5))
               { mData->mEvalErrorType = IF_FUNCT_ERROR; return Value_t(5); }
               if(rest == Value_t(7))
@@ -4357,8 +4428,8 @@ Value_t FunctionParserBase<Value_t>::Eval2(const Value_t* Vars, unsigned NbVar, 
                 // SStride/SlotBase+tileBase keep the sub's psh()/get() slot
                 // indices in the same layout as this run's (required for
                 // shared slots across linked parsers in tiled batches).
-                Value_t rest=mData->mFuncParsers[index].mParserPtr->Eval2
-                (&Stacki[(SP-params+1)*NbStack + tileBase], 1, &pcallRes[0], tileN, -1, NbStack, SStride, SlotBase+tileBase);
+                Value_t rest=mData->mFuncParsers[index].mParserPtr->Eval2Run
+                (&Stacki[(SP-params+1)*NbStack + tileBase], 1, &pcallRes[0], tileN, -1, NbStack, SStride, SlotBase+tileBase, divergence);
                 if (rest == Value_t(5))
                 {
                     mData->mEvalErrorType = IF_FUNCT_ERROR;
@@ -4389,7 +4460,23 @@ Value_t FunctionParserBase<Value_t>::Eval2(const Value_t* Vars, unsigned NbVar, 
     mData->mEvalErrorType=EVAL_NO_ERROR;
     for(Nbval=0; Nbval<NbStack; Nbval++)
         results[Nbval] = Stacki[SP*NbStack + Nbval];
+    if (divergence)
+        for(Nbval=0; Nbval<NbStack; Nbval++)
+            if(peeledMask[Nbval])
+                results[Nbval] = peelResults[Nbval];
     return Value_t(Value_t(6));
+}
+
+template<typename Value_t>
+Value_t FunctionParserBase<Value_t>::Eval2(const Value_t* Vars, unsigned NbVar, Value_t* results, unsigned NbStack, int SP, unsigned vStride, unsigned slotStride, unsigned slotOffset)
+{
+    return Eval2Run(Vars, NbVar, results, NbStack, SP, vStride, slotStride, slotOffset, false);
+}
+
+template<typename Value_t>
+Value_t FunctionParserBase<Value_t>::Eval3(const Value_t* Vars, unsigned NbVar, Value_t* results, unsigned NbStack, int SP, unsigned vStride, unsigned slotStride, unsigned slotOffset)
+{
+    return Eval2Run(Vars, NbVar, results, NbStack, SP, vStride, slotStride, slotOffset, true);
 }
 
 
