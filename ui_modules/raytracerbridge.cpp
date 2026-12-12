@@ -40,13 +40,6 @@ namespace {
 
 const double kPi = 3.14159265358979323846;
 
-// True when an expression relies on MathMod's recursive eval() mechanism,
-// which the ray tracer (a plain fparser evaluation) cannot reproduce.
-bool usesRecursion(const std::string& s)
-{
-    return s.find("eval") != std::string::npos;
-}
-
 // Evaluate a bound expression (e.g. "-4", "pi/2", "L") with the model's
 // constants and sliders. "pi" is supplied as a variable. Sets ok=false on
 // failure.
@@ -224,8 +217,12 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
     // ---- user-defined internal functions (definition order) --------------
     for (uint j = 0; j < mt->FunctSize && j < mt->Functs.size() && j < mt->FunctNames.size(); ++j)
     {
-        if (mt->Functs[j].empty() || usesRecursion(mt->Functs[j]))
-            continue; // recursive helpers are unavailable to the tracer
+        // Recursive eval() helpers are registered like any other function:
+        // the fparser fork implements eval() as a built-in (cEval opcode,
+        // recursive re-run of the owning parser), and each render thread
+        // compiles private parser copies, so the recursion is thread-safe.
+        if (mt->Functs[j].empty())
+            continue;
         rt.addInternalFunction(mt->FunctNames[j], fvars, mt->Functs[j]);
     }
 
@@ -274,8 +271,6 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             const ImplicitStructure& is = imt->ImplicitStructs[i];
             if (is.fxyz.empty())
                 continue;
-            if (usesRecursion(is.fxyz))
-            { error = "Recursive (eval) implicit formulas are not supported by the ray tracer yet."; return false; }
 
             Surface s;
             s.kind = Surface::Implicit;
@@ -392,8 +387,6 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             const ParStruct& ps = pmt->ParamStructs[i];
             if (ps.fx.empty() || ps.fy.empty() || ps.fz.empty())
                 continue;
-            if (usesRecursion(ps.fx) || usesRecursion(ps.fy) || usesRecursion(ps.fz))
-            { error = "Recursive (eval) parametric formulas are not supported by the ray tracer yet."; return false; }
 
             Surface s;
             s.kind = Surface::Parametric;

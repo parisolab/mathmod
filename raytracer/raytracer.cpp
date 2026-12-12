@@ -699,9 +699,10 @@ static void batchImplicitNormals(const CompiledSurface& cs,
 // Batched fixed-step scan of a bounded or conditioned implicit surface.
 // Mirrors the former traceImplicitScan: walk monotonically forward at a
 // uniform step (thin sheets and sign dips cannot hide between samples),
-// bisect sign changes, validate roots (a converged "zero" whose |F| is
-// still large is a jump discontinuity, not a surface) and honor the
-// clipping condition.
+// bisect sign changes, validate roots (only non-finite field values are
+// rejected — the viewer's mesher renders every sign change as a surface,
+// so jump discontinuities such as escape-time / indicator fields are
+// accepted too) and honor the clipping condition.
 static void batchScanImplicit(const CompiledSurface& cs,
                               std::vector<Ray>& rays, std::vector<Hit>& hits, int steps)
 {
@@ -812,7 +813,13 @@ static void batchScanImplicit(const CompiledSurface& cs,
             }
             else // PH_VALIDATE
             {
-                if (std::fabs(raw) <= 1e-3)
+                // Viewer parity: MathMod's mesher (marching cubes) renders
+                // every sign change as a surface, so a bracketed root is a
+                // hit even when the field jumps across it — escape-time and
+                // indicator fields (Mandelbulb_eval, Menger_Sponge_eval)
+                // never approach zero at the surface. Only non-finite values
+                // (NaN/Inf — true evaluation failures) are rejected.
+                if (std::isfinite(raw))
                 {
                     if (cs.condition)
                         condIdx.push_back(unsigned(j));
@@ -821,7 +828,7 @@ static void batchScanImplicit(const CompiledSurface& cs,
                 }
                 else
                 {
-                    // Jump discontinuity: resume the scan past it.
+                    // Non-finite field: resume the scan past it.
                     s.prevF = s.bracketF;
                     s.m = s.bracketM + 1;
                     s.phase = (s.m > steps) ? PH_MISS : PH_MARCH;
@@ -1006,7 +1013,10 @@ static void batchNewtonImplicit(const CompiledSurface& cs,
             }
             else // PH_VALIDATE (no condition on this path)
             {
-                if (std::fabs(res[off[j]]) <= 1e-3)
+                // Viewer parity: accept bracketed sign-change roots even when
+                // the field jumps across them (escape-time / indicator
+                // fields); reject only non-finite values.
+                if (std::isfinite(res[off[j]]))
                 { s.hitT = 0.5 * (s.lo + s.hi); s.phase = PH_HIT; }
                 else
                 {

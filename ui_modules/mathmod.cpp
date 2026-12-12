@@ -2451,8 +2451,12 @@ void MathMod::rayTraceCurrentModel()
             const std::string chk =
                 ("(int(abs(x-(" + QString::number(cx, 'f', 4) + "))/(" + cellS + "))"
                  "+int(abs(y-(" + QString::number(cy, 'f', 4) + "))/(" + cellS + ")))" + "%2").toStdString();
+            // Matte-white / gray checker: the parity expression returns 0/1,
+            // so map it linearly per channel — 0 -> gray square, 1 -> matte
+            // white square — instead of pure black/white.
+            const std::string chan = "(0.35+(0.55*(" + chk + ")))";
             floor.shading.mode = raytracer::Shading::Texture;
-            floor.shading.texture = { chk, chk, chk };
+            floor.shading.texture = { chan, chan, chan };
             floor.emissive = true;
             floor.noReflection = true;
             floor.ignoreColorOverride = true;
