@@ -276,15 +276,6 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             if (v.isBool()) rtSphereAll = v.toBool();
             else if (v.isArray()) rtSphereArr = v.toArray();
         }
-        // Optional divergence-tolerant batch evaluation opt-in:
-        // Iso3D["RTEval3"] — same shape as RTSphereTrace. See Surface::eval3.
-        bool rtEval3All = false;
-        QJsonArray rtEval3Arr;
-        {
-            const QJsonValue v = modelJson["Iso3D"].toObject()["RTEval3"];
-            if (v.isBool()) rtEval3All = v.toBool();
-            else if (v.isArray()) rtEval3Arr = v.toArray();
-        }
         // Optional true-recursion-vectorization opt-in:
         // Iso3D["RTEval4"] — same shape as RTSphereTrace. See Surface::eval4.
         bool rtEval4All = false;
@@ -309,8 +300,6 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             s.colorComponent = int(i);
             s.sphereTrace = rtSphereAll
                 || (int(i) < rtSphereArr.size() && rtSphereArr.at(int(i)).toBool());
-            s.eval3 = rtEval3All
-                || (int(i) < rtEval3Arr.size() && rtEval3Arr.at(int(i)).toBool());
             s.eval4 = rtEval4All
                 || (int(i) < rtEval4Arr.size() && rtEval4Arr.at(int(i)).toBool());
             // Mirror the viewer's CND triangle-block toggles (both blocks are

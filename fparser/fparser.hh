@@ -86,57 +86,35 @@ class FunctionParserBase
     // of a tiled batch passes its parent's stride and base so that all
     // parsers of the call chain index shared slots consistently.
     Value_t Eval2(const Value_t* Vars, unsigned Nbvar, Value_t* results, unsigned, int position=-1, unsigned vStride=1, unsigned slotStride=0, unsigned slotOffset=0);
-    // Divergence-tolerant batch evaluation (same signature as Eval2).
-    // Unlike Eval2, a non-uniform if() no longer aborts the whole batch
-    // (IF_FUNCT_ERROR -> scalar fallback): the elements taking the false
-    // branch are peeled to scalar evaluation (each exactly once, whole-
-    // function restart, with the batch's shared-slot state saved and
-    // restored around them so the sequential psh()/get() semantics are
-    // preserved), and the batch continues vectorized down the true branch.
-    // Their scalar results override the batch write-back at the end.
-    //
-    // Intended for distance-estimator style fields with an early-terminate
-    // branch (most samples terminate cheaply and stay vectorized, while the
-    // minority of deep recursive samples peel to scalar).
-    //
-    // Performance caveat (measured on Indra): fields whose RECURSIVE branch
-    // dominates (most samples recurse deeply — e.g. Indra recurses for
-    // 62-63 of 64 batch elements) gain nothing: peeling them to single-element
-    // runs costs about the scalar fallback plus bookkeeping, so such renders
-    // are slightly SLOWER with this mode on. Leave the opt-in off for those;
-    // the win case is a terminate-majority field where the cheap samples
-    // outnumber the recursive ones.
+    // Divergence-tolerant batch evaluation with true recursion vectorization
+    // (same signature as Eval2). Unlike Eval2, a non-uniform if() no longer
+    // aborts the whole batch (IF_FUNCT_ERROR -> scalar fallback): the batch
+    // continues vectorized down the terminate branch while the recursive
+    // (false-branch) columns are parked, and those columns run as ONE
+    // vectorized sub-batch carrying a composed colMap so its psh()/get()
+    // touch the parent's exact shared-slot entries. The sub-batch's own
+    // divergent if() dispatches a further sub-batch, so every recursion
+    // level stays vectorized over the still-recursing subset. The dispatched
+    // results override the batch write-back at the end. This is the mode
+    // that beats the scalar cost on recursion-dominant fields (e.g. Indra,
+    // where 62-63 of 64 elements recurse). Opt-in per script via the ray
+    // tracer (Iso3D["RTEval4"]).
     //
     // Limitations (documented, verified on Indra/Mandelbulb):
     // - the true branch must not raise evaluation errors on the inert data
-    //   of the peeled columns (pure-arithmetic terminate branches are fine);
-    // - a slot written by a peeled evaluation and later read by another
+    //   of the parked columns (pure-arithmetic terminate branches are fine);
+    // - a slot written by a dispatched sub-batch and later read by another
     //   parser after the call returns keeps the batch-state value, not the
-    //   peeled-run value (DE-style models don't rely on this).
-    Value_t Eval3(const Value_t* Vars, unsigned Nbvar, Value_t* results, unsigned, int position=-1, unsigned vStride=1, unsigned slotStride=0, unsigned slotOffset=0);
-    // True recursion vectorization (same signature as Eval2). Built on the
-    // Eval3 structure (the batch continues down the terminate branch; the
-    // recursive columns are parked), but the recursive group runs as ONE
-    // vectorized sub-batch instead of per-element scalar runs. A sub-batch
-    // carries a composed colMap so its psh()/get() touch the parent's exact
-    // shared-slot entries; its own divergent if() dispatches a further
-    // sub-batch, so every recursion level stays vectorized over the still-
-    // recursing subset. This is the only mode that can beat the scalar cost
-    // on recursion-dominant fields (e.g. Indra, where 62-63 of 64 elements
-    // recurse); Eval3 cannot help there. Opt-in per script via the ray
-    // tracer (Iso3D["RTEval4"]).
-    //
-    // Limitations: same true-branch inert-data and post-call slot-visibility
-    // caveats as Eval3; a function with a long pre-if() prefix re-executes
-    // that prefix at every recursion level (fine for DE-style bodies whose
-    // if() comes first).
+    //   sub-batch value (DE-style models don't rely on this);
+    // - a function with a long pre-if() prefix re-executes that prefix at
+    //   every recursion level (fine for DE-style bodies whose if() comes first).
     Value_t Eval4(const Value_t* Vars, unsigned Nbvar, Value_t* results, unsigned, int position=-1, unsigned vStride=1, unsigned slotStride=0, unsigned slotOffset=0);
-    // Internal engine behind Eval2/Eval3/Eval4. colMap (null = identity):
-    // when non-null the run is a single-tile segment sub-batch whose
-    // psh()/get() slot column is colMap[Nbval] (absolute, parent-relative);
-    // segmentMode enables the vectorized recursive-group dispatch at cIf.
-    // Not part of the stable API.
-    Value_t Eval2Run(const Value_t* Vars, unsigned NbVar, Value_t* results, unsigned NbStack, int SP, unsigned vStride, unsigned slotStride, unsigned slotOffset, bool divergence, const int* colMap = nullptr, bool segmentMode = false);
+    // Internal engine behind Eval2/Eval4. colMap (null = identity): when
+    // non-null the run is a single-tile segment sub-batch whose psh()/get()
+    // slot column is colMap[Nbval] (absolute, parent-relative). divergence
+    // enables the vectorized recursive-group dispatch at cIf (and the
+    // operand-stack swap in cEval). Not part of the stable API.
+    Value_t Eval2Run(const Value_t* Vars, unsigned NbVar, Value_t* results, unsigned NbStack, int SP, unsigned vStride, unsigned slotStride, unsigned slotOffset, bool divergence, const int* colMap = nullptr);
     int EvalError() const;
 
     bool AddConstant(const std::string& name, Value_t value);
