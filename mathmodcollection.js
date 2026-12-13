@@ -10447,6 +10447,46 @@
         "Zmax": [ "6"],
         "Zmin": [ "-6"]
       }
+    },
+    {
+      "Iso3D": {
+        "Name": ["Indra"],
+        "Component": ["IncrustedSpheres","LimitSetFrame"],
+        "Const": ["MAXD=60",
+            "U=1.93",
+            "V=0.04",
+            "K=0.181",
+            "S=2.2",
+            "SC=-1.7336242",
+            "SS=-1.3544542",
+            "EPS=0.000001",
+            "PI=3.14159265",
+            "VU=0.0207253886",
+            "HALF_U=0.965",
+            "KU=0.34933"],
+        "Description": ["Two-tone Emerald & Gold 3D Iso3D implementation of Jos Leys' indra206a Kleinian jewelry using Maskit parametrisation."],
+        "Funct": ["InitPrep = psh(11, (0.16 * (0.78 * (x + 0.85) + 0.62 * (y + 0.18))^2 + 0.42 * (-0.62 * (x + 0.85) + 0.78 * (y + 0.18))^2) <= 1.0) * psh(4, x * SC - y * SS + 0.68) * psh(5, x * SS + y * SC + 0.66) * psh(2, z * S) * psh(3, (-get(5) - 0.6)^2 + (get(4) - 0.8)^2 + get(2)^2 + EPS) * psh(6, 1.0 / get(3)) * psh(0, 0.6 + (-get(5) - 0.6) * get(6)) * psh(1, 0.8 + (get(4) - 0.8) * get(6)) * psh(2, get(2) * get(6)) * psh(8, get(11)) * psh(9, 0.0029 * get(6)) * psh(10, 0.0062 * get(6))",
+            "SphereDE = if((abs(y - HALF_U) > HALF_U) + (t >= MAXD) + (get(8) < get(9)), min((HALF_U - abs(y - HALF_U)) * get(8), 0.0005 * get(8)), psh(5, x + y * VU) * psh(6, get(5) - 2.0 * floor((get(5) + 1.0) * 0.5)) * psh(7, y >= (HALF_U + KU * sin(PI * get(6)))) * psh(5, get(6) - y * VU + get(7) * V) * psh(12, y - get(7) * U) * psh(4, get(5)^2 + get(12)^2 + z^2 + EPS) * psh(8, get(8) * get(4)) * psh(6, 1.0 / get(4)) * eval(get(5) * get(6) - (1.0 - get(7)) * V, -get(12) * get(6) + (1.0 - get(7)) * U, z * get(6), t + 1))",
+            "LimitDE = if((abs(y - HALF_U) > HALF_U) + (t >= MAXD) + (get(8) < get(10)), abs(HALF_U - abs(y - HALF_U)) * get(8), psh(5, x + y * VU) * psh(6, get(5) - 2.0 * floor((get(5) + 1.0) * 0.5)) * psh(7, y >= (HALF_U + KU * sin(PI * get(6)))) * psh(5, get(6) - y * VU + get(7) * V) * psh(12, y - get(7) * U) * psh(4, get(5)^2 + get(12)^2 + z^2 + EPS) * psh(8, get(8) * get(4)) * psh(6, 1.0 / get(4)) * eval(get(5) * get(6) - (1.0 - get(7)) * V, -get(12) * get(6) + (1.0 - get(7)) * U, z * get(6), t + 1))"],
+        "Fxyz": ["InitPrep(x, y, z, 0) * SphereDE(get(0), get(1), get(2), 0) * get(3) + 0.003 + (1.0 - get(11)) * 0.1",
+            "InitPrep(x, y, z, 0) * max(LimitDE(get(0), get(1), get(2), 0) * get(3) - 0.012, abs(z * S) - 0.028) + (1.0 - get(11)) * 0.1"],
+        "Grid": ["840","680"],
+        "Vect": ["13"],
+        "Xmax": ["0.9","0.9"],
+        "Xmin": ["-2.6","-2.6"],
+        "Ymax": ["1.","1."],
+        "Ymin": ["-1.3","-1.3"],
+        "Zmax": ["0.45","0.004"],
+        "Zmin": ["-0.45","-0.004"]
+      },
+      "Texture": {
+        "Colors": ["R=if(cmpId =0, 0.12,0.95)",
+            "G=if(cmpId =0, 0.72, 0.76)",
+            "B=if(cmpId =0,0.45, 0.22)",
+            "T=1.0"],
+        "Name": "EmeraldGold",
+        "Noise": ""
+      }
     }],
   "TexturesList": [
     {
