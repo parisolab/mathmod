@@ -1729,8 +1729,10 @@ def reference(topic: Optional[str] = None) -> str:
     """Return the MathMod script reference doc (docs/mathmod-scripts-reference.md).
 
     Args:
-        topic: optional section keyword (e.g. "Vect", "Sliders", "Funct", "eval") —
-            returns matching sections; omit for the full document.
+        topic: optional section keyword (e.g. "Vect", "Sliders", "Funct", "eval",
+            "RTEval4", "ray tracer") — returns matching sections; omit for the full
+            document. The ray-tracer opt-in keys (RTEval4 / RTSphereTrace) are in
+            section 9.8.
     """
     if not os.path.exists(REFERENCE_DOC):
         return _j({"status": "error", "message": f"reference doc not found at {REFERENCE_DOC}"})
