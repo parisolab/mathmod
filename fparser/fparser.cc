@@ -3898,28 +3898,25 @@ Value_t FunctionParserBase<Value_t>::Eval2Run(const Value_t* Vars, unsigned NbVa
                     }
                     if(!peelCols.empty())
                     {
-                        // The sub-batch runs the SAME parser, so it shares
-                        // this run's operand stack (mData->mStacki) and would
+                        // The sub-batch runs the SAME parser, so it would
+                        // share this run's operand stack (mData->mStacki) and
                         // clobber the live tile columns the true branch
-                        // continues below. Save/restore them exactly like the
-                        // cEval recursion does. (Shared slots are intentionally
-                        // NOT saved: the sub-batch's slot writes are the
-                        // recursion's, and the F columns' results are overridden
-                        // from segRes regardless.)
-                        std::vector<Value_t> savedStack;
-                        savedStack.reserve(unsigned(SP + 1) * tileN);
-                        for(int s = 0; s <= SP; ++s)
-                            savedStack.insert(savedStack.end(),
-                                &Stacki[s*NbStack + tileBase],
-                                &Stacki[s*NbStack + tileBase] + tileN);
+                        // continues below. Instead of copying those levels in
+                        // and out (the old save/restore), hand the sub-batch
+                        // its own operand buffer via an O(1) swap: this run's
+                        // stack is moved aside untouched, the sub-batch sizes
+                        // its own buffer from empty, and swapping back restores
+                        // this run's stack verbatim - no per-level copies.
+                        // (Shared slots are intentionally NOT moved: the
+                        // sub-batch's slot writes are the recursion's, and the
+                        // F columns' results are overridden from segRes.)
+                        std::vector<Value_t> segStack;
+                        mData->mStacki.swap(segStack);
                         const Value_t st = Eval2Run(&segArgs[0], nVars, &segRes[0],
                                                     unsigned(peelCols.size()), -1, 1,
                                                     SStride, SlotBase, true,
                                                     &segColMap[0], true);
-                        for(int s = 0; s <= SP; ++s)
-                            std::copy(savedStack.begin() + size_t(s)*tileN,
-                                      savedStack.begin() + size_t(s+1)*tileN,
-                                      &Stacki[s*NbStack + tileBase]);
+                        mData->mStacki.swap(segStack);
                         if(st != Value_t(6))
                         {
                             // Sub-batch failed: propagate like any batch
@@ -4096,29 +4093,42 @@ Value_t FunctionParserBase<Value_t>::Eval2Run(const Value_t* Vars, unsigned NbVa
                   std::copy(&Stacki[(targetSP+int(v))*NbStack + tileBase],
                             &Stacki[(targetSP+int(v))*NbStack + tileBase] + tileN,
                             &evalArgs[size_t(v)*tileN]);
-              // Save the outer tile state (slots 0..SP) so the sub-run's
-              // writes to the shared Stacki can't clobber it; only the
-              // recursive result survives.
+              // Preserve the outer tile state across the sub-run so the
+              // sub-run's writes to the shared operand stack can't clobber
+              // it; only the recursive result survives. In segment mode
+              // (Eval4) the sub-run is handed its own operand buffer via an
+              // O(1) swap (no per-level copies); otherwise the live tile
+              // columns are saved/restored as before (Eval2/Eval3 unchanged).
               std::vector<Value_t> savedStack;
-              savedStack.reserve(unsigned(SP + 1) * tileN);
-              for(int s = 0; s <= SP; ++s)
-                  savedStack.insert(savedStack.end(),
-                      &Stacki[s*NbStack + tileBase],
-                      &Stacki[s*NbStack + tileBase] + tileN);
+              if(segmentMode)
+                  mData->mStacki.swap(savedStack);
+              else
+              {
+                  savedStack.reserve(unsigned(SP + 1) * tileN);
+                  for(int s = 0; s <= SP; ++s)
+                      savedStack.insert(savedStack.end(),
+                          &Stacki[s*NbStack + tileBase],
+                          &Stacki[s*NbStack + tileBase] + tileN);
+              }
               const Value_t rest = Eval2Run
                   ((N ? &evalArgs[0] : 0),
                    1, &evalRes[0], tileN, -1, tileN, SStride, SlotBase+tileBase,
                    divergence, colMap, segmentMode);
+              // Restore the operand stack before inspecting the result so the
+              // shared stack stays consistent on every path (error or success).
+              if(segmentMode)
+                  mData->mStacki.swap(savedStack);
+              else
+                  for(int s = 0; s <= SP; ++s)
+                      std::copy(savedStack.begin() + size_t(s)*tileN,
+                                savedStack.begin() + size_t(s+1)*tileN,
+                                &Stacki[s*NbStack + tileBase]);
               if(rest == Value_t(5))
               { mData->mEvalErrorType = IF_FUNCT_ERROR; return Value_t(5); }
               if(rest == Value_t(7))
               { mData->mEvalErrorType = VAR_OVERFLOW; return Value_t(7); }
               if(rest != Value_t(6))
               { mData->mEvalErrorType = eval2ErrorCodeAsInt(rest); return rest; }
-              for(int s = 0; s <= SP; ++s)
-                  std::copy(savedStack.begin() + size_t(s)*tileN,
-                            savedStack.begin() + size_t(s+1)*tileN,
-                            &Stacki[s*NbStack + tileBase]);
               for(Nbval=0; Nbval<tileN; Nbval++)
                   Stacki[targetSP*NbStack + tileBase + Nbval] = evalRes[Nbval];
               SP = targetSP;
