@@ -448,6 +448,22 @@ You can give it another name (ie: "Infos" , ...) or delete it from the script (r
 <br><code>"Vect":["10"]</code>
 </td>
 </tr>
+<tr>
+<td><code>"RTEval4"</code></td>
+<td>
+(Ray tracer only &mdash; <b>Ctrl+Alt+T</b> &mdash; experimental) Vectorizes the recursive <code>eval()</code> dispatch: the recursive branch runs as a vectorized sub-batch at every recursion level instead of aborting the batch to scalar evaluation. Accepts <code>true</code> (all components) or a per-component boolean array.
+<br><code>"RTEval4": true</code> &nbsp;or&nbsp; <code>"RTEval4": [true, false]</code>
+<br>Wins on recursive fields whose <code>if()</code> guard comes <i>first</i> (e.g. Indra &mdash; about 4&times; faster, identical output). On fields with heavy computation before the <code>if()</code> (e.g. Mandelbulb) it can be <i>slower</i>, because that prefix is re-executed at every recursion level. Off by default.
+</td>
+</tr>
+<tr>
+<td><code>"RTSphereTrace"</code></td>
+<td>
+(Ray tracer only &mdash; <b>Ctrl+Alt+T</b> &mdash; experimental) DE-aware sphere tracing: the ray advances by a relaxed fraction of <code>|F|</code> instead of a fixed-step scan. Accepts <code>true</code> or a per-component boolean array.
+<br><code>"RTSphereTrace": true</code>
+<br><b>Requires <code>|F|</code> to behave like a true distance estimate.</b> On escape-time / level-set fields (e.g. Mandelbulb, Indra) it gives incorrect or very slow results &mdash; the default fixed-step scan is the correct choice for those. Off by default.
+</td>
+</tr>
 
 <tr>
 <td><code>"Import"</code></td>
