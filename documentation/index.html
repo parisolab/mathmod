@@ -59,6 +59,7 @@
 <li><a href="#Rotation">Rotation</a>
 <li><a href="#movie">Making animated GIF or videos</a>
 </ol>
+<li><a href="#RayTracer">Ray tracer</a>
 
 <li><a href="#GUI">MathMod's GUI Reference</a>
 <ol>
@@ -1438,6 +1439,54 @@ You can also rotate the view by dragging with the <b>left mouse button</b> (see 
 This <a href="https://youtu.be/hpdhbWJApCk">video explain how to create animated GIF</a> with MathMod and Gimp.<br>
 See also some animated GIF made with MathMod on <a href="https://www.reddit.com/user/parisolab/posts/">Reddit</a> and
 <a href="https://gfycat.com/@parisolab">gfycat</a>
+</ol>
+
+<a name="RayTracer"></a>
+<h2>Ray tracer</h2>
+<ol>
+<li>
+<h3>What it is</h3>
+<p>The ray tracer renders the <b>current model from its mathematical functions</b> &mdash; the implicit or parametric equations themselves, not the displayed triangle mesh. It is an offline renderer that traces rays against those equations to produce a still image with <b>mirror-like reflections, POV-Ray style material presets, an optional checker floor and anti-aliasing</b>, which the real-time OpenGL viewer does not provide. It works for isosurfaces (<b>Iso3D</b>) and parametric surfaces (<b>Param3D</b>), at the current animation time <code>t</code>.</p>
+</li>
+<li>
+<h3>Launching</h3>
+<p>Press <b>Ctrl+Alt+T</b>, or trigger the <b>Ray Trace</b> action (toolbar button / menu &mdash; "Ray Trace Current Model"). Rendering runs on the CPU worker threads (the <b>Threads</b> count set on the Appearance page).</p>
+</li>
+<li>
+<h3>Camera and lighting</h3>
+<p>The ray tracer <b>reuses the 3D viewer's camera</b> &mdash; the same eye position, orientation and 60&deg; vertical field of view &mdash; so it frames the model as you see it in the viewer. It also <b>reuses the viewer's lighting</b>: the Appearance panel's ambient / diffuse / specular colours, shininess and translucency (Trans) drive the ray tracer's Blinn-Phong light, the same shading model as the viewer's fragment shader. (Before the model has been fit/normalised, the camera falls back to an automatic framing of its bounding volume.)</p>
+</li>
+<li>
+<h3>The "Ray Tracer" page (Appearance)</h3>
+<p>The <b>Appearance &rarr; Ray Tracer</b> page controls the render:</p>
+<table border=2>
+<tr><td><b>Width / Height</b></td><td>Output resolution (width 320&ndash;2048, height 240&ndash;2048). The saved file keeps this full resolution even though the preview is fitted to the window.</td></tr>
+<tr><td><b>Samples</b></td><td>Anti-aliasing: a 1&times;1 to 4&times;4 sample grid per pixel (higher is smoother but slower).</td></tr>
+<tr><td><b>Reflection</b></td><td>A POV-Ray style reflection block: <b>Max</b> / <b>Min</b> amount (0.00&ndash;1.00), <b>Fresnel</b> (angle-dependent reflection), <b>Ior</b> (index of refraction, 1.00&ndash;2.50), <b>Falloff</b> (0.1&ndash;8.0), <b>Metallic</b> (tint the reflections with the pigment colour), <b>Exponent</b> (0.2&ndash;5.0) and <b>Depth</b> (maximum reflection bounces, 1&ndash;8).</td></tr>
+<tr><td><b>Material</b></td><td>A material preset (see below); index 0 is "None (model colors)".</td></tr>
+<tr><td><b>Checker floor</b></td><td>Adds an emissive matte white/grey checker plane below the model (see below).</td></tr>
+</table>
+</li>
+<li>
+<h3>Material presets</h3>
+<p>The <b>Material</b> combo offers POV-Ray style presets, each defined by a pigment, a finish (ambient / diffuse / specular / roughness / brilliance / metallic) and a reflection block with an interior IOR &mdash; the same structure as the <code>MaterialList</code> array in the script collection: <b>Gold, Silver, Chrome, Copper, Brass, Glass, Plastic, Emerald, Ruby, Mirror</b> (plus "None (model colors)"). A preset overrides the light weights, the reflection block and the surface colour (its pigment). <b>The selected material is synchronised with the OpenGL viewer</b>, so the same look applies to the real-time view.</p>
+</li>
+<li>
+<h3>Checker floor</h3>
+<p>The optional <b>checker floor</b> is a large plane just below the model. It is <b>emissive</b> (it stays bright even under dark materials such as Mirror or Glass), <b>non-reflective</b> (the checker pattern stays visible instead of mirroring) and is not affected by the material colour override &mdash; it gives mirrors and glass something to reflect instead of the dark background. Its squares are matte white and grey.</p>
+</li>
+<li>
+<h3>The render window</h3>
+<p>A progress bar shows the percent done. When the render finishes, the window shows the image with an info line at the bottom &mdash; <b>model name &nbsp;|&nbsp; width x height &nbsp;|&nbsp; N threads &nbsp;|&nbsp; render time in seconds</b>. <b>Save&hellip;</b> writes the full-resolution image (PNG or JPEG); <b>Close</b> dismisses the window. <b>Closing the window during a render cancels it</b>, so the worker stops instead of continuing to use the CPU.</p>
+</li>
+<li>
+<h3>Per-script performance opt-ins</h3>
+<p>Two optional <b>Iso3D</b> script keys tune the ray tracer's evaluation of recursive fields (both off by default &mdash; see <a href="#Optional_Keys">Optional Keys</a>):</p>
+<ul>
+<li><code>"RTEval4": true</code> &mdash; vectorises the recursive <code>eval()</code> dispatch. A large win on recursive fields whose <code>if()</code> guard comes first (e.g. <b>Indra</b>, about 4&times; faster with an identical image); it is <i>slower</i> on fields that compute a lot before the <code>if()</code> (e.g. <b>Mandelbulb</b>).</li>
+<li><code>"RTSphereTrace": true</code> &mdash; DE-aware sphere tracing. It requires the field to be a <b>true distance estimate</b>; on escape-time / level-set fields (Mandelbulb, Indra) it produces incorrect or very slow results, so leave it off for those.</li>
+</ul>
+</li>
 </ol>
 
 <a name="GUI"></a>
