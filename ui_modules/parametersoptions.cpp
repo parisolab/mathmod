@@ -19,6 +19,7 @@
  ***************************************************************************/
 #include "parametersoptions.h"
 #include "../fparser/fparser.hh"
+#include "../fparser2/fp2_bridge.h"
 #include <QtGui>
 #include <math.h>
 #include <sstream>
@@ -425,7 +426,7 @@ void Parametersoptions::LoadConfig(int argc, char *argv[])
             if (tmp["AutomaticDetection"].isBool() &&
                     tmp["AutomaticDetection"].toBool())
             {
-                FunctionParser ff;
+                MPParser ff;
                 if ((ff.Parse("1.02", "t")) >= 0)
                     dotsymbol = ",";
                 else

@@ -23,6 +23,10 @@ HEADERS   = ui_modules/drawingoptions.h \
             ui_modules/editor.h \
             ui_modules/uicontrolserver.h \
             fparser/fpconfig.hh \
+            fparser2/fp2.h \
+            fparser2/fp2_ops.h \
+            fparser2/fp2_internal.h \
+            fparser2/fp2_bridge.h \
             raytracer/raytracer.h \
             ui_modules/raytracerbridge.h
 SOURCES   = ui_modules/drawingoptions.cpp \
@@ -32,6 +36,8 @@ SOURCES   = ui_modules/drawingoptions.cpp \
             ui_modules/mathmod.cpp \
             ui_modules/selectoptions.cpp \
             fparser/fparser.cc \
+            fparser2/fp2_parse.cc \
+            fparser2/fp2_eval.cc \
             pariso/parametric/Model3D.cpp \
             pariso/parametric/ND/Matrix4D.cpp \
             pariso/isosurface/Iso3D.cpp \

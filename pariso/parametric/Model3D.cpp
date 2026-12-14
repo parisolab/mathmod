@@ -276,11 +276,11 @@ void ParMasterThread::AllocateParsersForMasterThread()
 {
     if(!ParsersAllocated || !ParsersAllocated_C)
     {
-        myParserUmin = new FunctionParser[componentsNumber];
-        myParserVmin = new FunctionParser[componentsNumber];
-        myParserUmax = new FunctionParser[componentsNumber];
-        myParserVmax = new FunctionParser[componentsNumber];
-        ParisoConditionParser  = new FunctionParser[componentsNumber];
+        myParserUmin = new MPParser[componentsNumber];
+        myParserVmin = new MPParser[componentsNumber];
+        myParserUmax = new MPParser[componentsNumber];
+        myParserVmax = new MPParser[componentsNumber];
+        ParisoConditionParser  = new MPParser[componentsNumber];
         ParamStructs.resize(componentsNumber);
         v_inf.resize(componentsNumber);
         v_sup.resize(componentsNumber);
@@ -289,43 +289,43 @@ void ParMasterThread::AllocateParsersForMasterThread()
         dif_v.resize(componentsNumber);
         dif_u.resize(componentsNumber);
         (RGBT_STR != "") ?
-        RgbtParser = new FunctionParser[(RgbtSize = 4)] :
-        RgbtParser = new FunctionParser[(RgbtSize = 0)];
+        RgbtParser = new MPParser[(RgbtSize = 4)] :
+        RgbtParser = new MPParser[(RgbtSize = 0)];
         (RGBT_STR != "") ?
-        RgbtParser_C = new FunctionParser_cd[(RgbtSize = 4)] :
-        RgbtParser_C = new FunctionParser_cd[(RgbtSize = 0)];
+        RgbtParser_C = new MPParserC[(RgbtSize = 4)] :
+        RgbtParser_C = new MPParserC[(RgbtSize = 0)];
         UsedFunct    = new bool[4*uint(componentsNumber)*FunctSize];
         UsedFunct2   = new bool[FunctSize*FunctSize];
         vectnotnull? nbvariables=vect[0] : nbvariables=0;
         (VRGBT_STR != "") ?
-        VRgbtParser = new FunctionParser[VRgbtSize] :
-        VRgbtParser = new FunctionParser[(VRgbtSize = 0)];
+        VRgbtParser = new MPParser[VRgbtSize] :
+        VRgbtParser = new MPParser[(VRgbtSize = 0)];
         if(constnotnull)
             ConstSize=0;
-        GradientParser   = new FunctionParser;
-        NoiseParser      = new FunctionParser;
-        NoiseShapeParser = new FunctionParser;
+        GradientParser   = new MPParser;
+        NoiseParser      = new MPParser;
+        NoiseShapeParser = new MPParser;
     }
     if(!ParsersAllocated)
     {
-        myParserX = new FunctionParser[componentsNumber];
-        myParserY = new FunctionParser[componentsNumber];
-        myParserZ = new FunctionParser[componentsNumber];
-        myParserW = new FunctionParser[componentsNumber];
+        myParserX = new MPParser[componentsNumber];
+        myParserY = new MPParser[componentsNumber];
+        myParserZ = new MPParser[componentsNumber];
+        myParserW = new MPParser[componentsNumber];
         if(!functnotnull)
             FunctSize = 0;
-        Fct= new FunctionParser[FunctSize];
+        Fct= new MPParser[FunctSize];
         ParsersAllocated = true;
     }
     if(!ParsersAllocated_C)
     {
-        myParserX_C = new FunctionParser_cd[componentsNumber];
-        myParserY_C = new FunctionParser_cd[componentsNumber];
-        myParserZ_C = new FunctionParser_cd[componentsNumber];
-        myParserW_C = new FunctionParser_cd[componentsNumber];
+        myParserX_C = new MPParserC[componentsNumber];
+        myParserY_C = new MPParserC[componentsNumber];
+        myParserZ_C = new MPParserC[componentsNumber];
+        myParserW_C = new MPParserC[componentsNumber];
         if(!functnotnull)
             FunctSize = 0;
-        Fct_C= new FunctionParser_cd[FunctSize];
+        Fct_C= new MPParserC[FunctSize];
         ParsersAllocated_C = true;
     }
 }
@@ -333,20 +333,20 @@ void ParWorkerThread::AllocateParsersForWorkerThread(uint nbcomposants, uint nbf
 {
     if(!ParsersAllocated_C)
     {
-        myParserX_C = new FunctionParser_cd[nbcomposants];
-        myParserY_C = new FunctionParser_cd[nbcomposants];
-        myParserZ_C = new FunctionParser_cd[nbcomposants];
-        myParserW_C = new FunctionParser_cd[nbcomposants];
-        Fct_C       = new FunctionParser_cd[nbfunct];
+        myParserX_C = new MPParserC[nbcomposants];
+        myParserY_C = new MPParserC[nbcomposants];
+        myParserZ_C = new MPParserC[nbcomposants];
+        myParserW_C = new MPParserC[nbcomposants];
+        Fct_C       = new MPParserC[nbfunct];
         ParsersAllocated_C = true;
     }
     if(!ParsersAllocated)
     {
-        myParserX = new FunctionParser[nbcomposants];
-        myParserY = new FunctionParser[nbcomposants];
-        myParserZ = new FunctionParser[nbcomposants];
-        myParserW = new FunctionParser[nbcomposants];
-        Fct       = new FunctionParser[nbfunct];
+        myParserX = new MPParser[nbcomposants];
+        myParserY = new MPParser[nbcomposants];
+        myParserZ = new MPParser[nbcomposants];
+        myParserW = new MPParser[nbcomposants];
+        Fct       = new MPParser[nbfunct];
         ParsersAllocated = true;
     }
 }

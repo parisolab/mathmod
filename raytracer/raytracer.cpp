@@ -19,6 +19,7 @@
 
 #include "raytracer.h"
 #include "../fparser/fparser.hh"
+#include "../fparser2/fp2_bridge.h"
 
 #include <QVector3D>
 #include <cctype>
@@ -101,27 +102,19 @@ struct PtrFuncDef
     unsigned param;
 };
 
-// fparser wrapper around a double(const double*) entry point.
-struct PtrFunctionWrapper : public FunctionParser::FunctionWrapper
-{
-    FunctionParser::FunctionPtr fn;
-    explicit PtrFunctionWrapper(FunctionParser::FunctionPtr f) : fn(f) {}
-    double callFunction(const double* args) override { return fn(args); }
-};
-
-// Builds a FunctionParser: registers the global constants ("pi" included),
+// Builds a MPParser: registers the global constants ("pi" included),
 // links every internal function, parses the expression and sizes the psh/get
 // stack. Returns nullptr (and reports to stderr) on a parse error.
-FunctionParser* buildParser(const std::string& expr,
+MPParser* buildParser(const std::string& expr,
                             const std::string& vars,
                             const std::vector<std::pair<std::string, double> >& constants,
-                            const std::vector<std::pair<std::string, FunctionParser*> >& funcs,
+                            const std::vector<std::pair<std::string, MPParser*> >& funcs,
                             const std::vector<PtrFuncDef>& ptrFuncs,
                             std::vector<double>* sharedSlots = 0)
 {
     if (expr.empty())
         return nullptr;
-    FunctionParser* p = new FunctionParser();
+    MPParser* p = new MPParser();
     p->AddConstant("pi", kPi);
     for (size_t i = 0; i < constants.size(); ++i)
         p->AddConstant(constants[i].first, constants[i].second);
@@ -129,10 +122,7 @@ FunctionParser* buildParser(const std::string& expr,
         p->AddFunction(funcs[i].first, *funcs[i].second);
     // Imported built-in functions (the model's "Import" list).
     for (size_t i = 0; i < ptrFuncs.size(); ++i)
-    {
-        PtrFunctionWrapper w(ptrFuncs[i].fn);
-        p->AddFunctionWrapper(ptrFuncs[i].name, w, ptrFuncs[i].param);
-    }
+        p->AddFunction(ptrFuncs[i].name, ptrFuncs[i].fn, ptrFuncs[i].param);
     p->Parse(expr, vars);
     if (p->GetParseErrorType() != FunctionParser::FP_NO_ERROR)
     {
@@ -162,10 +152,10 @@ struct CompiledShading
     bool hasBackColor = false;
     Rgba backColor{0.75, 0.75, 0.78, 1.0};
 
-    std::vector<FunctionParser*> texture;   // R,G,B[,A]
-    FunctionParser* gradient = nullptr;     // pigment ramp position
-    std::vector<FunctionParser*> stops;    // flat: [thr,R,G,B,A] * nStops
-    FunctionParser* noise = nullptr;
+    std::vector<MPParser*> texture;   // R,G,B[,A]
+    MPParser* gradient = nullptr;     // pigment ramp position
+    std::vector<MPParser*> stops;    // flat: [thr,R,G,B,A] * nStops
+    MPParser* noise = nullptr;
 
     // Image mode (converted to RGB32 at build time for fast sampling).
     QImage image;
@@ -333,7 +323,7 @@ struct CompiledShading
 
 struct ParametricSurface
 {
-    FunctionParser *fx = nullptr, *fy = nullptr, *fz = nullptr;
+    MPParser *fx = nullptr, *fy = nullptr, *fz = nullptr;
     double u0 = 0, u1 = 1, v0 = 0, v1 = 1;
 
     // Precomputed (u,v) sample grid + bounding sphere (rebuilt per render).
@@ -451,7 +441,7 @@ struct ParametricSurface
 
 struct ImplicitSurface
 {
-    FunctionParser* F = nullptr;
+    MPParser* F = nullptr;
 
     double field(const Vec3& p, double t) const
     {
@@ -498,7 +488,7 @@ struct CompiledSurface
     CompiledShading shading;
 
     // Optional clipping condition (MathMod Cnd), variables x,y,z,u,v,t.
-    FunctionParser* condition = nullptr;
+    MPParser* condition = nullptr;
     // Optional bounding sphere used to clip ray marching.
     bool hasBound = false;
     Vec3 boundCenter{0, 0, 0};
@@ -575,7 +565,7 @@ enum { PH_MARCH = 0, PH_FNOW = 1, PH_BISECT = 2, PH_VALIDATE = 3, PH_HIT = 4, PH
 // Batched through Eval2; on any parser error status (non-uniform if() across
 // the batch, division by zero, overflow) the whole batch falls back to
 // scalar evaluation, so results always match the scalar marchers exactly.
-static void evalBatchRaw(FunctionParser* F, unsigned nbvar, const std::vector<double>& vars,
+static void evalBatchRaw(MPParser* F, unsigned nbvar, const std::vector<double>& vars,
                          unsigned nb, double* out, bool eval4 = false)
 {
     if (nb == 0)
@@ -586,7 +576,7 @@ static void evalBatchRaw(FunctionParser* F, unsigned nbvar, const std::vector<do
     // back to scalar — each failed attempt is pure overhead. After a short
     // streak of failures this parser skips batching entirely (Eval2 and
     // Eval return identical values, so results never change).
-    thread_local std::map<FunctionParser*, unsigned> failStreaks;
+    thread_local std::map<MPParser*, unsigned> failStreaks;
     unsigned& streak = failStreaks[F];
 
     if (streak < 64)
@@ -1514,7 +1504,7 @@ public:
 
         // ---- trace: threaded rows, batched rays ----------------------------
         // Rows are pulled from a shared counter (ray costs vary wildly);
-        // every thread compiles its own scene — FunctionParser instances
+        // every thread compiles its own scene — MPParser instances
         // carry per-parser scratch state and are not thread-safe — and
         // writes its own scanlines.
         std::atomic<int> nextRow(0);
@@ -1818,8 +1808,8 @@ public:
         {
             try
             {
-                std::vector<std::unique_ptr<FunctionParser> > ownership;
-                std::vector<std::pair<std::string, FunctionParser*> > funcLinks;
+                std::vector<std::unique_ptr<MPParser> > ownership;
+                std::vector<std::pair<std::string, MPParser*> > funcLinks;
                 std::vector<double> sharedSlots;
                 std::vector<std::unique_ptr<CompiledSurface> > compiled =
                     compileSurfaces(ownership, funcLinks, sharedSlots);
@@ -1865,11 +1855,11 @@ public:
     }
 
     // Compile the internal-function parsers and the surfaces into a private
-    // scene. Every render thread builds its own copy: FunctionParser
+    // scene. Every render thread builds its own copy: MPParser
     // instances carry per-parser scratch state and are not thread-safe.
     std::vector<std::unique_ptr<CompiledSurface> > compileSurfaces(
-        std::vector<std::unique_ptr<FunctionParser> >& ownership,
-        std::vector<std::pair<std::string, FunctionParser*> >& funcLinks,
+        std::vector<std::unique_ptr<MPParser> >& ownership,
+        std::vector<std::pair<std::string, MPParser*> >& funcLinks,
         std::vector<double>& sharedSlots)
     {
         // Model-wide psh()/get() slot storage shared by every parser of this
@@ -1884,7 +1874,7 @@ public:
             const std::string& name = internalFuncs[i].first;
             const std::string& vars = internalFuncs[i].second.first;
             const std::string& expr = internalFuncs[i].second.second;
-            FunctionParser* p = new FunctionParser();
+            MPParser* p = new MPParser();
             p->AddConstant("pi", kPi);
             for (size_t c = 0; c < constants.size(); ++c)
                 p->AddConstant(constants[c].first, constants[c].second);
@@ -1893,10 +1883,7 @@ public:
                 p->AddFunction(funcLinks[f].first, *funcLinks[f].second);
             // Imported built-in functions (the model's "Import" list).
             for (size_t f = 0; f < ptrFuncs.size(); ++f)
-            {
-                PtrFunctionWrapper w(ptrFuncs[f].fn);
-                p->AddFunctionWrapper(ptrFuncs[f].name, w, ptrFuncs[f].param);
-            }
+                p->AddFunction(ptrFuncs[f].name, ptrFuncs[f].fn, ptrFuncs[f].param);
             p->Parse(expr, vars);
             if (p->GetParseErrorType() != FunctionParser::FP_NO_ERROR)
             {
@@ -1907,7 +1894,7 @@ public:
             }
             p->AllocateStackMemory(64, 64);
             p->SetSharedStackSave(&sharedSlots);
-            ownership.push_back(std::unique_ptr<FunctionParser>(p));
+            ownership.push_back(std::unique_ptr<MPParser>(p));
             funcLinks.push_back(std::make_pair(name, p));
         }
 
@@ -1982,28 +1969,28 @@ public:
                 shadeConst.push_back(std::make_pair(std::string("cmpId"), double(s.colorComponent)));
             for (size_t c = 0; c < s.shading.texture.size(); ++c)
             {
-                FunctionParser* p = buildParser(s.shading.texture[c], shVars, shadeConst, funcLinks, ptrFuncs, &sharedSlots);
-                if (p) { ownership.push_back(std::unique_ptr<FunctionParser>(p)); cs->shading.texture.push_back(p); }
+                MPParser* p = buildParser(s.shading.texture[c], shVars, shadeConst, funcLinks, ptrFuncs, &sharedSlots);
+                if (p) { ownership.push_back(std::unique_ptr<MPParser>(p)); cs->shading.texture.push_back(p); }
             }
             if (!s.shading.gradient.empty())
             {
-                FunctionParser* p = buildParser(s.shading.gradient, shVars, shadeConst, funcLinks, ptrFuncs, &sharedSlots);
-                if (p) { ownership.push_back(std::unique_ptr<FunctionParser>(p)); cs->shading.gradient = p; }
+                MPParser* p = buildParser(s.shading.gradient, shVars, shadeConst, funcLinks, ptrFuncs, &sharedSlots);
+                if (p) { ownership.push_back(std::unique_ptr<MPParser>(p)); cs->shading.gradient = p; }
             }
             for (size_t c = 0; c < s.shading.stops.size(); ++c)
             {
-                FunctionParser* p = buildParser(s.shading.stops[c], shVars, shadeConst, funcLinks, ptrFuncs, &sharedSlots);
-                if (p) { ownership.push_back(std::unique_ptr<FunctionParser>(p)); cs->shading.stops.push_back(p); }
+                MPParser* p = buildParser(s.shading.stops[c], shVars, shadeConst, funcLinks, ptrFuncs, &sharedSlots);
+                if (p) { ownership.push_back(std::unique_ptr<MPParser>(p)); cs->shading.stops.push_back(p); }
             }
             if (!s.shading.noise.empty())
             {
-                FunctionParser* p = buildParser(s.shading.noise, shVars, shadeConst, funcLinks, ptrFuncs, &sharedSlots);
-                if (p) { ownership.push_back(std::unique_ptr<FunctionParser>(p)); cs->shading.noise = p; }
+                MPParser* p = buildParser(s.shading.noise, shVars, shadeConst, funcLinks, ptrFuncs, &sharedSlots);
+                if (p) { ownership.push_back(std::unique_ptr<MPParser>(p)); cs->shading.noise = p; }
             }
             if (!s.condition.empty())
             {
-                FunctionParser* p = buildParser(s.condition, shVars, constants, funcLinks, ptrFuncs, &sharedSlots);
-                if (p) { ownership.push_back(std::unique_ptr<FunctionParser>(p)); cs->condition = p; }
+                MPParser* p = buildParser(s.condition, shVars, constants, funcLinks, ptrFuncs, &sharedSlots);
+                if (p) { ownership.push_back(std::unique_ptr<MPParser>(p)); cs->condition = p; }
             }
             compiled.push_back(std::move(cs));
         }
@@ -2017,7 +2004,7 @@ private:
     // without clashing with buildParser's pi constant.
     static double evalNumeric(const std::string& expr,
                               const std::vector<std::pair<std::string, double> >& constants,
-                              const std::vector<std::pair<std::string, FunctionParser*> >& funcs)
+                              const std::vector<std::pair<std::string, MPParser*> >& funcs)
     {
         if (expr.empty())
             return 0;
@@ -2029,7 +2016,7 @@ private:
             if (pos == expr.size())
                 return v;
         } catch (...) {}
-        FunctionParser* p = new FunctionParser();
+        MPParser* p = new MPParser();
         for (size_t c = 0; c < constants.size(); ++c)
             if (constants[c].first != "pi")
                 p->AddConstant(constants[c].first, constants[c].second);

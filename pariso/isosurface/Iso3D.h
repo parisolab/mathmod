@@ -54,7 +54,7 @@ class IsoWorkerThread : public WorkerThread
 {
     Q_OBJECT
 public :
-    FunctionParser *implicitFunctionParser, *Fct;
+    MPParser *implicitMPParser, *Fct;
     uint XYZgrid;
     bool AllComponentTraited;
     uint GridVal;
@@ -85,7 +85,7 @@ signals:
 class IsoMasterThread : public MasterThread, public IsoWorkerThread
 {
 public :
-    FunctionParser *xSupParser, *xInfParser,
+    MPParser *xSupParser, *xInfParser,
                    *ySupParser, *yInfParser,
                    *zSupParser, *zInfParser;
     std::string ImplicitFunction, Condition,

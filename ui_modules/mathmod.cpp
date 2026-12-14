@@ -82,10 +82,10 @@ struct ComponentTextureProgram
     bool valid = false;
     bool isPigment = false;
     bool hasNoise = false;
-    std::vector<FunctionParser> channels;   // texture: one parser per channel
-    FunctionParser gradientParser;           // pigment: gradient
-    std::vector<FunctionParser> vrgbts;      // pigment: one parser per Vrgba value
-    FunctionParser noiseParser;
+    std::vector<MPParser> channels;   // texture: one parser per channel
+    MPParser gradientParser;           // pigment: gradient
+    std::vector<MPParser> vrgbts;      // pigment: one parser per Vrgba value
+    MPParser noiseParser;
 };
 
 // Splits a joined "name=expr;name=expr;..." string into the part after the
@@ -134,7 +134,7 @@ ComponentTextureProgram CompileComponentTexture(const QJsonObject &block,
                                                 const std::vector<std::string> &sliderNames,
                                                 const std::vector<double> &sliderValues,
                                                 const std::vector<InternalFuncDefinition> &imported,
-                                                const std::vector<std::pair<std::string, FunctionParser *>> &userDefined,
+                                                const std::vector<std::pair<std::string, MPParser *>> &userDefined,
                                                 double lacunarity, double gain, double octaves,
                                                 const std::string &colorFunctParameters)
 {
@@ -144,7 +144,7 @@ ComponentTextureProgram CompileComponentTexture(const QJsonObject &block,
     if (colors.isEmpty())
         return prog;
 
-    auto addCommon = [&](FunctionParser &p) {
+    auto addCommon = [&](MPParser &p) {
         p.AddConstant("pi", PI);
         for (const auto &f : imported)
             p.AddFunction(f.name, f.ptr, f.param);
@@ -239,7 +239,7 @@ void ApplyComponentTextureSlots(MathMod *self, int type, bool isPigment)
     self->ResizeComponentTextures(totalComponents);
 
     const MasterThread *mt = nullptr;
-    std::vector<std::pair<std::string, FunctionParser *>> userDefined;
+    std::vector<std::pair<std::string, MPParser *>> userDefined;
     std::string colorFunctParameters;
     double lacunarity = 0.0, gain = 0.0, octaves = 0.0;
     if (type == 1)

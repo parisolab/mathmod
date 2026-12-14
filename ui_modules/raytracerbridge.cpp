@@ -55,7 +55,7 @@ double evalScalar(const std::string& expr, MasterThread* mt, bool& ok)
         double v = std::strtod(c, &end);
         if (end && end != c && *end == '\0') { ok = true; return v; }
     }
-    FunctionParser p;
+    MPParser p;
     for (size_t j = 0; j < mt->ConstNames.size() && j < mt->ConstValues.size(); ++j)
         if (mt->ConstNames[j] != "pi")
             p.AddConstant(mt->ConstNames[j], mt->ConstValues[j]);
@@ -275,6 +275,16 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             const QJsonValue v = modelJson["Iso3D"].toObject()["RTSphereTrace"];
             if (v.isBool()) rtSphereAll = v.toBool();
             else if (v.isArray()) rtSphereArr = v.toArray();
+        }
+        // Per-script parser engine opt-in: "FP2": true -> fparser2 for the
+        // scene parsers built below (same key shape as the viewer path).
+        {
+            bool fp2 = modelJson["Iso3D"].toObject()["FP2"].toBool();
+            if (!fp2) fp2 = modelJson["Param3D"].toObject()["FP2"].toBool();
+            if (!fp2) fp2 = modelJson["Param3D_C"].toObject()["FP2"].toBool();
+            if (!fp2) fp2 = modelJson["Param4D"].toObject()["FP2"].toBool();
+            if (!fp2) fp2 = modelJson["Param4D_C"].toObject()["FP2"].toBool();
+            fp2switch::setEnabled(fp2);
         }
         // Optional true-recursion-vectorization opt-in:
         // Iso3D["RTEval4"] — same shape as RTSphereTrace. See Surface::eval4.

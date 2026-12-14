@@ -84,7 +84,7 @@ IsoMasterThread::~IsoMasterThread()
 {
     if(ParsersAllocated)
     {
-        delete[] implicitFunctionParser;
+        delete[] implicitMPParser;
         delete[] xSupParser;
         delete[] ySupParser;
         delete[] zSupParser;
@@ -117,7 +117,7 @@ IsoWorkerThread::~IsoWorkerThread()
 {
     if(ParsersAllocated)
     {
-        delete[] implicitFunctionParser;
+        delete[] implicitMPParser;
         delete[] Fct;
         ParsersAllocated = false;
     }
@@ -216,7 +216,7 @@ ErrorMessage  Iso3D::AddThickness()
         IsoTh.FctWithTh.append(fct);
         std::string str = fct.toStdString();
         const char* p = str.c_str();
-        if ((masterthread->stdError.iErrorIndex = masterthread->implicitFunctionParser[i].Parse(p,"x,y,z,t,i_indx,j_indx,k_indx,max_ijk")) >= 0)
+        if ((masterthread->stdError.iErrorIndex = masterthread->implicitMPParser[i].Parse(p,"x,y,z,t,i_indx,j_indx,k_indx,max_ijk")) >= 0)
         {
             masterthread->stdError.strError = masterthread->ImplicitStructs[i].fxyz;
             return masterthread->stdError;
@@ -241,7 +241,7 @@ ErrorMessage  Iso3D::AddThickness()
             }
             std::string str = fct.toStdString();
             const char* p = str.c_str();
-            if ((masterthread->stdError.iErrorIndex = workerthreads[nbthreads].implicitFunctionParser[index].Parse(p,"x,y,z,t,i_indx,j_indx,k_indx,max_ijk")) >= 0)
+            if ((masterthread->stdError.iErrorIndex = workerthreads[nbthreads].implicitMPParser[index].Parse(p,"x,y,z,t,i_indx,j_indx,k_indx,max_ijk")) >= 0)
             {
                 masterthread->stdError.strError = masterthread->ImplicitStructs[index].fxyz;
                 return masterthread->stdError;
@@ -275,7 +275,7 @@ ErrorMessage  Iso3D::ScaleIso()
         std::string str;
         str = ("FFFxyz"+QString::number(i)+"("+Vx+","+Vy+","+Vz+",t,i_indx,j_indx,k_indx,max_ijk)").toStdString() ;
         const char* p = str.c_str();
-        if ((masterthread->stdError.iErrorIndex = masterthread->implicitFunctionParser[i].Parse(p,"x,y,z,t,i_indx,j_indx,k_indx,max_ijk")) >= 0)
+        if ((masterthread->stdError.iErrorIndex = masterthread->implicitMPParser[i].Parse(p,"x,y,z,t,i_indx,j_indx,k_indx,max_ijk")) >= 0)
         {
             masterthread->stdError.strError = masterthread->ImplicitStructs[i].fxyz;
             return masterthread->stdError;
@@ -304,7 +304,7 @@ ErrorMessage  Iso3D::ScaleIso()
             std::string str;
             str = ("FFFxyz"+QString::number(index)+"("+Vx+","+Vy+","+Vz+",t,i_indx,j_indx,k_indx,max_ijk)").toStdString() ;
             const char* p = str.c_str();
-            if ((masterthread->stdError.iErrorIndex = workerthreads[nbthreads].implicitFunctionParser[index].Parse(p,"x,y,z,t,i_indx,j_indx,k_indx,max_ijk")) >= 0)
+            if ((masterthread->stdError.iErrorIndex = workerthreads[nbthreads].implicitMPParser[index].Parse(p,"x,y,z,t,i_indx,j_indx,k_indx,max_ijk")) >= 0)
             {
                 masterthread->stdError.strError = masterthread->ImplicitStructs[index].fxyz;
                 return masterthread->stdError;
@@ -336,7 +336,7 @@ ErrorMessage  Iso3D::IsoTorsion()
         Vz.replace("$","");
         std::string str = ("FFFxyz"+QString::number(i)+"("+Vx+","+Vy+","+Vz+",t,i_indx,j_indx,k_indx,max_ijk)").toStdString();
         const char* p = str.c_str();
-        if ((masterthread->stdError.iErrorIndex = masterthread->implicitFunctionParser[i].Parse(p,"x,y,z,t,i_indx,j_indx,k_indx,max_ijk")) >= 0)
+        if ((masterthread->stdError.iErrorIndex = masterthread->implicitMPParser[i].Parse(p,"x,y,z,t,i_indx,j_indx,k_indx,max_ijk")) >= 0)
         {
             masterthread->stdError.strError = masterthread->ImplicitStructs[i].fxyz;
             return masterthread->stdError;
@@ -364,7 +364,7 @@ ErrorMessage  Iso3D::IsoTorsion()
             Vz.replace("$","");
             std::string str = ("FFFxyz"+QString::number(index)+"("+Vx+","+Vy+","+Vz+",t,i_indx,j_indx,k_indx,max_ijk)").toStdString();
             const char* p = str.c_str();
-            if ((masterthread->stdError.iErrorIndex = workerthreads[nbthreads].implicitFunctionParser[index].Parse(p, "x,y,z,t,i_indx,j_indx,k_indx,max_ijk")) >= 0)
+            if ((masterthread->stdError.iErrorIndex = workerthreads[nbthreads].implicitMPParser[index].Parse(p, "x,y,z,t,i_indx,j_indx,k_indx,max_ijk")) >= 0)
             {
                 masterthread->stdError.strError = masterthread->ImplicitStructs[index].fxyz;
                 return masterthread->stdError;
@@ -437,16 +437,16 @@ ErrorMessage  Iso3D::parse_expression2()
     {
         for(uint i=0; i<masterthread->componentsNumber; i++)
         {
-            workerthreads[nbthreads].implicitFunctionParser[i].AddConstant("pi", PI);
-            workerthreads[nbthreads].implicitFunctionParser[i].AddConstant("ThreadId", workerthreads[nbthreads].ThreadIndex);
+            workerthreads[nbthreads].implicitMPParser[i].AddConstant("pi", PI);
+            workerthreads[nbthreads].implicitMPParser[i].AddConstant("ThreadId", workerthreads[nbthreads].ThreadIndex);
             for(uint j=0; j<masterthread->ConstSize; j++)
             {
-                workerthreads[nbthreads].implicitFunctionParser[i].AddConstant(masterthread->ConstNames[j], masterthread->ConstValues[j]);
+                workerthreads[nbthreads].implicitMPParser[i].AddConstant(masterthread->ConstNames[j], masterthread->ConstValues[j]);
             }
             //Add predefined sliders constatnts:
             for(uint k=0; k<masterthread->Nb_Sliders; k++)
             {
-                workerthreads[nbthreads].implicitFunctionParser[i].AddConstant(masterthread->SliderNames[k], masterthread->SliderValues[k]);
+                workerthreads[nbthreads].implicitMPParser[i].AddConstant(masterthread->SliderNames[k], masterthread->SliderValues[k]);
             }
         }
     }
@@ -456,7 +456,7 @@ ErrorMessage  Iso3D::parse_expression2()
         for(uint i=0; i<masterthread->componentsNumber; i++)
         {
             for (uint m=0; m<masterthread->ImportedInternalFunctions.size(); m++)
-                workerthreads[nbthreads].implicitFunctionParser[i].AddFunction(
+                workerthreads[nbthreads].implicitMPParser[i].AddFunction(
                     masterthread->ImportedInternalFunctions[m].name,
                     masterthread->ImportedInternalFunctions[m].ptr,
                     masterthread->ImportedInternalFunctions[m].param);
@@ -464,7 +464,7 @@ ErrorMessage  Iso3D::parse_expression2()
             {
                 if(masterthread->UsedFunct[i*masterthread->FunctSize+j])
                 {
-                    workerthreads[nbthreads].implicitFunctionParser[i].AddFunction(masterthread->FunctNames[j], workerthreads[nbthreads].Fct[j]);
+                    workerthreads[nbthreads].implicitMPParser[i].AddFunction(masterthread->FunctNames[j], workerthreads[nbthreads].Fct[j]);
                 }
             }
         }
@@ -474,10 +474,10 @@ ErrorMessage  Iso3D::parse_expression2()
     {
         for(uint index=0; index< masterthread->componentsNumber; index++)
         {
-            if ((masterthread->stdError.iErrorIndex = workerthreads[nbthreads].implicitFunctionParser[index].Parse(masterthread->ImplicitStructs[index].fxyz, masterthread->IsoParametersList.FunctParameters)) >= 0)
+            if ((masterthread->stdError.iErrorIndex = workerthreads[nbthreads].implicitMPParser[index].Parse(masterthread->ImplicitStructs[index].fxyz, masterthread->IsoParametersList.FunctParameters)) >= 0)
             {
                 masterthread->stdError.strError = masterthread->ImplicitStructs[index].fxyz;
-                masterthread->stdError.ErrorType = workerthreads[nbthreads].implicitFunctionParser[index].ErrorMsg();
+                masterthread->stdError.ErrorType = workerthreads[nbthreads].implicitMPParser[index].ErrorMsg();
                 return masterthread->stdError;
             }
         }
@@ -493,7 +493,7 @@ ErrorMessage  Iso3D::parse_expression2()
             for(uint ij=0; ij<masterthread->FunctSize; ij++)
                 workerthreads[nbthreads].Fct[ij].SetSharedStackSave(&workerthreads[nbthreads].SharedSlots);
             for(uint i=0; i<masterthread->componentsNumber; i++)
-                workerthreads[nbthreads].implicitFunctionParser[i].SetSharedStackSave(&workerthreads[nbthreads].SharedSlots);
+                workerthreads[nbthreads].implicitMPParser[i].SetSharedStackSave(&workerthreads[nbthreads].SharedSlots);
         }
     }
     return NodError;
@@ -688,7 +688,7 @@ void IsoWorkerThread::VoxelEvaluation(uint IsoIndex)
     uint remY= limitY%nbY;
     uint remZ= limitZ%nbZ;
     uint Totalpoints=(iFinish-iStart)*limitY*limitZ;
-    implicitFunctionParser[IsoIndex].AllocateStackMemory(StackFactor, nbvariables);
+    implicitMPParser[IsoIndex].AllocateStackMemory(StackFactor, nbvariables);
     for(uint i=iStart; i<iFinish; i+=nbX )
     {
         Iindice = i;
@@ -745,11 +745,11 @@ void IsoWorkerThread::VoxelEvaluation(uint IsoIndex)
                         }
                     }
                 }
-                double res = implicitFunctionParser[IsoIndex].Eval2(&(vals[0]), NbParameters, &(Res[0]), nbstack);
+                double res = implicitMPParser[IsoIndex].Eval2(&(vals[0]), NbParameters, &(Res[0]), nbstack);
                 if( abs(res - IF_FUNCT_ERROR) == 0.0)
                 {
                     for(uint l=0; l<nbstack; l++)
-                        Res[l] = implicitFunctionParser[IsoIndex].Eval(&(vals[l*NbParameters]));
+                        Res[l] = implicitMPParser[IsoIndex].Eval(&(vals[l*NbParameters]));
                 }
                 else if( abs(res - DIVISION_BY_ZERO) == 0.0 || abs(res - VAR_OVERFLOW) == 0.0)
                 {
@@ -1034,7 +1034,7 @@ ErrorMessage IsoMasterThread::ParserIso()
     {
         for(uint j=0; j<ConstSize; j++)
         {
-            implicitFunctionParser[i].AddConstant(ConstNames[j], ConstValues[j]);
+            implicitMPParser[i].AddConstant(ConstNames[j], ConstValues[j]);
             if(cndnotnull)
                 ParisoConditionParser[i].AddConstant(ConstNames[j], ConstValues[j]);
             xSupParser[i].AddConstant(ConstNames[j], ConstValues[j]);
@@ -1047,7 +1047,7 @@ ErrorMessage IsoMasterThread::ParserIso()
         //Add predefined constatnts:
         for(uint k=0; k<Nb_Sliders; k++)
         {
-            implicitFunctionParser[i].AddConstant(SliderNames[k], SliderValues[k]);
+            implicitMPParser[i].AddConstant(SliderNames[k], SliderValues[k]);
             if(cndnotnull)
                 ParisoConditionParser[i].AddConstant(SliderNames[k], SliderValues[k]);
             xSupParser[i].AddConstant(SliderNames[k], SliderValues[k]);
@@ -1099,13 +1099,13 @@ ErrorMessage IsoMasterThread::ParserIso()
         {
             if((UsedFunct[i*FunctSize+j]=(ImplicitStructs[i].fxyz.find(FunctNames[j]) != std::string::npos)))
             {
-                implicitFunctionParser[i].AddFunction(FunctNames[j], Fct[j]);
+                implicitMPParser[i].AddFunction(FunctNames[j], Fct[j]);
                 // No verification if CND active ?
                 ParisoConditionParser[i].AddFunction(FunctNames[j], Fct[j]);
             }
         }
         for (uint m=0; m<ImportedInternalFunctions.size(); m++)
-            implicitFunctionParser[i].AddFunction(ImportedInternalFunctions[m].name,
+            implicitMPParser[i].AddFunction(ImportedInternalFunctions[m].name,
                                                   ImportedInternalFunctions[m].ptr,
                                                   ImportedInternalFunctions[m].param);
     }
@@ -1160,10 +1160,10 @@ ErrorMessage IsoMasterThread::ParseExpression()
         }
     for(uint i=0; i<componentsNumber; i++)
     {
-        if ((stdError.iErrorIndex = implicitFunctionParser[i].Parse(ImplicitStructs[i].fxyz,IsoParametersList.FunctParameters)) >= 0)
+        if ((stdError.iErrorIndex = implicitMPParser[i].Parse(ImplicitStructs[i].fxyz,IsoParametersList.FunctParameters)) >= 0)
         {
             stdError.strError = ImplicitStructs[i].fxyz;
-            stdError.ErrorType = implicitFunctionParser[i].ErrorMsg();
+            stdError.ErrorType = implicitMPParser[i].ErrorMsg();
             return stdError;
         }
         if(cndnotnull && (ImplicitStructs[i].cnd!=""))
@@ -1249,7 +1249,7 @@ ErrorMessage IsoMasterThread::ParseExpression()
         NoiseParser->SetSharedStackSave(&SharedSlots);
         for(uint i=0; i<componentsNumber; i++)
         {
-            implicitFunctionParser[i].SetSharedStackSave(&SharedSlots);
+            implicitMPParser[i].SetSharedStackSave(&SharedSlots);
             if(cndnotnull)
                 ParisoConditionParser[i].SetSharedStackSave(&SharedSlots);
             xSupParser[i].SetSharedStackSave(&SharedSlots);
@@ -1266,7 +1266,7 @@ void IsoMasterThread::DeleteMasterParsers()
 {
     if(ParsersAllocated)
     {
-        delete[] implicitFunctionParser;
+        delete[] implicitMPParser;
         delete[] xSupParser;
         delete[] ySupParser;
         delete[] zSupParser;
@@ -1308,7 +1308,7 @@ void IsoWorkerThread::DeleteWorkerParsers()
 {
     if(ParsersAllocated)
     {
-        delete[] implicitFunctionParser;
+        delete[] implicitMPParser;
         delete[] Fct;
         ParsersAllocated = false;
     }
@@ -1317,8 +1317,8 @@ void IsoMasterThread::InitMasterParsers()
 {
     for(uint i=0; i<componentsNumber; i++)
     {
-        implicitFunctionParser[i].AddConstant("pi", PI);
-        implicitFunctionParser[i].AddConstant("ThreadId", ThreadIndex);
+        implicitMPParser[i].AddConstant("pi", PI);
+        implicitMPParser[i].AddConstant("ThreadId", ThreadIndex);
 
         ParisoConditionParser[i].AddConstant("pi", PI);
         xSupParser[i].AddConstant("pi", PI);
@@ -1376,14 +1376,14 @@ void IsoMasterThread::AllocateMasterParsers()
 {
     if(!ParsersAllocated)
     {
-        implicitFunctionParser = new FunctionParser[componentsNumber];
-        xSupParser = new FunctionParser[componentsNumber];
-        ySupParser = new FunctionParser[componentsNumber];
-        zSupParser = new FunctionParser[componentsNumber];
-        xInfParser = new FunctionParser[componentsNumber];
-        yInfParser = new FunctionParser[componentsNumber];
-        zInfParser = new FunctionParser[componentsNumber];
-        ParisoConditionParser = new FunctionParser[componentsNumber];
+        implicitMPParser = new MPParser[componentsNumber];
+        xSupParser = new MPParser[componentsNumber];
+        ySupParser = new MPParser[componentsNumber];
+        zSupParser = new MPParser[componentsNumber];
+        xInfParser = new MPParser[componentsNumber];
+        yInfParser = new MPParser[componentsNumber];
+        zInfParser = new MPParser[componentsNumber];
+        ParisoConditionParser = new MPParser[componentsNumber];
         ImplicitStructs.resize(componentsNumber);
         xLocal2.resize(GridVal*componentsNumber);
         yLocal2.resize(GridVal*componentsNumber);
@@ -1399,20 +1399,20 @@ void IsoMasterThread::AllocateMasterParsers()
         z_Inf.resize(componentsNumber);
         if(!functnotnull)
             FunctSize = 0;
-        Fct          = new FunctionParser[FunctSize];
+        Fct          = new MPParser[FunctSize];
         UsedFunct    = new bool[componentsNumber*FunctSize]; //Why "4*" ? parametric object have 4 fcts (fx,fy,fz,fw) but isoObject have only one fxyz
         UsedFunct2   = new bool[FunctSize*FunctSize];
         vectnotnull? nbvariables=vect[0] : nbvariables=0;
         (RGBT_STR!= "") ?
-        RgbtParser = new FunctionParser[(RgbtSize = 4)] :
-        RgbtParser = new FunctionParser[(RgbtSize = 0)];
+        RgbtParser = new MPParser[(RgbtSize = 4)] :
+        RgbtParser = new MPParser[(RgbtSize = 0)];
         (VRGBT_STR != "") ?
-        VRgbtParser = new FunctionParser[VRgbtSize] :
-        VRgbtParser = new FunctionParser[(VRgbtSize = 0)];
+        VRgbtParser = new MPParser[VRgbtSize] :
+        VRgbtParser = new MPParser[(VRgbtSize = 0)];
         if(constnotnull)
             ConstSize=0;
-        GradientParser = new FunctionParser;
-        NoiseParser = new FunctionParser;
+        GradientParser = new MPParser;
+        NoiseParser = new MPParser;
         ParsersAllocated = true;
     }
 }
@@ -1420,8 +1420,8 @@ void IsoWorkerThread::AllocateParsersForWorkerThread(uint nbcomp, uint nbfunct)
 {
     if(!ParsersAllocated)
     {
-        implicitFunctionParser = new FunctionParser[nbcomp];
-        Fct = new FunctionParser[nbfunct];
+        implicitMPParser = new MPParser[nbcomp];
+        Fct = new MPParser[nbfunct];
         ParsersAllocated = true;
     }
 }

@@ -1549,6 +1549,9 @@ void DrawingOptions::MandatoryParFieldprocess(const QJsonObject &QObj,
         const MandatoryParField &idx,
         const ModelType &mod)
 {
+    // Per-script parser engine opt-in: "FP2": true -> fparser2 (idempotent).
+    fp2switch::setEnabled(QObj.contains("FP2") && QObj["FP2"].toBool());
+
     QString result, arg = MandatoryParFieldToQString(idx);
     QJsonArray lst;
 
@@ -1627,6 +1630,10 @@ void DrawingOptions::MandatoryParFieldprocess(const QJsonObject &QObj,
 void DrawingOptions::MandatoryIsoFieldprocess(const QJsonObject &QObj,
         const MandatoryIsoField &idx)
 {
+    // Per-script parser engine opt-in: "FP2": true -> fparser2 instead of
+    // the legacy fparser (idempotent; parsers resolve lazily at first use).
+    fp2switch::setEnabled(QObj.contains("FP2") && QObj["FP2"].toBool());
+
     QString result, arg = MandatoryIsoFieldToQString(idx);
     QJsonArray lst;
 

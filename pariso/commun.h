@@ -21,6 +21,7 @@
 #define COMMUN_H
 
 #include "../fparser/fparser.hh"
+#include "../fparser2/fp2_bridge.h"
 #include <qthread.h>
 #include <tgmath.h>
 #include <QElapsedTimer>
@@ -203,8 +204,8 @@ struct NoiseParemeters
     float Lacunarity=0.5f;
     float Gain=0.5f;
     int NoiseType=1; // 0 :Texture ; 1 : Pigments
-    FunctionParser *RgbtParser;
-    FunctionParser *VRgbtParser, *GradientParser, *NoiseParser;
+    MPParser *RgbtParser;
+    MPParser *VRgbtParser, *GradientParser, *NoiseParser;
     uint Nb_vrgbts;
     int NoiseShape;
     int NoiseActive;

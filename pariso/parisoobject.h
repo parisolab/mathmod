@@ -120,9 +120,9 @@ public:
 class MasterThread
 {
 public:
-    FunctionParser *ParisoConditionParser, *RgbtParser, *VRgbtParser,
+    MPParser *ParisoConditionParser, *RgbtParser, *VRgbtParser,
                    *GradientParser, *NoiseParser, *NoiseShapeParser, Cstparser;
-    FunctionParser_cd *RgbtParser_C;
+    MPParserC *RgbtParser_C;
     std::vector<InternalFuncDefinition> ImportedInternalFunctions;
     std::vector<std::string> Rgbts, VRgbts, Functs,
         FunctNames, Consts, ConstNames, SliderNames;

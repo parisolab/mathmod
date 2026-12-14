@@ -49,8 +49,8 @@ class ParWorkerThread : public WorkerThread
     Q_OBJECT
 public :
     uint Ugrid, Vgrid;
-    FunctionParser *myParserZ, *myParserW, *myParserX, *myParserY, *Fct;
-    FunctionParser_cd *myParserZ_C, *myParserW_C, *myParserX_C, *myParserY_C, *Fct_C;
+    MPParser *myParserZ, *myParserW, *myParserX, *myParserY, *Fct;
+    MPParserC *myParserZ_C, *myParserW_C, *myParserX_C, *myParserY_C, *Fct_C;
     std::vector<double>  v_inf, v_sup,u_inf,u_sup,dif_v,dif_u;
     bool param4D, param3d_C, param4d_C;
     uint CurrentIndex;
@@ -82,7 +82,7 @@ signals:
 class ParMasterThread : public MasterThread, public ParWorkerThread
 {
 public :
-    FunctionParser *myParserUmin,*myParserUmax,
+    MPParser *myParserUmin,*myParserUmax,
                    *myParserVmin,*myParserVmax;
     std::vector<ParStruct> ParamStructs;
     uint componentsNumber;
