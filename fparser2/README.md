@@ -48,7 +48,7 @@ source text ──parse──▶ immutable AST ──evaluate──▶ value
 | `fp2_internal.h` | `Node<T>` (kind/aux/lit/kids), `ParserData<T>` (name tables, AST arena, slots), `ExprParser<T>` declaration. |
 | `fp2_parse.cc` | Builtin table + recursive-descent parser mirroring the legacy `Compile*` chain: precedence, chained-comparison quirk (`1<x<2` → `((1<x)<2)`), unit suffixes, `e^x`/`2^x` folding, inline variables (`name := expr ;`, last-definition-wins), degree-mode angle wrapping, hex/exponent literals, legacy UTF-8 identifier bytes, exact error types/positions. |
 | `fp2_eval.cc` | Tree-walking evaluator + facade implementation. Legacy error semantics: abort-with-0 everywhere except slot overflow (7); `eval()` recursion errors and sub-parser errors abort with 0; `psh()` returns 1; slots shared via `SetSharedStackSave`. Includes eval-time replicas of the legacy parse-time pow expansions (see "Compatibility" below). |
-| `tests/difftest.cc` | Differential harness: Part A (real expression suite), Part A2 (complex suite), Part B (every Iso3D model of `mathmodcollection.js` through the exact app parser pipeline), Part C (batched Eval2/Eval4: status protocol, recursion/peel, slots). |
+| `tests/difftest.cc` | Differential harness: Part A (real expression suite), Part A2 (complex suite), Part B (every Iso3D model of `mathmodcollection.js` through the exact app parser pipeline), Part C (batched Eval2/Eval4: status protocol, recursion/peel, slots), Part D (Eval4 peel continuation semantics: eval(...)+continuation, long prefixes, multi-level cascades vs scalar). |
 
 ## Build & test
 
@@ -140,19 +140,62 @@ over the same AST, mirroring the legacy batch VM's observable contract
   parity across linked parsers); tiling with the legacy formula
   `TileSize = 32768/(8·stackDepth)` (AST-computed depth) and single-tile
   segment runs when a colMap is present.
-- **Eval4 peel**: the divergent false-branch columns are dispatched as one
-  vectorized sub-batch of the whole function carrying the composed
-  slot-column map; peeled results override the write-back — the semantics
-  documented in the legacy `fparser.hh`.
-- **Arena allocation**: one chunked bump arena (raw, uninitialized 512 KB
-  chunks) per top-level call backs every temporary column block; argument
-  slots are stack-buffered for arities ≤ 8, the batch depth is computed
-  once per call, and vars/slot columns are computed rather than stored.
-  The hot recursion path performs no heap allocation of its own, and all
-  results stay bit-identical (operation order unchanged). Indra (mode `I`,
-  16 384 points): fp2 Eval4 went from 168 ms to ~60 ms — 2.5x faster than
-  the legacy scalar fallback (148 ms), ~1.5x the legacy flat-VM Eval4
-  (39 ms); the residual is inherent AST-walk dispatch overhead.
+- **Eval4 peel (state-fork)**: the divergent false-branch columns are
+  dispatched as one vectorized sub-run that RESUMES at the else-branch
+  instruction with their live operand-stack rows packed through the
+  column map — the pre-if() prefix is NOT re-executed (the legacy scheme
+  re-ran the whole function per level). The sub-run carries the composed
+  slot-column map (slotStride/slotOffset plumbing identical to Eval2) and
+  an absolute vars-column map, so its psh()/get() and variable reads
+  address exactly the parent's false columns. Peel bookkeeping is scoped
+  to the trampoline pass (frame): the frame's hand-off writes the peeled
+  columns' sub-run results into the parent's result row, so a function
+  whose else branch continues AFTER the recursive eval() call (e.g.
+  `eval(...)+1`) yields values identical to scalar evaluation — this fixes
+  a continuation-clobbering bug inherited from the original re-execution
+  design (legacy avoids the same shapes by falling back to scalar with
+  status 5). Covered by harness Part D.
+- **Flat bytecode VM** (`fp2_vm.cc`): the AST is compiled once at the end
+  of `Parse()` into a flat instruction stream (post-parse mutators never
+  touch the AST — literals are baked at parse time — so the program stays
+  valid), and the batched engines execute it on a column stack
+  `stack[(SP)*E + e]` with tight per-opcode column loops — the legacy
+  VM's execution model, rebuilt cleanly. Literal-exponent powers expand
+  at COMPILE time into the legacy DUP/SQR/MUL(+INV) chain; the tile size
+  uses the exact compile-time max stack depth; temporaries come from a
+  chunked bump arena (raw uninitialized 512 KB chunks) that is
+  **thread_local and persistent across calls** (reset() reuses the
+  chunks — no per-call malloc/free, cache-warm pages, the legacy
+  engine's persistent-buffer model); argument slots are stack-buffered
+  for arities ≤ 8. eval() self-recursion is **trampolined** inside the
+  VM loop (return-context stack + operand-stack block free list) instead
+  of one function call per level; single-tile non-divergent runs write
+  results directly (no write-back copy). Operation order is unchanged,
+  so every result stays bit-identical. Indra (mode `I`, 16 384 points):
+  fp2 Eval4 went from 168 ms (AST-walk arena policy) to
+  **38 ms — at or slightly ahead of the legacy flat VM (39 ms)** and
+  3.9x faster than the legacy scalar fallback (147 ms). Sustained Eval2
+  (FP2_E2_REPS bench): +15–20% vs legacy, down from +26%; per-class
+  microbenchmarks show fp2 FASTER on arithmetic-heavy and if-heavy
+  expressions, ~+10% on slot-dense ones and ~+40 ns fixed overhead on
+  tiny scripts — the residual is diffuse. Profiling aids: `FP2_E2_REPS=N`
+  (sustained Eval2 loop), `FP2_BENCH_ONLY=1` (skip scalar/Eval4
+  sections), `-DFP2_VMCOUNT` (opcode counters).
+
+  Mode `P` (`difftest P`) compares fp2 scalar `Eval()` vs batched `Eval2()`
+  on collection Iso3D scripts over the script-defined per-component grids
+  (`GridVal^3` points, the app's Iso3D model); `FP2_PERF_SCALE`,
+  `FP2_PERF_MAXGRID` and `FP2_PERF_MODEL` control size/selection (Indra
+  defaults to a 180-per-axis cap — its 840/680 collection grid is ~907M
+  points; BrokenJar runs its full script grid). It times all three engines
+  (Eval / Eval2 / Eval4) plus batch-status histograms and an Eval4-vs-
+  scalar checksum. Measured (ns/pt and completion): Indra Eval 53022,
+  Eval2 746 (78.3% of batches aborted div5), Eval4 2266 (0% aborted,
+  checksum delta=0); BrokenJar Eval 5486, Eval2 282 (16.8% aborted),
+  Eval4 561 (0% aborted, delta=0). Counting the scalar fallback Eval2
+  forces on aborted batches, Eval4 is ~19x faster than Eval2+fallback on
+  Indra and ~2x on BrokenJar; on divergence-free components Eval4 costs
+  only ~5% over Eval2.
 
 **Part C results** (64-point batches, app-style `AllocateStackMemory`):
 

@@ -1203,6 +1203,75 @@ static void indraClassify(IndraStats& st, double vo, int eo, double vn, int en,
                    tag, px, py, pz, vo, vn, u, rel); }
 }
 
+// ===========================================================================
+// Part D: Eval4 peel semantics — continuation-after-recursion cases.
+// Regression coverage for the state-fork peel (resume-at-else) and the
+// frame-scoped peel bookkeeping: functions whose else branch continues AFTER
+// the recursive eval() call (e.g. eval(...)+1) must produce the same values
+// as scalar evaluation, including long pre-if() prefixes (stack rows live at
+// peel time) and multi-level divergent cascades.
+// ===========================================================================
+static void runPeelD()
+{
+    printf("\n========== PART D: Eval4 peel continuation semantics ==========\n");
+    struct DCase { const char* name; const char* fexpr; };
+    const DCase cases[] = {
+        { "no-plus",   "if(t>=6, x*y+z, eval(x*0.5,y*0.5,z*0.5,t+1))" },
+        { "plus1",     "if(t>=6, x*y+z, eval(x*0.5,y*0.5,z*0.5,t+1)+1)" },
+        { "mul2",      "if(t>=6, x*y+z, eval(x*0.5,y*0.5,z*0.5,t+1)*2)" },
+        { "in-arg",    "if(t>=6, x*y+z, eval(x*0.5,y*0.5,z*0.5,t+1+0))" },
+        { "two-level", "if(t>=2, 1, eval(x*0.5,y*0.5,z*0.5,t+1)+1)" },
+        { "long-pfx",  "(x*y*0.111 + z*0.222 + sqrt(x*x+y*y+z*z+1)*1.618)"
+                       " + if(t>=6 | (x*x+y*y > 2.5), x*y+z,"
+                       "   eval(x*0.5,y*0.5,z*0.5,t+1) + psh(3,x)*get(3)"
+                       "   + sin(x+y+z) + pow(abs(x)+0.3,2))" },
+    };
+    const unsigned NB = 64;
+    int totalBad = 0;
+    for (const DCase& c : cases)
+    {
+        fp2::Parser<double> f, m;
+        if (f.Parse(c.fexpr, "x,y,z,t") >= 0)
+        { printf("  %s: parse FAILED (%s)\n", c.name, f.ErrorMsg());
+          totalBad++; continue; }
+        m.AddFunction("F", f);
+        m.Parse("F(x,y,z,t)*2+1", "x,y,z,t");
+        f.AllocateStackMemory(NB, 4);
+        m.AllocateStackMemory(NB, 4);
+        double pts[NB*4], sv[4], res[NB];
+        int mism = 0, n4 = 0;
+        for (unsigned b = 0; b < 20; ++b)
+        {
+            for (unsigned e = 0; e < NB; ++e)
+            {
+                unsigned h = e + b*2654435761u;
+                pts[e*4+0] = -2.0 + 4.0*((h>>0)&1023)/1023.0;
+                pts[e*4+1] = -1.0 + 2.0*((h>>10)&1023)/1023.0;
+                pts[e*4+2] = -0.5 + 1.0*((h>>20)&1023)/1023.0;
+                pts[e*4+3] = (double)(e % 7);
+            }
+            double s4 = m.Eval4(pts, 4, res, NB);
+            if (s4 != 6) { mism++; continue; }
+            ++n4;
+            for (unsigned e = 0; e < NB; ++e)
+            {
+                sv[0]=pts[e*4]; sv[1]=pts[e*4+1]; sv[2]=pts[e*4+2]; sv[3]=pts[e*4+3];
+                double sc = m.Eval(sv);
+                if (sc != res[e] &&
+                    std::fabs(sc-res[e]) > 1e-12*(std::fabs(sc)+1))
+                { if (mism < 3)
+                      printf("  %s batch%u pt%u: scalar=%.17g eval4=%.17g\n",
+                             c.name, b, e, sc, res[e]);
+                  mism++; }
+            }
+        }
+        printf("  %-10s Eval4-vs-scalar over %d batches: mism=%d -> %s\n",
+               c.name, n4, mism, mism == 0 ? "PASS" : "FAIL");
+        totalBad += mism;
+    }
+    printf("PART D verdict: %s\n", totalBad == 0 ? "ALL PASS" : "FAILURES");
+}
+
 static void runIndra(const string& path)
 {
     printf("\n========== INDRA: dual-engine stress test ==========\n");
@@ -1384,11 +1453,12 @@ static void runIndra(const string& path)
     printf("box: X[%.3g,%.3g] Y[%.3g,%.3g] Z[%.3g,%.3g]\n",
            bx[0], bx[1], bx[2], bx[3], bx[4], bx[5]);
 
+    const bool benchOnly = getenv("FP2_BENCH_ONLY") != nullptr;
     // --- 1) dense scalar grid -------------------------------------------
     const int NS = 25;
     IndraStats sO, sN;
     auto t0 = std::chrono::steady_clock::now();
-    for (unsigned c = 0; c < ncomp; ++c)
+    for (unsigned c = 0; c < ncomp && !benchOnly; ++c)
     {
         double dx = (bx[1]-bx[0])/(NS-1), dy = (bx[3]-bx[2])/(NS-1),
                dz = (bx[5]-bx[4])/(NS-1);
@@ -1420,6 +1490,7 @@ static void runIndra(const string& path)
     // --- 2) batched Eval2 (ray-tracer style) ------------------------------
     const unsigned NB = 64, NBATCH = 128;
     long e2same = 0, e2div5 = 0, e2other = 0, e2statusDiff = 0, e2valDiff = 0;
+    double msLegacyE2 = 0, msFp2E2 = 0;
     {
         vector<double> vars((size_t)NB * 8);
         vector<double> ro(NB), rn(NB);
@@ -1437,9 +1508,15 @@ static void runIndra(const string& path)
                 vars[e*8+6] = 0; vars[e*8+7] = 0;
             }
             std::fill(slotsO.begin(), slotsO.end(), 0.0);
+            auto a0 = std::chrono::steady_clock::now();
             double so = oldMain[c].Eval2(vars.data(), 8, ro.data(), NB);
+            auto a1 = std::chrono::steady_clock::now();
             std::fill(slotsN.begin(), slotsN.end(), 0.0);
+            auto b0 = std::chrono::steady_clock::now();
             double sn = newMain[c].Eval2(vars.data(), 8, rn.data(), NB);
+            auto b1 = std::chrono::steady_clock::now();
+            msLegacyE2 += std::chrono::duration<double, std::milli>(a1 - a0).count();
+            msFp2E2   += std::chrono::duration<double, std::milli>(b1 - b0).count();
             if (so != sn) { e2statusDiff++;
                 if (e2statusDiff <= 3)
                     printf("  EVAL2-STATUS comp%u batch%u old=%g new=%g\n",
@@ -1460,6 +1537,47 @@ static void runIndra(const string& path)
            (long)NBATCH * (long)ncomp, NB, e2same, e2div5, e2other,
            e2statusDiff, e2valDiff,
            (e2statusDiff == 0 && e2valDiff == 0) ? "MATCH" : "MISMATCH!");
+    printf("        timing: legacyEval2=%.0f ms  fp2Eval2=%.0f ms\n",
+           msLegacyE2, msFp2E2);
+
+    // --- 2b) sustained Eval2 timing loop (profiling; FP2_E2_REPS=N) --------
+    if (const char* repsEnv = getenv("FP2_E2_REPS"))
+    {
+        const int reps = atoi(repsEnv);
+        vector<double> vars((size_t)NB * 8);
+        vector<double> ro(NB), rn(NB);
+        for (unsigned e = 0; e < NB; ++e)
+        {
+            unsigned h = e * 2654435761u + 12345u;
+            vars[e*8+0] = bx[0] + (bx[1]-bx[0]) * double((h >> 0) & 1023) / 1023.0;
+            vars[e*8+1] = bx[2] + (bx[3]-bx[2]) * double((h >> 10) & 1023) / 1023.0;
+            vars[e*8+2] = bx[4] + (bx[5]-bx[4]) * double((h >> 20) & 1023) / 1023.0;
+            vars[e*8+3] = 0; vars[e*8+4] = 0; vars[e*8+5] = 0;
+            vars[e*8+6] = 0; vars[e*8+7] = 0;
+        }
+        double tO = 0, tN = 0;
+        for (int r = 0; r < reps; ++r)
+        for (unsigned b = 0; b < NBATCH; ++b)
+        for (unsigned c = 0; c < ncomp; ++c)
+        {
+            {
+                auto a0 = std::chrono::steady_clock::now();
+                std::fill(slotsO.begin(), slotsO.end(), 0.0);
+                oldMain[c].Eval2(vars.data(), 8, ro.data(), NB);
+                auto a1 = std::chrono::steady_clock::now();
+                tO += std::chrono::duration<double, std::milli>(a1 - a0).count();
+            }
+            {
+                auto a0 = std::chrono::steady_clock::now();
+                std::fill(slotsN.begin(), slotsN.end(), 0.0);
+                newMain[c].Eval2(vars.data(), 8, rn.data(), NB);
+                auto a1 = std::chrono::steady_clock::now();
+                tN += std::chrono::duration<double, std::milli>(a1 - a0).count();
+            }
+        }
+        printf("E2bench reps=%d (%d batches): legacy=%.0f ms  fp2=%.0f ms\n",
+               reps, reps * (int)NBATCH * (int)ncomp, tO, tN);
+    }
 
     // --- 3) Eval4: legacy vs scalar vs fp2 peel + per-path timing ----------
     long e4legacy5 = 0, e4legacy6 = 0, e4legacyOther = 0;
@@ -1468,7 +1586,7 @@ static void runIndra(const string& path)
     {
         vector<double> vars((size_t)NB * 8);
         vector<double> le4(NB), res(NB);
-        for (unsigned b = 0; b < NBATCH; ++b)
+        for (unsigned b = 0; b < NBATCH && !benchOnly; ++b)
         for (unsigned c = 0; c < ncomp; ++c)
         {
             for (unsigned e = 0; e < NB; ++e)
@@ -1546,6 +1664,371 @@ static void runIndra(const string& path)
     printf("INDRA verdict: %s\n", allOK ? "ALL MATCH" : "DIFFERENCES FOUND");
 }
 
+// ===========================================================================
+// Mode "P": fp2 scalar Eval() vs batched Eval2() performance comparison on
+// collection Iso3D scripts (fp2 engines only; the legacy parser is not used).
+//
+// Grid: the script's own per-component "Grid" values (GridVal steps per
+// axis -> GridVal^3 points per component, the app's Iso3D evaluation model).
+// "BrokenJar" keeps its script-defined grid (450/360/450/360) by explicit
+// request. Indra's collection grid (840/680 -> ~907M points) is not
+// feasible single-threaded, so it defaults to a 180-per-axis cap. Options:
+//   FP2_PERF_SCALE=N     reduce each axis to max(2, GridVal/N) steps
+//   FP2_PERF_MAXGRID=N   cap every axis at N (applies to all models)
+//   FP2_PERF_MODEL=X     run only the model named X (default: all requested)
+// ===========================================================================
+
+struct PerfPipeline
+{
+    vector<fp2::Parser<double> > fct, mainP;
+    vector<double> slots;
+    vector<double> bx;        // per-component box: bx[c*6 + {Xmin,Xmax,Ymin,Ymax,Zmin,Zmax}]
+    unsigned nbvar = 0, ncomp = 0, nf = 0;
+    vector<unsigned> grid;    // per-component GridVal
+};
+
+// Build the fp2 pipeline exactly like the app (consts + sliders + Funct
+// sub-parsers + per-component Fxyz). Returns false on failure.
+static bool buildIsoFp2(const JV* iso, const JV* models, PerfPipeline& P)
+{
+    const char* kMainVars = "x,y,z,t,i_indx,j_indx,k_indx,max_ijk";
+    const char* kFctVars  = "x,y,z,t";
+    const double kAppPi = 314159265.0 / 100000000.0;
+    const unsigned kStackFactor = 64;
+
+    // --- constants + sliders (same pipeline as runIndra) ---
+    vector<pair<string,double> > consts, sliders;
+    {
+        vector<string> cn, ce;
+        splitFunct(stripSpace(joinSemi(iso->find("Const"))), cn, ce);
+        vector<string> mcn, mce;
+        int opIdx = 0;
+        for (size_t k = 0; k < cn.size(); ++k)
+        {
+            string flat = cn[k];
+            flat.erase(std::remove(flat.begin(), flat.end(), ' '), flat.end());
+            size_t oi = flat.find("OpIndex");
+            if (oi != string::npos)
+            {
+                size_t eq = flat.find('=', oi);
+                if (eq != string::npos) opIdx = atoi(flat.c_str() + eq + 1);
+            }
+            else { mcn.push_back(cn[k]); mce.push_back(ce[k]); }
+        }
+        opIdx += 1;
+        string appends = "OpIndex=" + std::to_string(opIdx);
+        if (opIdx == 1) appends += ";epsilon=1/100000";
+        appends += ";CutWidth" + std::to_string(opIdx) + "=60";
+        vector<string> acn, ace;
+        splitFunct(appends, acn, ace);
+        FunctionParser cparser;
+        cparser.AddConstant("pi", kAppPi);
+        bool ok = true;
+        for (size_t k = 0; k < mcn.size() && ok; ++k)
+        {
+            if (cparser.Parse(mce[k].c_str(), "u") >= 0) { ok = false; break; }
+            double v[1] = {0.0};
+            double val = cparser.Eval(v);
+            consts.push_back({mcn[k], val});
+            cparser.AddConstant(mcn[k], val);
+        }
+        for (size_t k = 0; ok && k < acn.size(); ++k)
+        {
+            if (cparser.Parse(ace[k].c_str(), "u") >= 0) { ok = false; break; }
+            double v[1] = {0.0};
+            double val = cparser.Eval(v);
+            consts.push_back({acn[k], val});
+            cparser.AddConstant(acn[k], val);
+        }
+        if (!ok) { printf("const pipeline failed\n"); return false; }
+        const JV* sl = nullptr;
+        for (size_t mi = 0; mi < models->arr.size(); ++mi)
+            if (models->arr[mi].find("Iso3D") == iso) { sl = &models->arr[mi]; break; }
+        if (sl)
+        {
+            const JV* slObj = sl->find("Sliders");
+            const JV* snA = slObj ? slObj->find("Name") : nullptr;
+            const JV* spA = slObj ? slObj->find("Position") : nullptr;
+            if (snA && spA && snA->type == JV::ARR && spA->type == JV::ARR)
+                for (size_t k = 0; k < snA->arr.size() && k < spA->arr.size(); ++k)
+                {
+                    double pos = spA->arr[k].num;
+                    if (spA->arr[k].type == JV::STR)
+                        pos = strtod(jstr(&spA->arr[k]).c_str(), nullptr);
+                    sliders.push_back({jstr(&snA->arr[k]), pos});
+                }
+        }
+        sliders.push_back({"CutWidth" + std::to_string(opIdx), 60.0});
+    }
+
+    // --- Funct sub-parsers + per-component Fxyz ---
+    vector<string> fnames, fexprs;
+    splitFunct(stripSpace(joinSemi(iso->find("Funct"))), fnames, fexprs);
+    P.nf = (unsigned)fnames.size();
+    const JV* fxyzArr = iso->find("Fxyz");
+    if (!fxyzArr) { printf("no Fxyz\n"); return false; }
+    P.ncomp = (unsigned)fxyzArr->arr.size();
+    vector<string> fxyzs(P.ncomp);
+    for (unsigned c = 0; c < P.ncomp; ++c)
+        fxyzs[c] = stripSpace(jstr(jarrItem(fxyzArr, c)));
+    {
+        const JV* v0 = jarrItem(iso->find("Vect"), 0);
+        if (v0) P.nbvar = v0->type == JV::STR
+            ? (unsigned)strtod(jstr(v0).c_str(), nullptr)
+            : (unsigned)v0->num;
+    }
+    // per-component grid (script-defined)
+    P.grid.assign(P.ncomp, 32);
+    const JV* gA = iso->find("Grid");
+    if (gA)
+        for (unsigned c = 0; c < P.ncomp; ++c)
+        {
+            const JV* g = jarrItem(gA, c);
+            if (g) P.grid[c] = (unsigned)(g->type == JV::STR
+                ? strtod(jstr(g).c_str(), nullptr) : g->num);
+        }
+
+    P.fct.resize(P.nf);
+    P.mainP.resize(P.ncomp);
+    for (unsigned k = 0; k < P.nf; ++k)
+    {
+        P.fct[k].AddConstant("pi", kAppPi);
+        for (auto& kv : consts) P.fct[k].AddConstant(kv.first, kv.second);
+        for (auto& kv : sliders) P.fct[k].AddConstant(kv.first, kv.second);
+        for (unsigned j = 0; j < k; ++j)
+            if (fexprs[k].find(fnames[j]) != string::npos)
+                P.fct[k].AddFunction(fnames[j], P.fct[j]);
+        P.fct[k].Parse(fexprs[k].c_str(), kFctVars);
+        P.fct[k].AllocateStackMemory(kStackFactor, (int)P.nbvar);
+    }
+    for (unsigned c = 0; c < P.ncomp; ++c)
+    {
+        P.mainP[c].AddConstant("pi", kAppPi);
+        P.mainP[c].AddConstant("ThreadId", 0.0);
+        for (auto& kv : consts) P.mainP[c].AddConstant(kv.first, kv.second);
+        for (auto& kv : sliders) P.mainP[c].AddConstant(kv.first, kv.second);
+        for (unsigned j = 0; j < P.nf; ++j)
+            if (fxyzs[c].find(fnames[j]) != string::npos)
+                P.mainP[c].AddFunction(fnames[j], P.fct[j]);
+        P.mainP[c].Parse(fxyzs[c].c_str(), kMainVars);
+        P.mainP[c].AllocateStackMemory(kStackFactor, (int)P.nbvar);
+    }
+
+    // app-style shared slots
+    P.slots.assign((size_t)P.nbvar * kStackFactor, 0.0);
+    for (unsigned k = 0; k < P.nf; ++k)
+        P.fct[k].SetSharedStackSave(&P.slots);
+    for (unsigned c = 0; c < P.ncomp; ++c)
+        P.mainP[c].SetSharedStackSave(&P.slots);
+
+    // per-component box (temp parser at origin; ranges are per-component
+    // arrays in the script)
+    {
+        P.bx.assign((size_t)P.ncomp * 6, 0.0);
+        const char* keys[6] = { "Xmin","Xmax","Ymin","Ymax","Zmin","Zmax" };
+        for (unsigned c = 0; c < P.ncomp; ++c)
+            for (int b = 0; b < 6; ++b)
+            {
+                string ex = stripSpace(jstr(jarrItem(iso->find(keys[b]), c)));
+                FunctionParser bp;
+                bp.AddConstant("pi", kAppPi);
+                bp.Parse(ex.c_str(), "x,y,z,t");
+                double v[4] = {0,0,0,0};
+                P.bx[(size_t)c*6 + b] = bp.Eval(v);
+            }
+    }
+    return true;
+}
+
+static void perfModel(const JV* iso, const JV* models, const char* name)
+{
+    PerfPipeline P;
+    printf("\n----- %s -----\n", name);
+    if (!buildIsoFp2(iso, models, P)) return;
+    printf("built: nbvar=%u ncomp=%u nf=%u err='%s'\n",
+           P.nbvar, P.ncomp, P.nf, P.mainP[0].ErrorMsg());
+
+    unsigned scale = 1;
+    if (const char* s = getenv("FP2_PERF_SCALE")) scale = (unsigned)atoi(s);
+    if (scale < 1) scale = 1;
+    unsigned cap = 0;
+    if (const char* mg = getenv("FP2_PERF_MAXGRID")) cap = (unsigned)atoi(mg);
+    // Default cap: Indra's script grid (840/680) is infeasible as a test;
+    // BrokenJar keeps its script-defined grid by request.
+    if (cap == 0 && string(name) != "BrokenJar") cap = 180;
+
+    const unsigned NB = 64;
+    vector<double> vars((size_t)NB * 8);
+    vector<double> res(NB);
+    double totalPts = 0, totalScalar = 0, totalBatch = 0, totalBatch4 = 0;
+    double chkS = 0, chkB = 0;
+    long nOK2 = 0, nDiv2 = 0, nOK4 = 0, nDiv4 = 0;
+
+    for (unsigned c = 0; c < P.ncomp; ++c)
+    {
+        const double* B = &P.bx[(size_t)c * 6];
+        unsigned N = P.grid[c] / scale;
+        if (cap && N > cap) N = cap;
+        if (N < 2) N = 2;
+        const double pts64 = pow((double)N, 3);
+        const long total = (long)pts64;
+        const double dx = (B[1]-B[0]) / (double)(N-1);
+        const double dy = (B[3]-B[2]) / (double)(N-1);
+        const double dz = (B[5]-B[4]) / (double)(N-1);
+        printf("  comp %u: grid %u^3 = %ld pts (script grid %u%s)  "
+               "X[%.3g,%.3g] Y[%.3g,%.3g] Z[%.3g,%.3g]\n",
+               c, N, total, P.grid[c], cap && P.grid[c] > cap ? " capped" : "",
+               B[0], B[1], B[2], B[3], B[4], B[5]);
+        fflush(stdout);
+
+        // --- fp2 scalar Eval() ---
+        auto s0 = std::chrono::steady_clock::now();
+        double chk = 0;
+        {
+            double v[8] = {0,0,0,0,0,0,0,0};
+            for (long k = 0; k < total; ++k)
+            {
+                long ij = k % (long)N, jk = (k / (long)N) % (long)N;
+                long ik = k / ((long)N * (long)N);
+                v[0] = B[0] + dx * (double)ij;
+                v[1] = B[2] + dy * (double)jk;
+                v[2] = B[4] + dz * (double)ik;
+                chk += P.mainP[c].Eval(v);
+            }
+        }
+        auto s1 = std::chrono::steady_clock::now();
+        double msS = std::chrono::duration<double, std::milli>(s1 - s0).count();
+        chkS += chk;
+
+        // --- fp2 batched Eval2() (64-point batches, app-style) ---
+        auto b0 = std::chrono::steady_clock::now();
+        double chkb = 0;
+        long nOK = 0, nDiv = 0, nOther = 0;   // status histogram
+        for (long base = 0; base < total; base += NB)
+        {
+            unsigned nb = (unsigned)((total - base < (long)NB) ? total - base : (long)NB);
+            for (unsigned e = 0; e < nb; ++e)
+            {
+                long k = base + e;
+                long ij = k % (long)N, jk = (k / (long)N) % (long)N;
+                long ik = k / ((long)N * (long)N);
+                vars[e*8+0] = B[0] + dx * (double)ij;
+                vars[e*8+1] = B[2] + dy * (double)jk;
+                vars[e*8+2] = B[4] + dz * (double)ik;
+                vars[e*8+3] = 0; vars[e*8+4] = 0; vars[e*8+5] = 0;
+                vars[e*8+6] = 0; vars[e*8+7] = 0;
+            }
+            std::fill(P.slots.begin(), P.slots.end(), 0.0);
+            double st = P.mainP[c].Eval2(vars.data(), 8, res.data(), nb);
+            if (st == 6) ++nOK;
+            else if (st == 5) ++nDiv;        // if()-divergence: app falls back
+            else { ++nOther; if (nOther <= 3)
+                   printf("    [Eval2 status %g at batch %ld]\n", st, base); }
+            for (unsigned e = 0; e < nb; ++e) chkb += res[e];
+        }
+        auto b1 = std::chrono::steady_clock::now();
+        double msB = std::chrono::duration<double, std::milli>(b1 - b0).count();
+        chkB += chkb;
+        printf("    Eval2 batches: ok=%ld div5=%ld other=%ld\n", nOK, nDiv, nOther);
+
+        // --- fp2 batched Eval4() (divergence-tolerant peel) ---
+        auto f0 = std::chrono::steady_clock::now();
+        double chkb4 = 0;
+        long fOK = 0, fDiv = 0, fOther = 0;
+        for (long base = 0; base < total; base += NB)
+        {
+            unsigned nb = (unsigned)((total - base < (long)NB) ? total - base : (long)NB);
+            for (unsigned e = 0; e < nb; ++e)
+            {
+                long k = base + e;
+                long ij = k % (long)N, jk = (k / (long)N) % (long)N;
+                long ik = k / ((long)N * (long)N);
+                vars[e*8+0] = B[0] + dx * (double)ij;
+                vars[e*8+1] = B[2] + dy * (double)jk;
+                vars[e*8+2] = B[4] + dz * (double)ik;
+                vars[e*8+3] = 0; vars[e*8+4] = 0; vars[e*8+5] = 0;
+                vars[e*8+6] = 0; vars[e*8+7] = 0;
+            }
+            std::fill(P.slots.begin(), P.slots.end(), 0.0);
+            double st = P.mainP[c].Eval4(vars.data(), 8, res.data(), nb);
+            if (st == 6) ++fOK;
+            else if (st == 5) ++fDiv;
+            else { ++fOther; if (fOther <= 3)
+                   printf("    [Eval4 status %g at batch %ld]\n", st, base); }
+            for (unsigned e = 0; e < nb; ++e) chkb4 += res[e];
+        }
+        auto f1 = std::chrono::steady_clock::now();
+        double msF = std::chrono::duration<double, std::milli>(f1 - f0).count();
+        printf("    Eval4 batches: ok=%ld div5=%ld other=%ld\n", fOK, fDiv, fOther);
+        double delta = chkb4 - chk;
+        double rel = (chk != 0) ? delta / (chk < 0 ? -chk : chk) * 100.0 : 0;
+        printf("    Eval4 checksum vs scalar: delta=%.6g (%.4g%% of scalar)\n",
+               delta, rel);
+
+        printf("    Eval()  %8.1f ms  (%8.1f ns/pt)\n", msS, msS * 1e6 / (double)total);
+        printf("    Eval2() %8.1f ms  (%8.1f ns/pt)   speedup x%.2f\n",
+               msB, msB * 1e6 / (double)total, msS / (msB > 0 ? msB : 1e-9));
+        printf("    Eval4() %8.1f ms  (%8.1f ns/pt)   vs Eval x%.2f  vs Eval2 x%.2f\n",
+               msF, msF * 1e6 / (double)total,
+               msS / (msF > 0 ? msF : 1e-9), msB / (msF > 0 ? msF : 1e-9));
+        fflush(stdout);
+        totalPts += (double)total;
+        totalScalar += msS;
+        totalBatch += msB;
+        totalBatch4 += msF;
+        nDiv2 += nDiv; nOK2 += nOK;
+        nDiv4 += fDiv; nOK4 += fOK;
+    }
+
+    printf("  TOTAL %s: %.2fM pts  Eval=%.1f ms (%.1f ns/pt)  Eval2=%.1f ms "
+           "(%.1f ns/pt) x%.2f  Eval4=%.1f ms (%.1f ns/pt) x%.2f (vs Eval2 "
+           "x%.2f)\n",
+           name, totalPts / 1e6, totalScalar, totalScalar * 1e6 / totalPts,
+           totalBatch, totalBatch * 1e6 / totalPts,
+           totalScalar / (totalBatch > 0 ? totalBatch : 1e-9),
+           totalBatch4, totalBatch4 * 1e6 / totalPts,
+           totalScalar / (totalBatch4 > 0 ? totalBatch4 : 1e-9),
+           totalBatch / (totalBatch4 > 0 ? totalBatch4 : 1e-9));
+    printf("  batch stats: Eval2 ok=%ld div5=%ld (%.1f%% aborted) | Eval4 "
+           "ok=%ld div5=%ld (%.1f%% aborted)\n",
+           nOK2, nDiv2, 100.0 * (double)nDiv2 / (double)(nOK2 + nDiv2 + 1),
+           nOK4, nDiv4, 100.0 * (double)nDiv4 / (double)(nOK4 + nDiv4 + 1));
+    printf("  checksums (informational; diverged batches carry stale "
+           "values): scalar=%.6g batch=%.6g\n", chkS, chkB);
+}
+
+static void runPerfcmp(const string& path)
+{
+    printf("\n========== PERF: fp2 Eval() vs Eval2() ==========\n");
+    ifstream f(path);
+    if (!f) { printf("cannot open %s\n", path.c_str()); return; }
+    string text((istreambuf_iterator<char>(f)), istreambuf_iterator<char>());
+    f.close();
+
+    JV root; size_t i = 0;
+    if (!jsonValue(text, i, root) || root.type != JV::OBJ)
+    { printf("collection JSON parse failed\n"); return; }
+    const JV* models = root.find("MathModels");
+    if (!models || models->type != JV::ARR) { printf("no MathModels\n"); return; }
+
+    const char* only = getenv("FP2_PERF_MODEL");
+    const char* wanted[2] = { "Indra", "BrokenJar" };
+    for (int w = 0; w < 2; ++w)
+    {
+        if (only && string(only) != wanted[w]) continue;
+        const JV* iso = nullptr;
+        for (size_t mi = 0; mi < models->arr.size(); ++mi)
+        {
+            const JV* cand = models->arr[mi].find("Iso3D");
+            if (!cand) continue;
+            const JV* nm = cand->find("Name");
+            if (nm && jstr(jarrItem(nm, 0)) == wanted[w]) { iso = cand; break; }
+        }
+        if (!iso) { printf("%s not found in collection\n", wanted[w]); continue; }
+        perfModel(iso, models, wanted[w]);
+    }
+}
+
 int main(int argc, char** argv)
 {
     string collection = "/Users/abderrahmantaha/Documents/GitHub/mathmodAI/mathmodcollection.js";
@@ -1553,12 +2036,13 @@ int main(int argc, char** argv)
     if (argc > 1)
     {
         string a = argv[1];
-        if (a == "A" || a == "B" || a == "C" || a == "I") { mode = a; }
+        if (a == "A" || a == "B" || a == "C" || a == "I" || a == "P") { mode = a; }
         else                                              { collection = a; }
     }
     if (mode == "A" || mode == "AB") { runPartA(); runPartA2(); }
     if (mode == "B" || mode == "AB") runPartB(collection);
-    if (mode == "C" || mode == "AB") runPartC();
+    if (mode == "C" || mode == "AB") { runPartC(); runPeelD(); }
     if (mode == "I") runIndra(collection);
+    if (mode == "P") runPerfcmp(collection);
     return 0;
 }

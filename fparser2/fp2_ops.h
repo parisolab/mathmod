@@ -423,6 +423,113 @@ inline bool rLessOrEq(double x, double y){ return x <= y + epsilonD(); }
 inline bool rTruth(double d)            { return std::fabs(d) >= 0.5; }
 
 } // namespace ops
+
+// Complex-type trait (shared by ops dispatch, scalar eval and the VM).
+template<typename T> struct Fp2IsComplex : std::false_type {};
+template<typename T> struct Fp2IsComplex<std::complex<T> > : std::true_type {};
+
+namespace ops {
+// Legacy Epsilon<T>::value: global per type, settable via setEpsilon.
+// Defaults (fpaux.hh Epsilon specializations): double 1e-12;
+// complex<double> 1e-12 (as Cplx(1e-12, 0)).
+inline double& epsilonD() { static double v = 1e-12; return v; }
+inline Cplx&   epsilonC() { static Cplx v(1e-12, 0.0); return v; }
+} // namespace ops
+
+// ---------------------------------------------------------------------------
+// Type-dispatched operations (double / complex<double>), mirroring the
+// legacy fp_* dispatch (FP_ProbablyHasFastLibcComplex is true for double
+// under __GNUC__, so the std:: complex paths are the legacy ones).
+// ---------------------------------------------------------------------------
+template<typename T> T f2_abs (const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_abs(x); else return ops::r_abs(x); }
+template<typename T> T f2_sqrt(const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_sqrt(x); else return ops::r_sqrt(x); }
+template<typename T> T f2_sin (const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_sin(x); else return ops::r_sin(x); }
+template<typename T> T f2_cos (const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_cos(x); else return ops::r_cos(x); }
+template<typename T> T f2_tan (const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_tan(x); else return ops::r_tan(x); }
+template<typename T> T f2_asin(const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_asin(x); else return ops::r_asin(x); }
+template<typename T> T f2_acos(const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_acos(x); else return ops::r_acos(x); }
+template<typename T> T f2_atan(const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_atan(x); else return ops::r_atan(x); }
+template<typename T> T f2_sinh(const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_sinh(x); else return ops::r_sinh(x); }
+template<typename T> T f2_cosh(const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_cosh(x); else return ops::r_cosh(x); }
+template<typename T> T f2_tanh(const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_tanh(x); else return ops::r_tanh(x); }
+template<typename T> T f2_exp (const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_exp(x); else return ops::r_exp(x); }
+template<typename T> T f2_log (const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_log(x); else return ops::r_log(x); }
+template<typename T> T f2_floor(const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_floor(x); else return ops::r_floor(x); }
+template<typename T> T f2_ceil (const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_ceil(x); else return ops::r_ceil(x); }
+template<typename T> T f2_trunc(const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_trunc(x); else return ops::r_trunc(x); }
+template<typename T> T f2_round(const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_round(x); else return ops::r_round(x); }
+template<typename T> T f2_int  (const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_int(x); else return ops::r_int(x); }
+template<typename T> T f2_sign (const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_sign(x); else return ops::r_sign(x); }
+template<typename T> T f2_erf  (const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_erf(x); else return ops::r_erf(x); }
+template<typename T> T f2_cbrt (const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_cbrt(x); else return ops::r_cbrt(x); }
+template<typename T> T f2_asinh(const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_asinh(x); else return ops::r_asinh(x); }
+template<typename T> T f2_acosh(const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_acosh(x); else return ops::r_acosh(x); }
+template<typename T> T f2_atanh(const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_atanh(x); else return ops::r_atanh(x); }
+template<typename T> T f2_arg  (const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_arg(x); else return ops::r_arg(x); }
+template<typename T> T f2_conj (const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_conj(x); else return ops::r_conj(x); }
+template<typename T> T f2_imag (const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_imag(x); else return ops::r_imag(x); }
+template<typename T> T f2_real (const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_real(x); else return ops::r_real(x); }
+template<typename T> T f2_atan2(const T& a, const T& b)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_atan2(a, b); else return ops::r_atan2(a, b); }
+template<typename T> T f2_hypot(const T& a, const T& b)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_hypot(a, b); else return ops::r_hypot(a, b); }
+template<typename T> T f2_min  (const T& a, const T& b)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_min(a, b); else return ops::r_min(a, b); }
+template<typename T> T f2_max  (const T& a, const T& b)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_max(a, b); else return ops::r_max(a, b); }
+template<typename T> T f2_mod  (const T& a, const T& b)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_mod(a, b); else return ops::r_mod(a, b); }
+template<typename T> T f2_pow  (const T& a, const T& b)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_pow(a, b); else return ops::r_pow(a, b); }
+template<typename T> T f2_polar(const T& a, const T& b)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_polar(a, b); else return ops::r_polar(a, b); }
+
+// Legacy: log2/log10 are log(x) * constant for both real and complex.
+template<typename T> T f2_log2 (const T& x) { return f2_log(x) * (T)ops::kLog2Inv; }
+template<typename T> T f2_log10(const T& x) { return f2_log(x) * (T)ops::kLog10Inv; }
+// Legacy: exp2 = fp_pow(2, x) for reals; polar form for complex.
+template<typename T> T f2_exp2(const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::c_exp2(x); else return ops::r_exp2(x); }
+
+template<typename T> bool f2_truth(const T& x)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::cTruth(x); else return ops::rTruth(x); }
+template<typename T> bool f2_eq(const T& a, const T& b)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::cEqual(a, b); else return ops::rEqual(a, b); }
+template<typename T> bool f2_ne(const T& a, const T& b)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::cNEqual(a, b); else return ops::rNEqual(a, b); }
+template<typename T> bool f2_lt(const T& a, const T& b)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::cLess(a, b); else return ops::rLess(a, b); }
+template<typename T> bool f2_le(const T& a, const T& b)
+{ if constexpr (Fp2IsComplex<T>::value) return ops::cLessOrEq(a, b); else return ops::rLessOrEq(a, b); }
+
 } // namespace fp2
 
 #endif // FP2_OPS_H

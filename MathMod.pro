@@ -37,6 +37,7 @@ SOURCES   = ui_modules/drawingoptions.cpp \
             ui_modules/selectoptions.cpp \
             fparser/fparser.cc \
             fparser2/fp2_parse.cc \
+            fparser2/fp2_vm.cc \
             fparser2/fp2_eval.cc \
             pariso/parametric/Model3D.cpp \
             pariso/parametric/ND/Matrix4D.cpp \
