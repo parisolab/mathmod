@@ -147,8 +147,14 @@ unsigned fp3ComputeMaxDepth(const Fp3Program<T>& prog)
         case I_BIN: case I_PSH:
             if (depth) --depth; break;
         case I_EVAL: case I_PCALL: case I_RAW:
-            depth = depth > in.arg ? depth - in.arg : 0;
+        {
+            // I_EVAL carries the plain arg count; I_PCALL/I_RAW pack
+            // funcIdx | (nParams << 16) — the count is the HIGH half.
+            const unsigned nA = (in.op == I_EVAL)
+                ? in.arg : (in.arg >> 16);
+            depth = depth > (int)nA ? depth - (int)nA : 0;
             ++depth; break;
+        }
         default: break;   // NEG NOT SQR INV POWT JMP UN GET: net 0
         }
         if (depth > maxD) maxD = depth;
@@ -932,13 +938,19 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
             typedef T (*FnPtr)(const T*);
             FnPtr fn = (FnPtr)R.d->rawFuncs[idx].fn;
             std::vector<T> one(P);
+            // The P argument rows collapse into the call result, exactly
+            // like I_EVAL/I_PCALL: fold SP first, then write the result
+            // into the (new) top row. Reading column-by-column is safe:
+            // each column reads all P argument values before its result
+            // overwrites arg row 0 of that same column.
+            SP -= (int)P - 1;
+            top = stack + (size_t)SP * n;
             for (unsigned k = 0; k < n; ++k)
             {
                 for (unsigned v = 0; v < P; ++v)
-                    one[v] = stack[(size_t)(SP - P + 1 + v) * n + k];
+                    one[v] = stack[(size_t)(SP + v) * n + k];
                 top[k] = fn(one.data());
             }
-            --SP;
             break;
         }
 

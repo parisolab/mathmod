@@ -342,6 +342,101 @@ static const CSample kCSamples[] = {
     { 3.0, 0.0, 0.0, Cplx( 0.0,  2.0) },
 };
 
+// ===========================================================================
+// Part R: raw C functions (AddFunction with a plain FunctionPtr — the
+// Import mechanism's TurbulenceWorley/NoiseW class of built-ins). Guards
+// the I_RAW stack protocol (P argument rows collapse into one result row)
+// in scalar AND batched modes, across repeated calls with different data.
+// ===========================================================================
+
+static double fp3RawSeven(const double* p)
+{ return p[0] * 3.0 + p[1] * p[1] - p[3] + 0.25 * p[6]; }
+
+static void runPartR()
+{
+    printf("\n========== PART R: raw C functions ==========\n");
+
+    static const char* kRVars = "x,y,z,t";
+    static const double kPiR = 314159265.0 / 100000000.0;
+    static const char* kRExprs[] = {
+        "raw7(x,y,z,2,1,0,1)",
+        "raw7(1,2,3,4,5,6,7)",
+        "2*raw7(x,y,x,1,0,0,0)+x",
+        "raw7(x,y,z,1,0,0,0)+raw7(z,y,x,1,0,0,0)",
+        "raw7(x,y,z,2,1,0,1)*raw7(t,z,y,0,1,2,0)"
+    };
+
+    long total = 0, same = 0, diff = 0, errMismatch = 0;
+    double worstRel = 0;
+
+    for (const char* expr : kRExprs)
+    {
+        FunctionParser oldP;
+        fp3::Parser<double> newP;
+        oldP.AddConstant("pi", kPiR);   newP.AddConstant("pi", kPiR);
+        oldP.AddConstant("k1", 2.0);      newP.AddConstant("k1", 2.0);
+        oldP.AddConstant("k2", 0.5);      newP.AddConstant("k2", 0.5);
+        oldP.AddFunction("raw7", fp3RawSeven, 7);
+        newP.AddFunction("raw7", fp3RawSeven, 7);
+        if (oldP.Parse(expr, kRVars) >= 0)
+        { printf("  legacy parse fail: %s\n", expr); continue; }
+        if (newP.Parse(expr, kRVars) >= 0)
+        { printf("  fp3 parse fail: %s\n", expr); continue; }
+
+        // scalar vs scalar over a spread of points ...
+        const long NP = 512;
+        vector<double> vars((size_t)NP * 8);
+        for (long k = 0; k < NP; ++k)
+        {
+            vars[k*8+0] = -1.0 + 2.0 * (double)k / (double)(NP - 1);
+            vars[k*8+1] = 0.5 * (double)(k % 17) / 16.0;
+            vars[k*8+2] = -0.25 * (double)(k % 13) / 12.0;
+            vars[k*8+3] = (double)(k % 5);
+            vars[k*8+4] = 0; vars[k*8+5] = 0; vars[k*8+6] = 0; vars[k*8+7] = 0;
+        }
+        vector<double> truth((size_t)NP);
+        for (long k = 0; k < NP; ++k) truth[k] = oldP.Eval(&vars[k*8]);
+        for (long k = 0; k < NP; ++k)
+        {
+            double v = newP.Eval(&vars[k*8]);
+            ++total;
+            if (v == truth[k]) ++same;
+            else { ++diff;
+                   double r = fabs(v - truth[k]) / (fabs(truth[k]) + 1e-12);
+                   if (r > worstRel) worstRel = r; }
+        }
+
+        // ... and batched Eval4 + Eval2, in TWO consecutive calls with
+        // different data (the multi-call state regression).
+        for (int round = 0; round < 2; ++round)
+        {
+            vector<double> vv((size_t)64 * 8), res(64), res2(64);
+            for (long k = 0; k < 64; ++k)
+            {
+                long src = (round == 0) ? (k * 7) % NP : (k * 31 + 3) % NP;
+                for (int j = 0; j < 8; ++j) vv[k*8+j] = vars[(size_t)src*8+j];
+            }
+            double st4 = newP.Eval4(vv.data(), 8, res.data(), 64);
+            double st2 = newP.Eval2(vv.data(), 8, res2.data(), 64);
+            for (long k = 0; k < 64; ++k)
+            {
+                double tv = oldP.Eval(&vv[k*8]);
+                ++total;
+                bool ok = (st4 == 6 && res[k] == tv) ||
+                          (st2 == 6 && res2[k] == tv);
+                if (ok) ++same;
+                else { ++diff;
+                       double r = fabs(res[k] - tv) / (fabs(tv) + 1e-12);
+                       if (r > worstRel) worstRel = r; }
+            }
+            if (st4 != 6 || st2 != 6) ++errMismatch;
+        }
+    }
+
+    printf("Part R: same=%ld diff=%ld errMismatch=%ld total=%ld worstRel=%.3g\n",
+           same, diff, errMismatch, total, worstRel);
+}
+
 static void runPartA2()
 {
     printf("\n========== PART A2: complex suite ==========\n");
@@ -1265,6 +1360,7 @@ int main(int argc, char** argv)
     setvbuf(stdout, NULL, _IOLBF, 0);
     printf("fparser3 differential tests\n");
     if (mode == "A" || mode == "ALL") runPartA();
+    if (mode == "R" || mode == "ALL") runPartR();
     if (mode == "A2" || mode == "ALL") runPartA2();
     if (mode == "M" || mode == "ALL") runModels(path, only);
     if (mode == "P") runPerf(path, only);
