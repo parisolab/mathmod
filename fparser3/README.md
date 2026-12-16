@@ -169,19 +169,44 @@ they complete (Indra: 524,288 pts exact on all three).
 | Mandelbulb | **2.1 ms** | 2.8 ms | 4.2 ms (identical abort counts) |
 | BrokenJar c0 | **44 ms** | 75 ms | 90 ms (identical abort counts) |
 
-### Scalar Eval (UI/preview path)
+### Scalar Eval (UI/preview path) — after the single-lane optimization
 
-| model      | legacy | fparser2 | fparser3 |
-|------------|--------|----------|----------|
-| AGSB       | **268 ms** | 2117 ms (7.9×) | 692 ms (2.6×) |
-| Indra ×2   | **2.22 s** | 14.7 s (6.6×) | 4.39 s (2.0×) |
-| Mandelbulb | **53.8 ms** | 235 ms | 230 ms |
-| BrokenJar c0 | **416 ms** | 2107 ms | 1969 ms |
+| model      | legacy | fparser2 | fparser3 | fp3/legacy |
+|------------|--------|----------|----------|------------|
+| AGSB       | **268 ms** | 2138 ms (8.0×) | 337 ms | 1.26× |
+| AGSB (MAXD=0) | **77 ms** | 594 ms | 100 ms | 1.30× |
+| Indra ×2   | **2.28 s** | 15.6 s (6.8×) | 2.66 s | 1.16× |
+| Mandelbulb | **53.8 ms** | 227 ms | 97.6 ms | 1.81× |
+| BrokenJar c0 | **427 ms** | 2170 ms | 977 ms | 2.29× |
+| BrokenJar c2 | **259 ms** | 1321 ms | 591 ms | 2.28× |
 
-The legacy scalar engine is the fastest single-point evaluator; fp3 is
-2–4× slower there (VM overhead vs the legacy-optimized scalar path) and
-fparser2's tree-walk is 4–8× slower. The application's heavy paths all
-use Eval4, where fp3 leads.
+The first measurement of fp3 scalar showed a 2.5–2.7× gap vs legacy.
+Diagnosis: (a) per-instruction column-loop overhead (the runtime column
+count prevented constant folding even for one column) and (b) per-call /
+per-recursion heap traffic (variable normalization copy, per-eval
+identity-map vectors, per-call maps/registers). Fixed INSIDE the single
+executor — no second evaluation path:
+
+* `fp3ExecuteBody<T, Single>` — the executor templated on the
+  single-column case: `n` becomes the compile-time constant 1, every
+  column loop folds to straight-line code and the row arithmetic
+  strength-reduces. `fp3Execute` dispatches on the column count; fork
+  sides of width 1 automatically take the fast instantiation.
+* Zero-copy scalar `Eval`: the caller's dense array is used directly as
+  the column-major view; column maps and inline registers are persistent
+  thread-local buffers. Batch entry points likewise reuse persistent
+  buffers (no allocation after warm-up).
+* The per-eval / per-sub-call identity column maps became reusable
+  thread-local vectors (LIFO usage pattern).
+
+Result: fp3 scalar improved 1.6–2.4× (AGSB 692→337 ms, Indra 4.39→2.66 s,
+Mandelbulb 230→98 ms, BrokenJar c0 1969→977 ms) — the legacy gap closed
+to 1.16–1.3× on the recursion-dominant models. Batch modes also improved
+slightly (AGSB Eval4 148.7→140.5 ms, Indra Eval4 560→545 ms).
+
+The legacy scalar engine remains the fastest single-point evaluator;
+fparser2's tree-walk stays 6–8× behind. The application's heavy paths all
+use Eval4, where fp3 leads on every model.
 
 Note: the earlier "legacy vs fp3" table in this README (before the
 three-engine run) was measured with a harness dispatch bug that timed
