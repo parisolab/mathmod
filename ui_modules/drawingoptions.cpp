@@ -1549,8 +1549,12 @@ void DrawingOptions::MandatoryParFieldprocess(const QJsonObject &QObj,
         const MandatoryParField &idx,
         const ModelType &mod)
 {
-    // Per-script parser engine opt-in: "FP2": true -> fparser2 (idempotent).
-    fp2switch::setEnabled(QObj.contains("FP2") && QObj["FP2"].toBool());
+    // Per-script parser engine opt-in: "FP3": true -> fparser3 (takes
+    // precedence); "FP2": true -> fparser2; neither -> legacy fparser.
+    if (QObj.contains("FP3") && QObj["FP3"].toBool())
+        fp2switch::setEngine(fp2switch::ENG_FP3);
+    else
+        fp2switch::setEnabled(QObj.contains("FP2") && QObj["FP2"].toBool());
 
     QString result, arg = MandatoryParFieldToQString(idx);
     QJsonArray lst;

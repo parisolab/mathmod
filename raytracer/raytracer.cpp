@@ -501,9 +501,6 @@ struct CompiledSurface
     // Opt-in DE-aware sphere tracing (see Surface::sphereTrace).
     bool sphereTrace = false;
 
-    // Opt-in true recursion vectorization (see Surface::eval4).
-    bool eval4 = false;
-
     // Material-rendering flags (see Surface).
     bool emissive = false;
     bool noReflection = false;
@@ -546,14 +543,15 @@ struct CompiledSurface
  **                        batched marching helpers                          **
  **                                                                         **
  ** The marchers below trace a whole batch of rays in lockstep: every round, **
- ** one FunctionParser::Eval2 call evaluates the field at the current point  **
- ** of every active ray, amortizing the bytecode walk over the batch         **
- ** (~3x measured vs scalar Eval). Rays leave the batch as soon as they hit  **
- ** or miss. The algorithms mirror the former per-ray marchers exactly, so   **
- ** renders stay bit-identical.                                              **
+ ** one parser Eval4 call evaluates the field at the current point of every **
+ ** active ray, amortizing the bytecode walk over the batch (~3x measured   **
+ ** vs scalar Eval). Eval4 completes if()-divergent ray groups via           **
+ ** vectorized peels instead of a scalar fallback. Rays leave the batch as   **
+ ** soon as they hit or miss. The algorithms mirror the former per-ray       **
+ ** marchers exactly, so renders stay bit-identical.                         **
  *****************************************************************************/
 
-// Rays per Eval2 batch. AllocateStackMemory(64, 64) sizes the psh()/get()
+// Rays per batch. AllocateStackMemory(64, 64) sizes the psh()/get()
 // slot storage for batches of at most 64 elements (slot stride NbStack);
 // larger batches would silently drop slot writes.
 static const unsigned kBatch = 64;
@@ -562,29 +560,28 @@ static const unsigned kBatch = 64;
 enum { PH_MARCH = 0, PH_FNOW = 1, PH_BISECT = 2, PH_VALIDATE = 3, PH_HIT = 4, PH_MISS = 5 };
 
 // Evaluate F at nb point-major variable sets (vars[e*nbvar + v]) into out[e].
-// Batched through Eval2; on any parser error status (non-uniform if() across
-// the batch, division by zero, overflow) the whole batch falls back to
-// scalar evaluation, so results always match the scalar marchers exactly.
+// Batched through Eval4 (divergence-tolerant: if()-varying ray groups are
+// completed by vectorized peels); on any remaining parser error status
+// (division by zero, overflow) the whole batch falls back to scalar
+// evaluation, so results always match the scalar marchers exactly.
 static void evalBatchRaw(MPParser* F, unsigned nbvar, const std::vector<double>& vars,
-                         unsigned nb, double* out, bool eval4 = false)
+                         unsigned nb, double* out)
 {
     if (nb == 0)
         return;
 
-    // Adaptive guard: for if()-heavy expressions whose condition varies
-    // across rays, Eval2 aborts with IF_FUNCT_ERROR and the batch falls
-    // back to scalar — each failed attempt is pure overhead. After a short
-    // streak of failures this parser skips batching entirely (Eval2 and
-    // Eval return identical values, so results never change).
+    // Adaptive guard: if a parser keeps returning IF_FUNCT_ERROR (possible
+    // on engines/shapes the peel cannot complete), the batch falls back to
+    // scalar — each failed attempt is pure overhead. After a short streak
+    // of failures this parser skips batching entirely (Eval4 and Eval
+    // return identical values, so results never change).
     thread_local std::map<MPParser*, unsigned> failStreaks;
     unsigned& streak = failStreaks[F];
 
     if (streak < 64)
     {
         std::vector<double> res(nb);
-        const double status = eval4
-            ? F->Eval4(&vars[0], nbvar, &res[0], nb)
-            : F->Eval2(&vars[0], nbvar, &res[0], nb);
+        const double status = F->Eval4(&vars[0], nbvar, &res[0], nb);
         if (status == double(FunctionParser::EVAL_NO_ERROR))
         {
             streak = 0;
@@ -653,7 +650,7 @@ static bool clipToBox(const Ray& ray, const Vec3& bmin, const Vec3& bmax,
 }
 
 // Batched gradient of an implicit field at the hit points: one 4-point
-// stencil (p, p+hx, p+hy, p+hz) per hit ray in a single Eval2, filling
+// stencil (p, p+hx, p+hy, p+hz) per hit ray in a single batch call, filling
 // hit.normal (same formula as ImplicitSurface::gradient).
 //
 // Degenerate gradients (tangential contacts where the field touches zero
@@ -684,7 +681,7 @@ static void batchImplicitNormals(const CompiledSurface& cs,
         v[12]=p.x;  v[13]=p.y;  v[14]=p.z+h; v[15]=cs.timeValue;
     }
     // 4 variable sets per ray (p, p+hx, p+hy, p+hz).
-    evalBatchRaw(cs.implicitSurf->F, 4, vars, unsigned(idx.size()) * 4, &res[0], cs.eval4);
+    evalBatchRaw(cs.implicitSurf->F, 4, vars, unsigned(idx.size()) * 4, &res[0]);
     for (size_t j = 0; j < idx.size(); ++j)
     {
         const size_t i = idx[j];
@@ -794,7 +791,7 @@ static void batchScanImplicit(const CompiledSurface& cs,
             vars[j*4+0] = p.x; vars[j*4+1] = p.y; vars[j*4+2] = p.z; vars[j*4+3] = cs.timeValue;
         }
         res.resize(active.size());
-        evalBatchRaw(cs.implicitSurf->F, 4, vars, unsigned(active.size()), &res[0], cs.eval4);
+        evalBatchRaw(cs.implicitSurf->F, 4, vars, unsigned(active.size()), &res[0]);
 
         condIdx.clear();
         for (size_t j = 0; j < active.size(); ++j)
@@ -1059,7 +1056,7 @@ static void batchNewtonImplicit(const CompiledSurface& cs,
             }
         }
         res.assign(slot, 0.0);
-        evalBatchRaw(cs.implicitSurf->F, 4, vars, slot, &res[0], cs.eval4);
+        evalBatchRaw(cs.implicitSurf->F, 4, vars, slot, &res[0]);
 
         for (size_t j = 0; j < active.size(); ++j)
         {
@@ -1139,7 +1136,7 @@ static void batchNewtonImplicit(const CompiledSurface& cs,
 // the distance-to-surface estimator (coarse grid scan + Gauss-Newton
 // refinement), honor the clipping condition. The Gauss-Newton iterations
 // of all active rays run in lockstep: the 5-point central-difference
-// stencil of each ray (S, u±h, v±h) rides in one Eval2 per coordinate
+// stencil of each ray (S, u±h, v±h) rides in one batch call per coordinate
 // parser, exactly mirroring ParametricSurface::nearest().
 static void batchTraceParametric(const CompiledSurface& cs,
                                  std::vector<Ray>& rays, std::vector<Hit>& hits,
@@ -1908,7 +1905,6 @@ public:
             cs->visible = s.visible;
             cs->timeValue = time;
             cs->sphereTrace = s.sphereTrace;
-            cs->eval4 = s.eval4;
             cs->hasBound = s.hasBound;
             cs->boundRadius = s.boundRadius;
             cs->boundCenter = Vec3(s.boundCenter.x(), s.boundCenter.y(), s.boundCenter.z());

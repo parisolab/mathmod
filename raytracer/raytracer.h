@@ -149,14 +149,6 @@ struct Surface
     // parsers (e.g. two-tone textures keyed on cmpId).
     int colorComponent = -1;
 
-    // Opt-in divergence-tolerant batch evaluation with true recursion
-    // vectorization (script key Iso3D["RTEval4"], true or a per-component
-    // array): the ray tracer uses fparser's Eval4 instead of Eval2, which
-    // runs the recursive group as vectorized sub-batches at every recursion
-    // level. This is the mode that can beat the scalar cost on
-    // recursion-dominant fields (Indra). See the Eval4 docs in fparser.hh.
-    bool eval4 = false;
-
     // Opt-in DE-aware sphere tracing for implicit surfaces (script key
     // Iso3D["RTSphereTrace"], true or a per-component array). The marcher
     // advances by a relaxed fraction of |F| instead of a fixed step, so a

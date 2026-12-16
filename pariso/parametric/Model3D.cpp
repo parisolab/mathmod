@@ -2183,7 +2183,7 @@ void  ParWorkerThread::ParCompute(uint cmp, uint idx)
             }
             if(!param3d_C && !param4d_C)
             {
-                res = myParserX[cmp].Eval2(&(vals[0]), nbvar, &(ResX[0]), nbstack);
+                res = myParserX[cmp].Eval4(&(vals[0]), nbvar, &(ResX[0]), nbstack);
                 if(int(res) == VAR_OVERFLOW)
                 {
                     StopCalculations=true;
@@ -2194,7 +2194,7 @@ void  ParWorkerThread::ParCompute(uint cmp, uint idx)
                     for(uint l=0; l<nbstack; l++)
                         ResX[l] = myParserX[cmp].Eval(&(vals[l*nbvar]));
                 }
-                res = myParserY[cmp].Eval2(&(vals[0]), nbvar, &(ResY[0]), nbstack);
+                res = myParserY[cmp].Eval4(&(vals[0]), nbvar, &(ResY[0]), nbstack);
                 if(int(res) == VAR_OVERFLOW)
                 {
                     StopCalculations=true;
@@ -2205,7 +2205,7 @@ void  ParWorkerThread::ParCompute(uint cmp, uint idx)
                     for(uint l=0; l<nbstack; l++)
                         ResY[l] = myParserY[cmp].Eval(&(vals[l*nbvar]));
                 }
-                res = myParserZ[cmp].Eval2(&(vals[0]), nbvar, &(ResZ[0]), nbstack);
+                res = myParserZ[cmp].Eval4(&(vals[0]), nbvar, &(ResZ[0]), nbstack);
                 if(int(res) == VAR_OVERFLOW)
                 {
                     StopCalculations=true;
@@ -2218,7 +2218,7 @@ void  ParWorkerThread::ParCompute(uint cmp, uint idx)
                 }
                 if(param4D)
                 {
-                    res = myParserW[cmp].Eval2(&(vals[0]), nbvar, &(ResW[0]), nbstack);
+                    res = myParserW[cmp].Eval4(&(vals[0]), nbvar, &(ResW[0]), nbstack);
                     if(int(res) == VAR_OVERFLOW)
                     {
                         StopCalculations=true;

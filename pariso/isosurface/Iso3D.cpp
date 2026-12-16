@@ -745,7 +745,10 @@ void IsoWorkerThread::VoxelEvaluation(uint IsoIndex)
                         }
                     }
                 }
-                double res = implicitMPParser[IsoIndex].Eval2(&(vals[0]), NbParameters, &(Res[0]), nbstack);
+                // Eval4 (divergence-tolerant): batched if()-divergent groups
+                // complete via vectorized peels instead of falling back to
+                // the scalar loop below; the status protocol is unchanged.
+                double res = implicitMPParser[IsoIndex].Eval4(&(vals[0]), NbParameters, &(Res[0]), nbstack);
                 if( abs(res - IF_FUNCT_ERROR) == 0.0)
                 {
                     for(uint l=0; l<nbstack; l++)
@@ -1234,7 +1237,7 @@ ErrorMessage IsoMasterThread::ParseExpression()
     // the write-before-read-within-the-same-body rule). Sized exactly
     // like AllocateStackMemory sizes the private storage: nbvariables
     // slots x StackFactor batch elements (slot stride StackFactor in the
-    // tiled batch Eval2). Done after every Parse(): a later CopyOnWrite
+    // tiled batch evaluation). Done after every Parse(): a later CopyOnWrite
     // copies the pointer along with the data.
     if(nbvariables > 0 && StackFactor > 0)
     {

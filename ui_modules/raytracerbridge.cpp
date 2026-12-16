@@ -279,21 +279,20 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
         // Per-script parser engine opt-in: "FP2": true -> fparser2 for the
         // scene parsers built below (same key shape as the viewer path).
         {
+            // "FP3": true -> fparser3 (takes precedence); "FP2": true ->
+            // fparser2; neither -> legacy fparser.
+            bool fp3 = modelJson["Iso3D"].toObject()["FP3"].toBool();
+            if (!fp3) fp3 = modelJson["Param3D"].toObject()["FP3"].toBool();
+            if (!fp3) fp3 = modelJson["Param3D_C"].toObject()["FP3"].toBool();
+            if (!fp3) fp3 = modelJson["Param4D"].toObject()["FP3"].toBool();
+            if (!fp3) fp3 = modelJson["Param4D_C"].toObject()["FP3"].toBool();
             bool fp2 = modelJson["Iso3D"].toObject()["FP2"].toBool();
             if (!fp2) fp2 = modelJson["Param3D"].toObject()["FP2"].toBool();
             if (!fp2) fp2 = modelJson["Param3D_C"].toObject()["FP2"].toBool();
             if (!fp2) fp2 = modelJson["Param4D"].toObject()["FP2"].toBool();
             if (!fp2) fp2 = modelJson["Param4D_C"].toObject()["FP2"].toBool();
-            fp2switch::setEnabled(fp2);
-        }
-        // Optional true-recursion-vectorization opt-in:
-        // Iso3D["RTEval4"] — same shape as RTSphereTrace. See Surface::eval4.
-        bool rtEval4All = false;
-        QJsonArray rtEval4Arr;
-        {
-            const QJsonValue v = modelJson["Iso3D"].toObject()["RTEval4"];
-            if (v.isBool()) rtEval4All = v.toBool();
-            else if (v.isArray()) rtEval4Arr = v.toArray();
+            if (fp3)      fp2switch::setEngine(fp2switch::ENG_FP3);
+            else          fp2switch::setEnabled(fp2);
         }
         for (uint i = 0; i < n && i < imt->ImplicitStructs.size(); ++i)
         {
@@ -310,8 +309,6 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             s.colorComponent = int(i);
             s.sphereTrace = rtSphereAll
                 || (int(i) < rtSphereArr.size() && rtSphereArr.at(int(i)).toBool());
-            s.eval4 = rtEval4All
-                || (int(i) < rtEval4Arr.size() && rtEval4Arr.at(int(i)).toBool());
             // Mirror the viewer's CND triangle-block toggles (both blocks are
             // drawn by default).
             if (viewer)
