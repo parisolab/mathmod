@@ -99,7 +99,7 @@ public:
     // Complex evaluation. For complex parsers this is Eval(); for real
     // parsers the legacy EvalC re-ran the expression over a complex stack —
     // MathMod only calls EvalC on complex parsers, so for real parsers the
-    // evaluation runs over the real parts (best effort, as in fparser2).
+    // evaluation runs over the real parts (best effort).
     std::complex<double> EvalC(const std::complex<double>* vars);
 
     // psh()/get() slot storage. Legacy layout rules:

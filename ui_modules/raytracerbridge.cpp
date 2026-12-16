@@ -276,40 +276,32 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             if (v.isBool()) rtSphereAll = v.toBool();
             else if (v.isArray()) rtSphereArr = v.toArray();
         }
-        // Per-script parser engine opt-in: "FP2": true -> fparser2 for the
-        // scene parsers built below (same key shape as the viewer path).
+        // Parser engine + batch mode selection (same key shape as the
+        // viewer path).
         {
-            // "FP3": true -> fparser3 (takes precedence); "FP2": true ->
-            // fparser2; neither -> legacy fparser.
+            // Engine: default fparser3; "FP3" -> fparser3 (explicit),
+            // "LEGACY" -> legacy fparser (A/B comparison).
             bool fp3 = modelJson["Iso3D"].toObject()["FP3"].toBool();
             if (!fp3) fp3 = modelJson["Param3D"].toObject()["FP3"].toBool();
             if (!fp3) fp3 = modelJson["Param3D_C"].toObject()["FP3"].toBool();
             if (!fp3) fp3 = modelJson["Param4D"].toObject()["FP3"].toBool();
             if (!fp3) fp3 = modelJson["Param4D_C"].toObject()["FP3"].toBool();
-            bool fp2 = modelJson["Iso3D"].toObject()["FP2"].toBool();
-            if (!fp2) fp2 = modelJson["Param3D"].toObject()["FP2"].toBool();
-            if (!fp2) fp2 = modelJson["Param3D_C"].toObject()["FP2"].toBool();
-            if (!fp2) fp2 = modelJson["Param4D"].toObject()["FP2"].toBool();
-            if (!fp2) fp2 = modelJson["Param4D_C"].toObject()["FP2"].toBool();
-            // Engine: default fparser3; per-script overrides — "FP3" ->
-            // fparser3, "FP2" -> fparser2, "LEGACY" -> legacy fparser.
             bool legacy = modelJson["Iso3D"].toObject()["LEGACY"].toBool();
             if (!legacy) legacy = modelJson["Param3D"].toObject()["LEGACY"].toBool();
             if (!legacy) legacy = modelJson["Param3D_C"].toObject()["LEGACY"].toBool();
             if (!legacy) legacy = modelJson["Param4D"].toObject()["LEGACY"].toBool();
             if (!legacy) legacy = modelJson["Param4D_C"].toObject()["LEGACY"].toBool();
-            if (fp3)         fp2switch::setEngine(fp2switch::ENG_FP3);
-            else if (fp2)    fp2switch::setEngine(fp2switch::ENG_FP2);
-            else if (legacy) fp2switch::setEngine(fp2switch::ENG_LEGACY);
-            else             fp2switch::setEngine(fp2switch::defaultEngine());
+            if (fp3)         fp3switch::setEngine(fp3switch::ENG_FP3);
+            else if (legacy) fp3switch::setEngine(fp3switch::ENG_LEGACY);
+            else             fp3switch::setEngine(fp3switch::defaultEngine());
             // Batch mode: "Eval2": true -> Eval2(); default Eval4().
             bool ev2 = modelJson["Iso3D"].toObject()["Eval2"].toBool();
             if (!ev2) ev2 = modelJson["Param3D"].toObject()["Eval2"].toBool();
             if (!ev2) ev2 = modelJson["Param3D_C"].toObject()["Eval2"].toBool();
             if (!ev2) ev2 = modelJson["Param4D"].toObject()["Eval2"].toBool();
             if (!ev2) ev2 = modelJson["Param4D_C"].toObject()["Eval2"].toBool();
-            fp2switch::setBatchMode(ev2 ? fp2switch::BATCH_EVAL2
-                                        : fp2switch::BATCH_EVAL4);
+            fp3switch::setBatchMode(ev2 ? fp3switch::BATCH_EVAL2
+                                        : fp3switch::BATCH_EVAL4);
         }
         for (uint i = 0; i < n && i < imt->ImplicitStructs.size(); ++i)
         {

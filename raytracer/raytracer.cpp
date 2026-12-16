@@ -19,7 +19,7 @@
 
 #include "raytracer.h"
 #include "../fparser/fparser.hh"
-#include "../fparser2/fp2_bridge.h"
+#include "../fparser3/fp3_bridge.h"
 
 #include <QVector3D>
 #include <cctype>

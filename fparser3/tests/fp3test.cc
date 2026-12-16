@@ -12,7 +12,6 @@
 
 #include "fparser.hh"          // legacy FunctionParser
 #include "../fp3.h"            // new fp3::Parser
-#include "../../fparser2/fp2.h"   // fparser2 (comparison engine)
 
 #include <cmath>
 #include <cstdio>
@@ -619,13 +618,11 @@ struct MPipeline
 {
     vector<FunctionParser>     oldFct, oldMain;
     vector<fp3::Parser<double> > newFct, newMain;
-    vector<fp2::Parser<double> > f2Fct, f2Main;
     vector<double> slots;                 // shared psh()/get() storage
     unsigned nbvar = 0, ncomp = 0;
     vector<unsigned> grid;                // per component
     double B[6] = {0,0,0,0,0,0};
     bool ok = false;
-    bool f2Ok = true;
     string failWhy;
 };
 
@@ -759,9 +756,8 @@ static bool buildPipeline(const JV& m, MPipeline& P)
     P.B[2] = boxVal("Ymin", 0, -1); P.B[3] = boxVal("Ymax", 0, 1);
     P.B[4] = boxVal("Zmin", 0, -1); P.B[5] = boxVal("Zmax", 0, 1);
 
-    P.oldFct.resize(nf); P.newFct.resize(nf); P.f2Fct.resize(nf);
+    P.oldFct.resize(nf); P.newFct.resize(nf);
     P.oldMain.resize(P.ncomp); P.newMain.resize(P.ncomp);
-    P.f2Main.resize(P.ncomp);
 
     bool ok = true;
     for (unsigned k = 0; k < nf && ok; ++k)
@@ -789,18 +785,6 @@ static bool buildPipeline(const JV& m, MPipeline& P)
         {
             P.oldFct[k].AllocateStackMemory(kStackFactor, (int)P.nbvar);
             P.newFct[k].AllocateStackMemory(kStackFactor, (int)P.nbvar);
-        }
-        // fparser2 (independent gating: a fp2 failure only marks it)
-        {
-            P.f2Fct[k].AddConstant("pi", kAppPi);
-            for (auto& kv : consts) P.f2Fct[k].AddConstant(kv.first, kv.second);
-            for (auto& kv : sliders) P.f2Fct[k].AddConstant(kv.first, kv.second);
-            for (unsigned j = 0; j < k; ++j)
-                if (fexprs[k].find(fnames[j]) != string::npos)
-                    P.f2Fct[k].AddFunction(fnames[j], P.f2Fct[j]);
-            // fp2 (legacy convention): Parse returns NEGATIVE on success.
-            if (P.f2Fct[k].Parse(fexprs[k], kFctVars) >= 0) P.f2Ok = false;
-            P.f2Fct[k].AllocateStackMemory(kStackFactor, (int)P.nbvar);
         }
     }
     for (unsigned c = 0; c < P.ncomp && ok; ++c)
@@ -831,19 +815,6 @@ static bool buildPipeline(const JV& m, MPipeline& P)
             P.oldMain[c].AllocateStackMemory(kStackFactor, (int)P.nbvar);
             P.newMain[c].AllocateStackMemory(kStackFactor, (int)P.nbvar);
         }
-        if (P.f2Ok)
-        {
-            P.f2Main[c].AddConstant("pi", kAppPi);
-            P.f2Main[c].AddConstant("ThreadId", 0.0);
-            for (auto& kv : consts) P.f2Main[c].AddConstant(kv.first, kv.second);
-            for (auto& kv : sliders) P.f2Main[c].AddConstant(kv.first, kv.second);
-            for (unsigned j = 0; j < nf; ++j)
-                if (fxyzs[c].find(fnames[j]) != string::npos)
-                    P.f2Main[c].AddFunction(fnames[j], P.f2Fct[j]);
-            if (P.f2Main[c].Parse(fxyzs[c].c_str(), kMainVars) >= 0)
-                P.f2Ok = false;
-            P.f2Main[c].AllocateStackMemory(kStackFactor, (int)P.nbvar);
-        }
     }
     if (!ok) return false;
 
@@ -855,8 +826,6 @@ static bool buildPipeline(const JV& m, MPipeline& P)
     for (unsigned c = 0; c < P.ncomp; ++c) P.oldMain[c].SetSharedStackSave(&P.slots);
     for (unsigned k = 0; k < nf; ++k) P.newFct[k].SetSharedStackSave(&P.slots);
     for (unsigned c = 0; c < P.ncomp; ++c) P.newMain[c].SetSharedStackSave(&P.slots);
-    for (unsigned k = 0; k < nf && P.f2Ok; ++k) P.f2Fct[k].SetSharedStackSave(&P.slots);
-    for (unsigned c = 0; c < P.ncomp && P.f2Ok; ++c) P.f2Main[c].SetSharedStackSave(&P.slots);
     return true;
 }
 
@@ -1032,7 +1001,7 @@ static void runModels(const string& path, const string& only)
 
 // ===========================================================================
 // Part P: dedicated performance comparison — fp3 vs the LEGACY fparser
-// (NOT fparser2): scalar Eval, batched Eval2 and Eval4 over the model grid,
+// : scalar Eval, batched Eval2 and Eval4 over the model grid,
 // with correctness counts vs the legacy scalar ground truth.
 // ===========================================================================
 
@@ -1094,10 +1063,8 @@ static void runPerf(const string& path, const string& only)
             {
                 auto t0 = chrono::steady_clock::now();
                 long same = 0, bad = 0, aborted = 0;
-                // engine selector: 'L' legacy, '3' fp3, '2' fp2.
-                // Tags: "legacy ..." (lowercase 'l'), "fp3 ...", "fp2 ..."
-                // — the discriminator for the fp* tags is tag[2] (their
-                // tag[1] is 'p' for both).
+                // engine selector: 'L' legacy, '3' fp3 (tags
+                // "legacy ..." / "fp3 ..." — the fp3 tag digit is tag[2]).
                 const char eng = (tag[0] == 'l') ? 'L' : tag[2];
                 if (mode == 0)   // scalar Eval
                 {
@@ -1105,8 +1072,7 @@ static void runPerf(const string& path, const string& only)
                     {
                         std::fill(P.slots.begin(), P.slots.end(), 0.0);
                         double v = (eng == 'L') ? P.oldMain[c].Eval(&vars[k*8])
-                               : (eng == '3')   ? P.newMain[c].Eval(&vars[k*8])
-                                                : P.f2Main[c].Eval(&vars[k*8]);
+                                                : P.newMain[c].Eval(&vars[k*8]);
                         if (v == truth[k]) ++same; else ++bad;
                     }
                 }
@@ -1129,12 +1095,6 @@ static void runPerf(const string& path, const string& only)
                                                      res.data(), n)
                                 : P.newMain[c].Eval4(&vars[base*8], 8,
                                                      res.data(), n);
-                        else
-                            st = (mode == 1)
-                                ? P.f2Main[c].Eval2(&vars[base*8], 8,
-                                                    res.data(), n)
-                                : P.f2Main[c].Eval4(&vars[base*8], 8,
-                                                    res.data(), n);
                         if (st != 6) { aborted += n; continue; }
                         for (unsigned e = 0; e < n; ++e)
                         {
@@ -1155,13 +1115,10 @@ static void runPerf(const string& path, const string& only)
 
             printf("  comp %u, %ld pts\n", c, total);
             timeMode("legacy Eval",  0);
-            timeMode("fp2 Eval",     0);
             timeMode("fp3 Eval",     0);
             timeMode("legacy Eval2", 1);
-            timeMode("fp2 Eval2",    1);
             timeMode("fp3 Eval2",    1);
             timeMode("legacy Eval4", 2);
-            if (P.f2Ok) timeMode("fp2 Eval4", 2);
             timeMode("fp3 Eval4",    2);
         }
     }
@@ -1226,7 +1183,7 @@ static void runProfile(const string& path, const string& only)
 
             auto prof = [&](const char* tag, int mode)
             {
-                // engine: 'l' legacy, fp3/fp2 by tag[2] digit
+                // engine: 'l' legacy, else fp3 (tag[2] == '3')
                 const bool isLegacy = (tag[0] == 'l');
                 const char  eng3   = tag[2];          // '3' or '2'
 #ifdef FP3_COUNT_INSTR
@@ -1240,9 +1197,8 @@ static void runProfile(const string& path, const string& only)
                     for (long k = 0; k < total; ++k)
                     {
                         std::fill(P.slots.begin(), P.slots.end(), 0.0);
-                        if (isLegacy)     P.oldMain[c].Eval(&vars[k*8]);
-                        else if (eng3=='3') P.newMain[c].Eval(&vars[k*8]);
-                        else              P.f2Main[c].Eval(&vars[k*8]);
+                        if (isLegacy)       P.oldMain[c].Eval(&vars[k*8]);
+                        else                P.newMain[c].Eval(&vars[k*8]);
                     }
                 }
                 else
@@ -1264,12 +1220,6 @@ static void runProfile(const string& path, const string& only)
                                                      res.data(), n)
                                 : P.newMain[c].Eval4(&vars[base*8], 8,
                                                      res.data(), n);
-                        else
-                            st = (mode == 1)
-                                ? P.f2Main[c].Eval2(&vars[base*8], 8,
-                                                    res.data(), n)
-                                : P.f2Main[c].Eval4(&vars[base*8], 8,
-                                                    res.data(), n);
                         if (st != 6) aborted += n;
                     }
                 }
