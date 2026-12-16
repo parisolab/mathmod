@@ -581,7 +581,9 @@ static void evalBatchRaw(MPParser* F, unsigned nbvar, const std::vector<double>&
     if (streak < 64)
     {
         std::vector<double> res(nb);
-        const double status = F->Eval4(&vars[0], nbvar, &res[0], nb);
+        // EvalBatch: Eval4 by default; "Eval2": true scripts abort
+        // divergent ray groups (status 5 -> the streak/scalar fallback).
+        const double status = F->EvalBatch(&vars[0], nbvar, &res[0], nb);
         if (status == double(FunctionParser::EVAL_NO_ERROR))
         {
             streak = 0;

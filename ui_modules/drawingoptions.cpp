@@ -1549,12 +1549,20 @@ void DrawingOptions::MandatoryParFieldprocess(const QJsonObject &QObj,
         const MandatoryParField &idx,
         const ModelType &mod)
 {
-    // Per-script parser engine opt-in: "FP3": true -> fparser3 (takes
-    // precedence); "FP2": true -> fparser2; neither -> legacy fparser.
+    // Parser engine selection: default fparser3; per-script overrides —
+    // "FP3": true -> fparser3, "FP2": true -> fparser2, "LEGACY": true
+    // -> legacy fparser (A/B comparison).
     if (QObj.contains("FP3") && QObj["FP3"].toBool())
         fp2switch::setEngine(fp2switch::ENG_FP3);
+    else if (QObj.contains("FP2") && QObj["FP2"].toBool())
+        fp2switch::setEngine(fp2switch::ENG_FP2);
+    else if (QObj.contains("LEGACY") && QObj["LEGACY"].toBool())
+        fp2switch::setEngine(fp2switch::ENG_LEGACY);
     else
-        fp2switch::setEnabled(QObj.contains("FP2") && QObj["FP2"].toBool());
+        fp2switch::setEngine(fp2switch::defaultEngine());
+    // Batch mode: "Eval2": true -> Eval2(); default Eval4().
+    fp2switch::setBatchMode((QObj.contains("Eval2") && QObj["Eval2"].toBool())
+        ? fp2switch::BATCH_EVAL2 : fp2switch::BATCH_EVAL4);
 
     QString result, arg = MandatoryParFieldToQString(idx);
     QJsonArray lst;
@@ -1634,9 +1642,20 @@ void DrawingOptions::MandatoryParFieldprocess(const QJsonObject &QObj,
 void DrawingOptions::MandatoryIsoFieldprocess(const QJsonObject &QObj,
         const MandatoryIsoField &idx)
 {
-    // Per-script parser engine opt-in: "FP2": true -> fparser2 instead of
-    // the legacy fparser (idempotent; parsers resolve lazily at first use).
-    fp2switch::setEnabled(QObj.contains("FP2") && QObj["FP2"].toBool());
+    // Parser engine selection: default fparser3; per-script overrides —
+    // "FP3": true -> fparser3, "FP2": true -> fparser2, "LEGACY": true
+    // -> legacy fparser (A/B comparison).
+    if (QObj.contains("FP3") && QObj["FP3"].toBool())
+        fp2switch::setEngine(fp2switch::ENG_FP3);
+    else if (QObj.contains("FP2") && QObj["FP2"].toBool())
+        fp2switch::setEngine(fp2switch::ENG_FP2);
+    else if (QObj.contains("LEGACY") && QObj["LEGACY"].toBool())
+        fp2switch::setEngine(fp2switch::ENG_LEGACY);
+    else
+        fp2switch::setEngine(fp2switch::defaultEngine());
+    // Batch mode: "Eval2": true -> Eval2(); default Eval4().
+    fp2switch::setBatchMode((QObj.contains("Eval2") && QObj["Eval2"].toBool())
+        ? fp2switch::BATCH_EVAL2 : fp2switch::BATCH_EVAL4);
 
     QString result, arg = MandatoryIsoFieldToQString(idx);
     QJsonArray lst;

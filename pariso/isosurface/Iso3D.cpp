@@ -745,10 +745,11 @@ void IsoWorkerThread::VoxelEvaluation(uint IsoIndex)
                         }
                     }
                 }
-                // Eval4 (divergence-tolerant): batched if()-divergent groups
-                // complete via vectorized peels instead of falling back to
-                // the scalar loop below; the status protocol is unchanged.
-                double res = implicitMPParser[IsoIndex].Eval4(&(vals[0]), NbParameters, &(Res[0]), nbstack);
+                // EvalBatch: Eval4 (divergence-tolerant) by default, or
+                // Eval2 (abort-on-divergence) when the script sets
+                // "Eval2": true; the status protocol is identical, so the
+                // scalar fallback below covers both.
+                double res = implicitMPParser[IsoIndex].EvalBatch(&(vals[0]), NbParameters, &(Res[0]), nbstack);
                 if( abs(res - IF_FUNCT_ERROR) == 0.0)
                 {
                     for(uint l=0; l<nbstack; l++)

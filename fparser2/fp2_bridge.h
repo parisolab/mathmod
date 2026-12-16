@@ -34,18 +34,36 @@ namespace fp2switch
 {
     // Engine codes for the global per-script selection. Written on the
     // main thread while ingesting a script; read ( lazily ) by parsers.
-    // Default: legacy.
+    // Default: fparser3 (all mathmod calculations — viewer and ray
+    // tracer — run on it unless a script opts out: "FP2": true ->
+    // fparser2, "LEGACY": true -> the legacy fparser, for A/B checks).
     enum EngineCode { ENG_LEGACY = 0, ENG_FP2 = 1, ENG_FP3 = 2 };
 
-    inline int& engineCode() { static int v = (int)ENG_LEGACY; return v; }
+    inline constexpr int defaultEngine() { return (int)ENG_FP3; }
+
+    inline int& engineCode() { static int v = defaultEngine(); return v; }
     inline void setEngine(int code) { engineCode() = code; }
     inline int engine() { return engineCode(); }
 
     // Backwards-compatible boolean API: enabled()==true selects fparser2
-    // (the historical meaning of the script "FP2" key).
+    // (the historical meaning of the script "FP2" key); disabled means
+    // the default engine (fparser3).
     inline bool enabled() { return engineCode() != (int)ENG_LEGACY; }
-    inline void setEnabled(bool on) { setEngine(on ? (int)ENG_FP2 : (int)ENG_LEGACY); }
+    inline void setEnabled(bool on) { setEngine(on ? (int)ENG_FP2 : defaultEngine()); }
     inline bool isEnabled() { return enabled(); }
+
+    // Per-script batch mode: which evaluator the batched call sites use —
+    // Eval4 (divergence-tolerant, default) or Eval2 (legacy abort-on-
+    // divergence semantics with the caller's scalar fallback). Applies to
+    // whichever engine is active (legacy / fp2 / fp3 all implement both).
+    enum BatchMode { BATCH_EVAL4 = 0, BATCH_EVAL2 = 1 };
+
+    inline constexpr int defaultBatchMode() { return (int)BATCH_EVAL4; }
+
+    inline int& batchModeCode() { static int v = defaultBatchMode(); return v; }
+    inline void setBatchMode(int mode) { batchModeCode() = mode; }
+    inline int batchMode() { return batchModeCode(); }
+    inline bool useEval2() { return batchModeCode() == (int)BATCH_EVAL2; }
 }
 
 // ---------------------------------------------------------------------------
@@ -116,6 +134,19 @@ public:
                  unsigned NbStack, int position = -1, unsigned vStride = 1,
                  unsigned slotStride = 0, unsigned slotOffset = 0)
     { resolve(); return mIsFp3 ? mF3->Eval4(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset) : (mFp2() ? mF2->Eval4(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset) : mLegacy->Eval4(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset)); }
+
+    // Batched evaluation honoring the per-script batch mode
+    // ("Eval2": true -> Eval2; default Eval4). The status protocol is
+    // identical in both modes (6 success; 5 divergence / IF_FUNCT_ERROR;
+    // 7 overflow; domain codes), so callers' fallbacks work unchanged.
+    double EvalBatch(const double* Vars, unsigned Nbvar, double* results,
+                     unsigned NbStack, int position = -1, unsigned vStride = 1,
+                     unsigned slotStride = 0, unsigned slotOffset = 0)
+    { return fp2switch::useEval2()
+               ? Eval2(Vars, Nbvar, results, NbStack, position, vStride,
+                       slotStride, slotOffset)
+               : Eval4(Vars, Nbvar, results, NbStack, position, vStride,
+                       slotStride, slotOffset); }
 
     void AllocateStackMemory(unsigned nbStack, int nbvar = 0)
     { resolve();
@@ -258,6 +289,17 @@ public:
                unsigned NbStack, int position = -1, unsigned vStride = 1,
                unsigned slotStride = 0, unsigned slotOffset = 0)
     { resolve(); return mIsFp3 ? mF3->Eval4(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset) : (mFp2() ? mF2->Eval4(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset) : mLegacy->Eval4(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset)); }
+
+    // Batched evaluation honoring the per-script batch mode
+    // ("Eval2": true -> Eval2; default Eval4).
+    Cplx EvalBatch(const Cplx* Vars, unsigned Nbvar, Cplx* results,
+                   unsigned NbStack, int position = -1, unsigned vStride = 1,
+                   unsigned slotStride = 0, unsigned slotOffset = 0)
+    { return fp2switch::useEval2()
+               ? Eval2(Vars, Nbvar, results, NbStack, position, vStride,
+                       slotStride, slotOffset)
+               : Eval4(Vars, Nbvar, results, NbStack, position, vStride,
+                       slotStride, slotOffset); }
 
     void AllocateStackMemory(unsigned nbStack, int nbvar = 0)
     { resolve();
