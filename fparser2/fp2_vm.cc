@@ -278,7 +278,9 @@ T fp2RunVM(ParserData<T>& d, const T* vars, unsigned nbVar, T* results,
            unsigned slotOffset, bool divergence,
            const std::vector<int>* colMap,
            const int* scolsPtr, int scolsOff, Fp2Arena<T>& arena,
-           const Fp2Resume<T>* resume)
+           const Fp2Resume<T>* resume,
+           const std::vector<unsigned char>* inheritFrozen,
+           unsigned inheritBase)
 {
     if (d.parseErrorType != FP_NO_ERROR) return (T)0;
     if (nbStack == 0) return (T)6;
@@ -307,6 +309,33 @@ T fp2RunVM(ParserData<T>& d, const T* vars, unsigned nbVar, T* results,
     T* peelVal = divergence ? arena.allocFast(nbStack) : nullptr;
     std::vector<unsigned char> peeled;
     if (divergence) peeled.assign(nbStack, 0);
+
+    // Authoritative slot snapshots for TOP-PASS peeled columns. After a
+    // peel sub-run returns, every later slot write for those columns comes
+    // from the wrong branch path (the inert TRUE continuation, trampoline
+    // frames, unguarded sub-calls), so the values the sub-run left are by
+    // definition the final scalar state. Snapshot them at dispatch time
+    // and restore at run end, so get() reads after the run (e.g. the
+    // caller's expression reading get(4..8) after SOLVE returned) observe
+    // exactly the scalar evaluation's slot state.
+    std::vector<int> snapCols;
+    std::vector<T> snapVals;
+    const unsigned snapN = divergence ? (unsigned)(slotCount / SStride) + 1u
+                                      : 0u;
+
+    // Inherited frozen columns (slot-write-guard set), absolute-indexed
+    // in THIS run's coordinates: columns whose slot rows are owned by an
+    // outer dispatch. PCALL subs skip slot writes for frozen columns so
+    // inert continuations cannot clobber authoritative slot state.
+    std::vector<unsigned char> frozenOwn;
+    if (inheritFrozen)
+    {
+        const size_t fsrc = inheritFrozen->size();
+        frozenOwn.assign(nbStack, 0);
+        for (unsigned i = 0; i < nbStack; ++i)
+            if ((size_t)inheritBase + i < fsrc)
+                frozenOwn[i] = (*inheritFrozen)[inheritBase + i];
+    }
 
     const Fp2Instr* code = prog.code.data();
     const unsigned codeSize = (unsigned)prog.code.size();
@@ -365,7 +394,20 @@ T fp2RunVM(ParserData<T>& d, const T* vars, unsigned nbVar, T* results,
                            const T* frVars; unsigned frNbVar, frVStride;
                            const int* frVcolPtr;
                            std::vector<unsigned char> peeled;  // per-frame
+                           // Authoritative slot rows of this pass's
+                           // dispatched columns, captured right after
+                           // each dispatch sub-run returns. The pass's
+                           // inert continuation (and any frames it pushes)
+                           // may clobber those rows with wrong-path
+                           // writes; the hand-off restores the captured
+                           // values so the parent's legitimate continuation
+                           // reads the scalar path's slot state.
+                           std::vector<int> authCols;
+                           std::vector<T> authVals;
                            T* peelVal; };
+        // The current pass's frozen set (absolute-indexed): the top pass
+        // uses the run-level set; a trampoline frame uses that frame's set
+        // (seeded from the parent pass at push time).
         std::vector<EvalFrame> frames;
         // Operand-stack block free list: a trampoline level's block is
         // recycled once its frame hands its result to the parent, so the
@@ -565,7 +607,13 @@ T fp2RunVM(ParserData<T>& d, const T* vars, unsigned nbVar, T* results,
                                                 : frames.back().peelVal;
 
                 std::vector<int> peelPos;   // ABSOLUTE parent columns
-                // actPeeled may still be empty (lazy per-frame sets)
+                // Columns peeled earlier IN THIS PASS are excluded: their
+                // authoritative values are already recorded (peelVal), and
+                // a re-dispatch would resume the ELSE branch from THEN-
+                // path operand rows — corrupting the sub-run's inputs.
+                // (This exclusion is REQUIRED for value integrity: a
+                // re-dispatched column would mix wrong-path operand state
+                // into its authoritative sub-run.)
                 for (unsigned e = 0; e < tn; ++e)
                     if ((actPeeled.empty() || !actPeeled[base + e])
                         && !f2_truth(top[e]))
@@ -596,8 +644,57 @@ T fp2RunVM(ParserData<T>& d, const T* vars, unsigned nbVar, T* results,
                     }
                     for (size_t j = 0; j < peelPos.size(); ++j)
                     {
+                        // Frame-level dispatch: capture the sub-run's
+                        // authoritative slot rows for this column now
+                        // (before any inert continuation clobbers them);
+                        // the frame's hand-off restores them.
+                        if (!frames.empty())
+                        {
+                            EvalFrame& F = frames.back();
+                            F.authCols.push_back(peelPos[j]);
+                            for (unsigned q = 0; q < snapN; ++q)
+                            {
+                                const long idx = (long)q * (long)SStride
+                                               + (long)SlotBase + (long)peelPos[j];
+                                F.authVals.push_back(
+                                    (idx >= 0 && idx < (long)slotCount)
+                                        ? (*slots)[(size_t)idx] : (T)0);
+                            }
+                        }
                         actPeeled[peelPos[j]] = 1;
                         actPeelVal[peelPos[j]] = segRes[j];
+                    }
+                    // Snapshot the authoritative slot rows the sub-run
+                    // just left. Top-pass dispatches always snapshot:
+                    // their operand rows are path-consistent. Frame-pass
+                    // dispatches snapshot only columns the TOP pass has
+                    // not already dispatched: a frame re-dispatching a
+                    // top-pass-peeled column rides inert garbage rows
+                    // (its result goes to the frame hand-off, never to
+                    // the final results), and snapshotting it would let
+                    // that garbage override the authoritative values at
+                    // the run-end restore. Restore order is push order
+                    // (last wins): a later legitimate dispatch of the
+                    // same column — e.g. a top-pass peel after a frame
+                    // hand-off — supersede earlier snapshots correctly.
+                    {
+                        T* sd = slots->data();
+                        for (size_t j = 0; j < peelPos.size(); ++j)
+                        {
+                            const int k = peelPos[j];
+                            if (!frames.empty()) continue;   // frame-pass
+                            // peels: post-hand-off parent writes are
+                            // legitimate scalar writes — no snapshot
+                            snapCols.push_back(k);
+                            for (unsigned q = 0; q < snapN; ++q)
+                            {
+                                const long idx = (long)q * (long)SStride
+                                               + (long)SlotBase + (long)k;
+                                snapVals.push_back(
+                                    (idx >= 0 && idx < (long)slotCount)
+                                        ? sd[idx] : T());
+                            }
+                        }
                     }
                 }
                 --SP;   // continue down the TRUE branch (fall through)
@@ -656,9 +753,38 @@ T fp2RunVM(ParserData<T>& d, const T* vars, unsigned nbVar, T* results,
                 T* subRes = stack + (size_t)baseSlot * tn;
                 const T* subVars = subRes;
                 sub.evalErrorType = 0;
+                // Pass the current pass's guard set down: the sub's
+                // columns j map to parent columns base+j (identity slot
+                // mapping for sub-calls), and the sub skips slot writes
+                // for frozen columns — their slot rows are owned by the
+                // outer dispatch. The typed null cast is required: a bare
+                // nullptr at the Fp2Resume<T>* position defeats template
+                // argument deduction in this context.
+                std::vector<unsigned char> pcMerged;   // union, parent coords
+                const std::vector<unsigned char>* pcFroz = nullptr;
+                if (divergence)
+                {
+                    const std::vector<unsigned char>* ownG = nullptr;
+                    if (frames.empty())
+                    { if (!peeled.empty()) ownG = &peeled; }
+                    else if (!frames.back().peeled.empty())
+                        ownG = &frames.back().peeled;
+                    if (ownG && !frozenOwn.empty())
+                    {
+                        pcMerged.assign(nbStack, 0);
+                        for (unsigned j = 0; j < tn; ++j)
+                            pcMerged[base + j] =
+                                ((*ownG)[base + j] || frozenOwn[base + j]) ? 1 : 0;
+                        pcFroz = &pcMerged;
+                    }
+                    else if (ownG) pcFroz = ownG;
+                    else if (!frozenOwn.empty()) pcFroz = &frozenOwn;
+                }
                 T st = fp2RunVM(sub, subVars, 1, subRes, tn, tn,
                                 SStride, SlotBase, divergence,
-                                colMap, scolTile, soffTile, arena);
+                                colMap, scolTile, soffTile, arena,
+                                static_cast<const Fp2Resume<T>*>(nullptr),
+                                pcFroz, base);
                 if (st == (T)5) { err = IF_FUNCT_ERROR; errRet = (T)5; break; }
                 if (st == (T)7) { err = VAR_OVERFLOW;   errRet = (T)7; break; }
                 if (st != (T)6) { err = fp2StatusInt(st); errRet = st; break; }
@@ -697,6 +823,25 @@ T fp2RunVM(ParserData<T>& d, const T* vars, unsigned nbVar, T* results,
                 // across the column loop (a vector<T>* would be reloaded
                 // per column because the loop's stores may alias it).
                 T* slotData = slots->data();
+                // Peeled-column write guard: a column peeled by an earlier
+                // if() in this pass already has its authoritative slot state
+                // (written by the peel sub-run, which computed its exact
+                // branch path). The pass continues down the TRUE branch for
+                // those columns as inert data; skipping their slot writes
+                // keeps the common inert-continuation case clean. (Later
+                // wrong-path writers — trampoline frames, unguarded sub-
+                // calls — are covered by the run-end slot restore.) The
+                // active set is the pass's: the top pass uses the run-level
+                // set, a trampoline frame uses that frame's set.
+                const std::vector<unsigned char>* peelGuard = nullptr;
+                if (divergence)
+                {
+                    if (frames.empty())
+                    { if (!peeled.empty()) peelGuard = &peeled; }
+                    else if (!frames.back().peeled.empty())
+                        peelGuard = &frames.back().peeled;
+                }
+                const bool frozenCol = !frozenOwn.empty();
                 const T* idxCol = (in.op == OP_PSH) ? top - tn : top;
                 for (unsigned e = 0; e < tn; ++e)
                 {
@@ -718,7 +863,13 @@ T fp2RunVM(ParserData<T>& d, const T* vars, unsigned nbVar, T* results,
                     if constexpr (Fp2IsComplex<T>::value) si = (size_t)std::abs(stt);
                     else                                  si = (size_t)std::fabs((double)stt);
                     if (in.op == OP_GET) top[e] = slotData[si];
-                    else { slotData[si] = top[e]; (top - tn)[e] = (T)1; }
+                    else
+                    {
+                        if ((!peelGuard || !(*peelGuard)[base + e])
+                            && !(frozenCol && frozenOwn[base + e]))
+                        slotData[si] = top[e];
+                        (top - tn)[e] = (T)1;
+                    }
                 }
                 if (err) break;
                 if (in.op == OP_PSH) --SP;   // collapse [index, value] -> 1
@@ -884,13 +1035,34 @@ T fp2RunVM(ParserData<T>& d, const T* vars, unsigned nbVar, T* results,
                     fr.stk[(size_t)fr.targetSP * tn + e] =
                         stack[(size_t)SP * tn + e];
             else
+            {
                 // This pass peeled columns internally: its peeled columns'
                 // values are the sub-run results (complete up to this pass's
-                // end); the parent continues with them.
+                // end); the parent continues with them. The per-frame sets
+                // are ABSOLUTE-column sized — index them with the tile
+                // base (e is tile-local; the old local indexing read
+                // ANOTHER tile's peel marks/values for base>0 tiles and
+                // cross-corrupted the hand-off).
                 for (unsigned e = 0; e < tn; ++e)
                     fr.stk[(size_t)fr.targetSP * tn + e] =
-                        fr.peeled[e] ? fr.peelVal[e]
-                                     : stack[(size_t)SP * tn + e];
+                        fr.peeled[base + e] ? fr.peelVal[base + e]
+                                            : stack[(size_t)SP * tn + e];
+                // Restore the dispatched columns' authoritative slot rows:
+                // the inert continuation (and any frames it pushed) may
+                // have clobbered them with wrong-path writes; the parent's
+                // post-eval continuation legitimately reads them.
+                for (size_t a = 0; a < fr.authCols.size(); ++a)
+                {
+                    const long cIdx = (long)fr.authCols[a];
+                    for (unsigned q = 0; q < snapN; ++q)
+                    {
+                        const long idx = (long)q * (long)SStride
+                                       + (long)SlotBase + cIdx;
+                        if (idx >= 0 && idx < (long)slotCount)
+                            (*slots)[(size_t)idx] = fr.authVals[a * snapN + q];
+                    }
+                }
+            }
             stackFree.push_back(stack);   // the child's block is done
             stack = fr.stk; vars = fr.frVars; nbVar = fr.frNbVar;
             vStride = fr.frVStride; vcolPtr = fr.frVcolPtr;
@@ -915,6 +1087,23 @@ T fp2RunVM(ParserData<T>& d, const T* vars, unsigned nbVar, T* results,
             results[k] = finalVals[k];
             if (divergence && peeled[k]) results[k] = peelVal[k];
         }
+    // Restore the authoritative slot rows for top-pass peeled columns
+    // (snapshots taken at dispatch time — see the declaration above).
+    if (!snapCols.empty())
+    {
+        T* sd = slots->data();
+        for (size_t i = 0; i < snapCols.size(); ++i)
+        {
+            const int k = snapCols[i];
+            const T* src = &snapVals[i * snapN];
+            for (unsigned q = 0; q < snapN; ++q)
+            {
+                const long idx = (long)q * (long)SStride
+                               + (long)SlotBase + (long)k;
+                if (idx >= 0 && idx < (long)slotCount) sd[idx] = src[q];
+            }
+        }
+    }
     return (T)6;
 }
 
@@ -928,11 +1117,12 @@ template void fp2CompileProgram<std::complex<double> >(
 template double fp2RunVM<double>(ParserData<double>&, const double*, unsigned,
     double*, unsigned, unsigned, unsigned, unsigned, bool,
     const std::vector<int>*, const int*, int, Fp2Arena<double>&,
-    const Fp2Resume<double>*);
+    const Fp2Resume<double>*, const std::vector<unsigned char>*, unsigned);
 template std::complex<double> fp2RunVM<std::complex<double> >(
     ParserData<std::complex<double> >&, const std::complex<double>*, unsigned,
     std::complex<double>*, unsigned, unsigned, unsigned, unsigned, bool,
     const std::vector<int>*, const int*, int,
-    Fp2Arena<std::complex<double> >&, const Fp2Resume<std::complex<double> >*);
+    Fp2Arena<std::complex<double> >&, const Fp2Resume<std::complex<double> >*,
+    const std::vector<unsigned char>*, unsigned);
 
 } // namespace fp2

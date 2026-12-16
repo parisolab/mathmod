@@ -24,6 +24,7 @@
 
 #include "../fparser/fparser.hh"
 #include "fp2.h"
+#include "../fparser3/fp3.h"
 
 #include <complex>
 #include <string>
@@ -31,10 +32,19 @@
 
 namespace fp2switch
 {
-    // Global per-script engine selection. Written on the main thread while
-    // ingesting a script; read ( lazily ) by parsers. Default: legacy.
-    inline bool& enabled() { static bool v = false; return v; }
-    inline void setEnabled(bool on) { enabled() = on; }
+    // Engine codes for the global per-script selection. Written on the
+    // main thread while ingesting a script; read ( lazily ) by parsers.
+    // Default: legacy.
+    enum EngineCode { ENG_LEGACY = 0, ENG_FP2 = 1, ENG_FP3 = 2 };
+
+    inline int& engineCode() { static int v = (int)ENG_LEGACY; return v; }
+    inline void setEngine(int code) { engineCode() = code; }
+    inline int engine() { return engineCode(); }
+
+    // Backwards-compatible boolean API: enabled()==true selects fparser2
+    // (the historical meaning of the script "FP2" key).
+    inline bool enabled() { return engineCode() != (int)ENG_LEGACY; }
+    inline void setEnabled(bool on) { setEngine(on ? (int)ENG_FP2 : (int)ENG_LEGACY); }
     inline bool isEnabled() { return enabled(); }
 }
 
@@ -45,10 +55,10 @@ class MPParser
 {
 public:
     MPParser()
-        : mResolved(false), mLegacy(nullptr), mF2(nullptr) {}
+        : mResolved(false), mLegacy(nullptr), mF2(nullptr), mF3(nullptr) {}
 
     MPParser(const MPParser& o)
-        : mResolved(false), mLegacy(nullptr), mF2(nullptr)
+        : mResolved(false), mLegacy(nullptr), mF2(nullptr), mF3(nullptr)
     {
         if (o.mResolved) { resolve(); copyFrom(o); }
     }
@@ -59,6 +69,7 @@ public:
         {
             release();
             mResolved = false; mLegacy = nullptr; mF2 = nullptr;
+            mF3 = nullptr;
             if (o.mResolved) { resolve(); copyFrom(o); }
         }
         return *this;
@@ -68,66 +79,58 @@ public:
 
     int Parse(const char* function, const std::string& vars,
               bool useDegrees = false)
-    { resolve(); return mFp2() ? mF2->Parse(function, vars, useDegrees)
-                               : mLegacy->Parse(function, vars, useDegrees); }
+    { resolve(); return mIsFp3 ? mF3->Parse(function, vars, useDegrees) : (mFp2() ? mF2->Parse(function, vars, useDegrees) : mLegacy->Parse(function, vars, useDegrees)); }
 
     int Parse(const std::string& function, const std::string& vars,
               bool useDegrees = false)
-    { resolve(); return mFp2() ? mF2->Parse(function, vars, useDegrees)
-                               : mLegacy->Parse(function, vars, useDegrees); }
+    { resolve(); return mIsFp3 ? mF3->Parse(function, vars, useDegrees) : (mFp2() ? mF2->Parse(function, vars, useDegrees) : mLegacy->Parse(function, vars, useDegrees)); }
 
     bool AddConstant(const std::string& name, double value)
-    { resolve(); return mFp2() ? mF2->AddConstant(name, value)
-                               : mLegacy->AddConstant(name, value); }
+    { resolve(); return mIsFp3 ? mF3->AddConstant(name, value) : (mFp2() ? mF2->AddConstant(name, value) : mLegacy->AddConstant(name, value)); }
 
     bool AddUnit(const std::string& name, double value)
-    { resolve(); return mFp2() ? mF2->AddUnit(name, value)
-                               : mLegacy->AddUnit(name, value); }
+    { resolve(); return mIsFp3 ? mF3->AddUnit(name, value) : (mFp2() ? mF2->AddUnit(name, value) : mLegacy->AddUnit(name, value)); }
 
     bool AddFunction(const std::string& name,
                      FunctionParser::FunctionPtr fn, unsigned paramsAmount)
-    { resolve(); return mFp2() ? mF2->AddFunction(name, fn, paramsAmount)
-                               : mLegacy->AddFunction(name, fn, paramsAmount); }
+    { resolve(); return mIsFp3 ? mF3->AddFunction(name, fn, paramsAmount) : (mFp2() ? mF2->AddFunction(name, fn, paramsAmount) : mLegacy->AddFunction(name, fn, paramsAmount)); }
 
     bool AddFunction(const std::string& name, MPParser& sub)
     {
         resolve(); sub.resolve();
-        if (mFp2() != sub.mFp2()) return false;   // no cross-engine linking
-        return mFp2() ? mF2->AddFunction(name, *sub.mF2)
-                      : mLegacy->AddFunction(name, *sub.mLegacy);
+        if (engineOf() != sub.engineOf()) return false;  // no cross-engine linking
+        return mIsFp3 ? mF3->AddFunction(name, *sub.mF3)
+                      : (mFp2() ? mF2->AddFunction(name, *sub.mF2)
+                                : mLegacy->AddFunction(name, *sub.mLegacy));
     }
 
     double Eval(const double* vars)
-    { resolve(); return mFp2() ? mF2->Eval(vars) : mLegacy->Eval(vars); }
+    { resolve(); return mIsFp3 ? mF3->Eval(vars) : (mFp2() ? mF2->Eval(vars) : mLegacy->Eval(vars)); }
 
     double Eval2(const double* Vars, unsigned Nbvar, double* results,
                  unsigned NbStack, int position = -1, unsigned vStride = 1,
                  unsigned slotStride = 0, unsigned slotOffset = 0)
-    { resolve(); return mFp2() ? mF2->Eval2(Vars, Nbvar, results, NbStack,
-                                            position, vStride, slotStride, slotOffset)
-                               : mLegacy->Eval2(Vars, Nbvar, results, NbStack,
-                                                position, vStride, slotStride, slotOffset); }
+    { resolve(); return mIsFp3 ? mF3->Eval2(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset) : (mFp2() ? mF2->Eval2(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset) : mLegacy->Eval2(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset)); }
 
     double Eval4(const double* Vars, unsigned Nbvar, double* results,
                  unsigned NbStack, int position = -1, unsigned vStride = 1,
                  unsigned slotStride = 0, unsigned slotOffset = 0)
-    { resolve(); return mFp2() ? mF2->Eval4(Vars, Nbvar, results, NbStack,
-                                            position, vStride, slotStride, slotOffset)
-                               : mLegacy->Eval4(Vars, Nbvar, results, NbStack,
-                                                position, vStride, slotStride, slotOffset); }
+    { resolve(); return mIsFp3 ? mF3->Eval4(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset) : (mFp2() ? mF2->Eval4(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset) : mLegacy->Eval4(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset)); }
 
     void AllocateStackMemory(unsigned nbStack, int nbvar = 0)
     { resolve();
-      if (mFp2()) mF2->AllocateStackMemory(nbStack, nbvar);
-      else        mLegacy->AllocateStackMemory(nbStack, nbvar); }
+      if (mIsFp3) mF3->AllocateStackMemory(nbStack, nbvar);
+      else if (mFp2()) mF2->AllocateStackMemory(nbStack, nbvar);
+      else mLegacy->AllocateStackMemory(nbStack, nbvar); }
 
     void SetSharedStackSave(std::vector<double>* slotStore)
     { resolve();
-      if (mFp2()) mF2->SetSharedStackSave(slotStore);
-      else        mLegacy->SetSharedStackSave(slotStore); }
+      if (mIsFp3) mF3->SetSharedStackSave(slotStore);
+      else if (mFp2()) mF2->SetSharedStackSave(slotStore);
+      else mLegacy->SetSharedStackSave(slotStore); }
 
     int EvalError() const
-    { resolve(); return mFp2() ? mF2->EvalError() : mLegacy->EvalError(); }
+    { resolve(); return mIsFp3 ? mF3->EvalError() : (mFp2() ? mF2->EvalError() : mLegacy->EvalError()); }
 
     // Legacy enum type preserved (values identical in both engines).
     FunctionParser::ParseErrorType GetParseErrorType() const
@@ -136,18 +139,25 @@ public:
                  mFp2() ? mF2->GetParseErrorType() : mLegacy->GetParseErrorType()); }
 
     const char* ErrorMsg() const
-    { resolve(); return mFp2() ? mF2->ErrorMsg() : mLegacy->ErrorMsg(); }
+    { resolve(); return mIsFp3 ? mF3->ErrorMsg() : (mFp2() ? mF2->ErrorMsg() : mLegacy->ErrorMsg()); }
 
 private:
     bool mFp2() const { return mIsFp2; }
+    int engineOf() const
+    { return mIsFp3 ? (int)fp2switch::ENG_FP3
+                    : (mIsFp2 ? (int)fp2switch::ENG_FP2
+                              : (int)fp2switch::ENG_LEGACY); }
 
     void resolve() const
     {
         if (!mResolved)
         {
-            mIsFp2 = fp2switch::isEnabled();
-            if (mIsFp2) mF2   = new fp2::Parser<double>();
-            else        mLegacy = new FunctionParser();
+            const int eng = fp2switch::engine();
+            mIsFp2 = (eng == fp2switch::ENG_FP2);
+            mIsFp3 = (eng == fp2switch::ENG_FP3);
+            if (mIsFp2)      mF2     = new fp2::Parser<double>();
+            else if (mIsFp3) mF3     = new fp3::Parser<double>();
+            else             mLegacy = new FunctionParser();
             mResolved = true;
         }
     }
@@ -156,19 +166,23 @@ private:
     {
         delete mLegacy; mLegacy = nullptr;
         delete mF2;     mF2 = nullptr;
+        delete mF3;     mF3 = nullptr;
         mResolved = false;
     }
 
     void copyFrom(const MPParser& o) const
     {
-        if (mIsFp2) mF2 = new fp2::Parser<double>(*o.mF2);
-        else        mLegacy = new FunctionParser(*o.mLegacy);
+        if (mIsFp2)      mF2     = new fp2::Parser<double>(*o.mF2);
+        else if (mIsFp3) mF3     = new fp3::Parser<double>(*o.mF3);
+        else             mLegacy = new FunctionParser(*o.mLegacy);
     }
 
     mutable bool mResolved;
     mutable bool mIsFp2 = false;
+    mutable bool mIsFp3 = false;
     mutable FunctionParser* mLegacy;
     mutable fp2::Parser<double>* mF2;
+    mutable fp3::Parser<double>* mF3;
 };
 
 // ---------------------------------------------------------------------------
@@ -180,10 +194,10 @@ public:
     typedef std::complex<double> Cplx;
 
     MPParserC()
-        : mResolved(false), mLegacy(nullptr), mF2(nullptr) {}
+        : mResolved(false), mLegacy(nullptr), mF2(nullptr), mF3(nullptr) {}
 
     MPParserC(const MPParserC& o)
-        : mResolved(false), mLegacy(nullptr), mF2(nullptr)
+        : mResolved(false), mLegacy(nullptr), mF2(nullptr), mF3(nullptr)
     {
         if (o.mResolved) { resolve(); copyFrom(o); }
     }
@@ -194,6 +208,7 @@ public:
         {
             release();
             mResolved = false; mLegacy = nullptr; mF2 = nullptr;
+            mF3 = nullptr;
             if (o.mResolved) { resolve(); copyFrom(o); }
         }
         return *this;
@@ -203,69 +218,61 @@ public:
 
     int Parse(const char* function, const std::string& vars,
               bool useDegrees = false)
-    { resolve(); return mFp2() ? mF2->Parse(function, vars, useDegrees)
-                               : mLegacy->Parse(function, vars, useDegrees); }
+    { resolve(); return mIsFp3 ? mF3->Parse(function, vars, useDegrees) : (mFp2() ? mF2->Parse(function, vars, useDegrees) : mLegacy->Parse(function, vars, useDegrees)); }
 
     int Parse(const std::string& function, const std::string& vars,
               bool useDegrees = false)
-    { resolve(); return mFp2() ? mF2->Parse(function, vars, useDegrees)
-                               : mLegacy->Parse(function, vars, useDegrees); }
+    { resolve(); return mIsFp3 ? mF3->Parse(function, vars, useDegrees) : (mFp2() ? mF2->Parse(function, vars, useDegrees) : mLegacy->Parse(function, vars, useDegrees)); }
 
     bool AddConstant(const std::string& name, double value)
-    { resolve(); return mFp2() ? mF2->AddConstant(name, Cplx(value))
-                               : mLegacy->AddConstant(name, Cplx(value)); }
+    { resolve(); return mIsFp3 ? mF3->AddConstant(name, Cplx(value)) : (mFp2() ? mF2->AddConstant(name, Cplx(value)) : mLegacy->AddConstant(name, Cplx(value))); }
 
     bool AddUnit(const std::string& name, double value)
-    { resolve(); return mFp2() ? mF2->AddUnit(name, Cplx(value))
-                               : mLegacy->AddUnit(name, Cplx(value)); }
+    { resolve(); return mIsFp3 ? mF3->AddUnit(name, Cplx(value)) : (mFp2() ? mF2->AddUnit(name, Cplx(value)) : mLegacy->AddUnit(name, Cplx(value))); }
 
     bool AddFunction(const std::string& name,
                      FunctionParser_cd::FunctionPtr fn, unsigned paramsAmount)
-    { resolve(); return mFp2() ? mF2->AddFunction(name, fn, paramsAmount)
-                               : mLegacy->AddFunction(name, fn, paramsAmount); }
+    { resolve(); return mIsFp3 ? mF3->AddFunction(name, fn, paramsAmount) : (mFp2() ? mF2->AddFunction(name, fn, paramsAmount) : mLegacy->AddFunction(name, fn, paramsAmount)); }
 
     bool AddFunction(const std::string& name, MPParserC& sub)
     {
         resolve(); sub.resolve();
-        if (mFp2() != sub.mFp2()) return false;   // no cross-engine linking
-        return mFp2() ? mF2->AddFunction(name, *sub.mF2)
-                      : mLegacy->AddFunction(name, *sub.mLegacy);
+        if (engineOf() != sub.engineOf()) return false;  // no cross-engine linking
+        return mIsFp3 ? mF3->AddFunction(name, *sub.mF3)
+                      : (mFp2() ? mF2->AddFunction(name, *sub.mF2)
+                                : mLegacy->AddFunction(name, *sub.mLegacy));
     }
 
     Cplx Eval(const Cplx* vars)
-    { resolve(); return mFp2() ? mF2->Eval(vars) : mLegacy->Eval(vars); }
+    { resolve(); return mIsFp3 ? mF3->Eval(vars) : (mFp2() ? mF2->Eval(vars) : mLegacy->Eval(vars)); }
 
     Cplx EvalC(const Cplx* vars)
-    { resolve(); return mFp2() ? mF2->EvalC(vars) : mLegacy->EvalC(vars); }
+    { resolve(); return mIsFp3 ? mF3->EvalC(vars) : (mFp2() ? mF2->EvalC(vars) : mLegacy->EvalC(vars)); }
 
     Cplx Eval2(const Cplx* Vars, unsigned Nbvar, Cplx* results,
                unsigned NbStack, int position = -1, unsigned vStride = 1,
                unsigned slotStride = 0, unsigned slotOffset = 0)
-    { resolve(); return mFp2() ? mF2->Eval2(Vars, Nbvar, results, NbStack,
-                                            position, vStride, slotStride, slotOffset)
-                               : mLegacy->Eval2(Vars, Nbvar, results, NbStack,
-                                                position, vStride, slotStride, slotOffset); }
+    { resolve(); return mIsFp3 ? mF3->Eval2(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset) : (mFp2() ? mF2->Eval2(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset) : mLegacy->Eval2(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset)); }
 
     Cplx Eval4(const Cplx* Vars, unsigned Nbvar, Cplx* results,
                unsigned NbStack, int position = -1, unsigned vStride = 1,
                unsigned slotStride = 0, unsigned slotOffset = 0)
-    { resolve(); return mFp2() ? mF2->Eval4(Vars, Nbvar, results, NbStack,
-                                            position, vStride, slotStride, slotOffset)
-                               : mLegacy->Eval4(Vars, Nbvar, results, NbStack,
-                                                position, vStride, slotStride, slotOffset); }
+    { resolve(); return mIsFp3 ? mF3->Eval4(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset) : (mFp2() ? mF2->Eval4(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset) : mLegacy->Eval4(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset)); }
 
     void AllocateStackMemory(unsigned nbStack, int nbvar = 0)
     { resolve();
-      if (mFp2()) mF2->AllocateStackMemory(nbStack, nbvar);
-      else        mLegacy->AllocateStackMemory(nbStack, nbvar); }
+      if (mIsFp3) mF3->AllocateStackMemory(nbStack, nbvar);
+      else if (mFp2()) mF2->AllocateStackMemory(nbStack, nbvar);
+      else mLegacy->AllocateStackMemory(nbStack, nbvar); }
 
     void SetSharedStackSave(std::vector<Cplx>* slotStore)
     { resolve();
-      if (mFp2()) mF2->SetSharedStackSave(slotStore);
-      else        mLegacy->SetSharedStackSave(slotStore); }
+      if (mIsFp3) mF3->SetSharedStackSave(slotStore);
+      else if (mFp2()) mF2->SetSharedStackSave(slotStore);
+      else mLegacy->SetSharedStackSave(slotStore); }
 
     int EvalError() const
-    { resolve(); return mFp2() ? mF2->EvalError() : mLegacy->EvalError(); }
+    { resolve(); return mIsFp3 ? mF3->EvalError() : (mFp2() ? mF2->EvalError() : mLegacy->EvalError()); }
 
     FunctionParser::ParseErrorType GetParseErrorType() const
     { resolve();
@@ -273,18 +280,25 @@ public:
                  mFp2() ? mF2->GetParseErrorType() : mLegacy->GetParseErrorType()); }
 
     const char* ErrorMsg() const
-    { resolve(); return mFp2() ? mF2->ErrorMsg() : mLegacy->ErrorMsg(); }
+    { resolve(); return mIsFp3 ? mF3->ErrorMsg() : (mFp2() ? mF2->ErrorMsg() : mLegacy->ErrorMsg()); }
 
 private:
     bool mFp2() const { return mIsFp2; }
+    int engineOf() const
+    { return mIsFp3 ? (int)fp2switch::ENG_FP3
+                    : (mIsFp2 ? (int)fp2switch::ENG_FP2
+                              : (int)fp2switch::ENG_LEGACY); }
 
     void resolve() const
     {
         if (!mResolved)
         {
-            mIsFp2 = fp2switch::isEnabled();
-            if (mIsFp2) mF2   = new fp2::Parser<Cplx>();
-            else        mLegacy = new FunctionParser_cd();
+            const int eng = fp2switch::engine();
+            mIsFp2 = (eng == fp2switch::ENG_FP2);
+            mIsFp3 = (eng == fp2switch::ENG_FP3);
+            if (mIsFp2)      mF2     = new fp2::Parser<Cplx>();
+            else if (mIsFp3) mF3     = new fp3::Parser<Cplx>();
+            else             mLegacy = new FunctionParser_cd();
             mResolved = true;
         }
     }
@@ -293,19 +307,23 @@ private:
     {
         delete mLegacy; mLegacy = nullptr;
         delete mF2;     mF2 = nullptr;
+        delete mF3;     mF3 = nullptr;
         mResolved = false;
     }
 
     void copyFrom(const MPParserC& o) const
     {
-        if (mIsFp2) mF2 = new fp2::Parser<Cplx>(*o.mF2);
-        else        mLegacy = new FunctionParser_cd(*o.mLegacy);
+        if (mIsFp2)      mF2     = new fp2::Parser<Cplx>(*o.mF2);
+        else if (mIsFp3) mF3     = new fp3::Parser<Cplx>(*o.mF3);
+        else             mLegacy = new FunctionParser_cd(*o.mLegacy);
     }
 
     mutable bool mResolved;
     mutable bool mIsFp2 = false;
+    mutable bool mIsFp3 = false;
     mutable FunctionParser_cd* mLegacy;
     mutable fp2::Parser<Cplx>* mF2;
+    mutable fp3::Parser<Cplx>* mF3;
 };
 
 #endif // FP2_BRIDGE_H

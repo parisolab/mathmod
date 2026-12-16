@@ -1685,6 +1685,8 @@ struct PerfPipeline
     vector<double> bx;        // per-component box: bx[c*6 + {Xmin,Xmax,Ymin,Ymax,Zmin,Zmax}]
     unsigned nbvar = 0, ncomp = 0, nf = 0;
     vector<unsigned> grid;    // per-component GridVal
+    vector<std::pair<std::string,double> > consts;   // resolved consts+sliders
+    vector<std::string> fnames;                      // Funct names (parse order)
 };
 
 // Build the fp2 pipeline exactly like the app (consts + sliders + Funct
@@ -1759,12 +1761,15 @@ static bool buildIsoFp2(const JV* iso, const JV* models, PerfPipeline& P)
                 }
         }
         sliders.push_back({"CutWidth" + std::to_string(opIdx), 60.0});
+        for (auto& kv : consts) P.consts.push_back(kv);
+        for (auto& kv : sliders) P.consts.push_back(kv);
     }
 
     // --- Funct sub-parsers + per-component Fxyz ---
     vector<string> fnames, fexprs;
     splitFunct(stripSpace(joinSemi(iso->find("Funct"))), fnames, fexprs);
     P.nf = (unsigned)fnames.size();
+    P.fnames = fnames;
     const JV* fxyzArr = iso->find("Fxyz");
     if (!fxyzArr) { printf("no Fxyz\n"); return false; }
     P.ncomp = (unsigned)fxyzArr->arr.size();
@@ -1997,6 +2002,496 @@ static void perfModel(const JV* iso, const JV* models, const char* name)
            "values): scalar=%.6g batch=%.6g\n", chkS, chkB);
 }
 
+// ===========================================================================
+// Mode "M": per-model batched-vs-scalar check (FP2_DEBUG_MODEL=Name).
+// Builds the app pipeline (buildIsoFp2), samples a coarse grid per component
+// and compares fp2 scalar Eval() against Eval2/Eval4 at several batch sizes
+// (64 = ray-tracer style, larger = multi-tile Iso3D worker style). This is
+// the regression probe for batched-engine changes on real scripts.
+// ===========================================================================
+static void runModelCheck(const string& path, const string& name)
+{
+    printf("\n========== MODEL CHECK: %s ==========\n", name.c_str());
+    ifstream f(path);
+    if (!f) { printf("cannot open %s\n", path.c_str()); return; }
+    string text((istreambuf_iterator<char>(f)), istreambuf_iterator<char>());
+    f.close();
+    JV root; size_t i = 0;
+    if (!jsonValue(text, i, root) || root.type != JV::OBJ) { printf("parse failed\n"); return; }
+    const JV* models = root.find("MathModels");
+    if (!models || models->type != JV::ARR) { printf("no MathModels\n"); return; }
+    const JV* iso = nullptr;
+    for (size_t mi = 0; mi < models->arr.size(); ++mi)
+    {
+        const JV* cand = models->arr[mi].find("Iso3D");
+        if (!cand) continue;
+        const JV* nm = cand->find("Name");
+        if (nm && jstr(jarrItem(nm, 0)) == name) { iso = cand; break; }
+    }
+    if (!iso) { printf("%s not found\n", name.c_str()); return; }
+
+    PerfPipeline P;
+    if (!buildIsoFp2(iso, models, P)) return;
+    printf("built: nbvar=%u ncomp=%u nf=%u err='%s'\n",
+           P.nbvar, P.ncomp, P.nf, P.mainP[0].ErrorMsg());
+
+    const unsigned NS = 24;                 // samples per axis (coarse)
+    const unsigned batchSizes[] = { 64, 512, 4096 };
+    for (unsigned c = 0; c < P.ncomp; ++c)
+    {
+        const double* B = &P.bx[(size_t)c * 6];
+        vector<double> truth((size_t)NS*NS*NS);
+        {
+            double v[8] = {0,0,0,0,0,0,0,0};
+            size_t k = 0;
+            for (unsigned ik = 0; ik < NS; ++ik)
+            for (unsigned jk = 0; jk < NS; ++jk)
+            for (unsigned ij = 0; ij < NS; ++ij, ++k)
+            {
+                v[0] = B[0] + (B[1]-B[0])*(double)ij/(double)(NS-1);
+                v[1] = B[2] + (B[3]-B[2])*(double)jk/(double)(NS-1);
+                v[2] = B[4] + (B[5]-B[4])*(double)ik/(double)(NS-1);
+                std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                truth[k] = P.mainP[c].Eval(v);
+            }
+        }
+        printf("comp %u: %u pts\n", c, (unsigned)truth.size());
+
+        // --- MODE-N PROBE: tree-walk vs VM(nb=1) bisection over MAXD ---
+        {
+            const char* kMV = "x,y,z,t,i_indx,j_indx,k_indx,max_ijk";
+            for (unsigned maxd = 1; maxd <= 7; ++maxd)
+            {
+                fp2::Parser<double> v;
+                for (auto& kv : P.consts)
+                    if (kv.first != "MAXD") v.AddConstant(kv.first, kv.second);
+                v.AddConstant("MAXD", (double)maxd);
+                for (unsigned fk = 0; fk < P.nf; ++fk)
+                    v.AddFunction(P.fnames[fk], P.fct[fk]);
+                if (v.Parse("SOLVE(x,y,z,0)", kMV) >= 0)
+                { printf("  NPROBE parse fail: %s\n", v.ErrorMsg()); break; }
+                v.AllocateStackMemory(64, (int)P.nbvar);
+                v.SetSharedStackSave(&P.slots);
+                long bad = 0; bool shown = false;
+                long slotBad = 0; unsigned firstSlotK = 0; size_t firstSlotIdx = 0;
+                double twV = 0, vmV = 0;
+                double pv2[8], pr2[1];
+                for (unsigned k = 0; k < truth.size(); ++k)
+                {
+                    unsigned ik = k / ((long)NS*(long)NS);
+                    unsigned jk = (k / (long)NS) % (long)NS;
+                    unsigned ij = k % (long)NS;
+                    pv2[0] = B[0] + (B[1]-B[0])*(double)ij/(double)(NS-1);
+                    pv2[1] = B[2] + (B[3]-B[2])*(double)jk/(double)(NS-1);
+                    pv2[2] = B[4] + (B[5]-B[4])*(double)ik/(double)(NS-1);
+                    for (unsigned q = 3; q < 8; ++q) pv2[q] = 0;
+                    std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                    double sc = v.Eval(pv2);            // tree-walk
+                    vector<double> slotsTw = P.slots;
+                    std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                    double s4 = v.Eval4(pv2, 8, pr2, 1); // VM, single column
+                    if (s4 != 6 || !(pr2[0] == sc))
+                    {
+                        if (!shown) { shown = true;
+                            printf("  NPROBE maxd=%u first bad k=%u scalar=%.6g vm=%.6g st=%g\n",
+                                   maxd, k, sc, pr2[0], s4); }
+                        ++bad;
+                    }
+                    else if (slotsTw.size() == P.slots.size())
+                    {
+                        for (size_t q = 0; q < P.slots.size(); ++q)
+                            if (slotsTw[q] != P.slots[q]) {
+                                if (slotBad == 0) { firstSlotIdx = q; firstSlotK = k;
+                                    twV = slotsTw[q]; vmV = P.slots[q]; }
+                                ++slotBad;
+                                break; }
+                    }
+                }
+                printf("  NPROBE maxd=%u: bad=%ld/%zu slotBad=%ld", maxd, bad, truth.size(), slotBad);
+                if (slotBad > 0)
+                    printf(" firstSlotDiff k=%u idx=%zu tw=%.6g vm=%.6g", firstSlotK, firstSlotIdx, twV, vmV);
+                printf("\n");
+            }
+        }
+
+        // --- PARTPROBE: bisect the composite at nb=1 (tree-walk vs VM) ---
+        {
+            const char* kMV = "x,y,z,t,i_indx,j_indx,k_indx,max_ijk";
+            const char* IFX2 =
+                "if(if(get(7)>0.6,get(6)<0.5,"
+                "if(get(7)>=RMIN,get(6)<=0.15+0.56*(1-exp(-2.5*"
+                "(get(4)*get(4)+get(5)*get(5)))),0)),"
+                "sqrt((x-get(4))*(x-get(4))+(y-get(5))*(y-get(5))"
+                "+(z-get(6))*(z-get(6)))-get(7),0.5)";
+            struct Part { const char* tag; string expr; };
+            vector<Part> parts;
+            parts.push_back({"solve",        "SOLVE(x,y,z,0)"});
+            parts.push_back({"solve*maxc",   "SOLVE(x,y,z,0)*max(sqrt(x*x+y*y+z*z)-(R-0.01),0.5)"});
+            parts.push_back({"solve*max(if)","SOLVE(x,y,z,0)*max(sqrt(x*x+y*y+z*z)-(R-0.01),"
+                                 + string(IFX2) + ")"});
+            for (const Part& Pt : parts)
+            {
+                fp2::Parser<double> v;
+                for (auto& kv : P.consts) v.AddConstant(kv.first, kv.second);
+                for (unsigned fk = 0; fk < P.nf; ++fk)
+                    v.AddFunction(P.fnames[fk], P.fct[fk]);
+                if (v.Parse(Pt.expr.c_str(), kMV) >= 0)
+                { printf("  PARTPROBE %s: parse fail\n", Pt.tag); continue; }
+                v.AllocateStackMemory(64, (int)P.nbvar);
+                v.SetSharedStackSave(&P.slots);
+                long bad = 0; bool shown = false;
+                double pv2[8], pr2[1];
+                for (unsigned k = 0; k < truth.size(); ++k)
+                {
+                    unsigned ik = k / ((long)NS*(long)NS);
+                    unsigned jk = (k / (long)NS) % (long)NS;
+                    unsigned ij = k % (long)NS;
+                    pv2[0] = B[0] + (B[1]-B[0])*(double)ij/(double)(NS-1);
+                    pv2[1] = B[2] + (B[3]-B[2])*(double)jk/(double)(NS-1);
+                    pv2[2] = B[4] + (B[5]-B[4])*(double)ik/(double)(NS-1);
+                    for (unsigned q = 3; q < 8; ++q) pv2[q] = 0;
+                    std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                    double sc = v.Eval(pv2);
+                    std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                    double s4 = v.Eval4(pv2, 8, pr2, 1);
+                    if (s4 != 6 || !(pr2[0] == sc))
+                    {
+                        if (!shown) { shown = true;
+                            printf("  PARTPROBE %s first bad k=%u tw=%.6g vm=%.6g st=%g\n",
+                                   Pt.tag, k, sc, pr2[0], s4); }
+                        ++bad;
+                    }
+                }
+                printf("  PARTPROBE %s: bad=%ld/%zu\n", Pt.tag, bad, truth.size());
+            }
+        }
+
+        // --- CROSSPROBE: P.mainP vs fresh parser, both engines ---
+        {
+            const char* kMV = "x,y,z,t,i_indx,j_indx,k_indx,max_ijk";
+            fp2::Parser<double> v;
+            for (auto& kv : P.consts) v.AddConstant(kv.first, kv.second);
+            for (unsigned fk = 0; fk < P.nf; ++fk)
+                v.AddFunction(P.fnames[fk], P.fct[fk]);
+            const char* expr =
+                "SOLVE(x,y,z,0)*max(sqrt(x*x+y*y+z*z)-(R-0.01),"
+                "if(if(get(7)>0.6,get(6)<0.5,"
+                "if(get(7)>=RMIN,get(6)<=0.15+0.56*(1-exp(-2.5*"
+                "(get(4)*get(4)+get(5)*get(5)))),0)),"
+                "sqrt((x-get(4))*(x-get(4))+(y-get(5))*(y-get(5))"
+                "+(z-get(6))*(z-get(6)))-get(7),0.5))";
+            if (v.Parse(expr, kMV) >= 0) { printf("  CROSSPROBE parse fail\n"); }
+            else {
+                v.AllocateStackMemory(64, (int)P.nbvar);
+                v.SetSharedStackSave(&P.slots);
+                long dTw = 0, dVm = 0; bool shownTw = false, shownVm = false;
+                double pv2[8], prM[1] = {0}, prF[1] = {0};
+                for (unsigned k = 0; k < truth.size(); ++k)
+                {
+                    unsigned ik = k / ((long)NS*(long)NS);
+                    unsigned jk = (k / (long)NS) % (long)NS;
+                    unsigned ij = k % (long)NS;
+                    pv2[0] = B[0] + (B[1]-B[0])*(double)ij/(double)(NS-1);
+                    pv2[1] = B[2] + (B[3]-B[2])*(double)jk/(double)(NS-1);
+                    pv2[2] = B[4] + (B[5]-B[4])*(double)ik/(double)(NS-1);
+                    for (unsigned q = 3; q < 8; ++q) pv2[q] = 0;
+                    std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                    double a = P.mainP[c].Eval(pv2);
+                    std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                    double b = v.Eval(pv2);
+                    std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                    double sm = P.mainP[c].Eval4(pv2, 8, prM, 1); prM[0] = (sm == 6) ? prM[0] : 1e99;
+                    std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                    double sf = v.Eval4(pv2, 8, prF, 1);          prF[0] = (sf == 6) ? prF[0] : 1e99;
+                    if (!(a == b)) { if (!shownTw) { shownTw = true;
+                        printf("  CROSSPROBE k=%u mainTw=%.6g freshTw=%.6g\n", k, a, b); } ++dTw; }
+                    if (!(prM[0] == prF[0])) { if (!shownVm) { shownVm = true;
+                        printf("  CROSSPROBE k=%u mainVm=%.6g(st=%g) freshVm=%.6g(st=%g)\n",
+                               k, prM[0], sm, prF[0], sf); } ++dVm; }
+                }
+                printf("  CROSSPROBE: twDiff=%ld vmDiff=%ld / %zu\n", dTw, dVm, truth.size());
+            }
+        }
+
+        // --- SINGLE-TILE PROBE: composite Eval4 at nb=28 (one tile) ---
+        {
+            const unsigned bs2 = 28;
+            vector<double> vars2((size_t)bs2*8), res2(bs2);
+            long bad = 0;
+            for (long base = 0; base < (long)truth.size(); base += bs2)
+            {
+                unsigned nb = (unsigned)std::min((long)bs2, (long)truth.size() - base);
+                for (unsigned e = 0; e < nb; ++e)
+                {
+                    long k = base + e;
+                    unsigned ik = (unsigned)(k / ((long)NS*(long)NS));
+                    unsigned jk = (unsigned)((k / (long)NS) % (long)NS);
+                    unsigned ij = (unsigned)(k % (long)NS);
+                    vars2[e*8+0] = B[0] + (B[1]-B[0])*(double)ij/(double)(NS-1);
+                    vars2[e*8+1] = B[2] + (B[3]-B[2])*(double)jk/(double)(NS-1);
+                    vars2[e*8+2] = B[4] + (B[5]-B[4])*(double)ik/(double)(NS-1);
+                    vars2[e*8+3]=0; vars2[e*8+4]=0; vars2[e*8+5]=0;
+                    vars2[e*8+6]=0; vars2[e*8+7]=0;
+                }
+                std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                double s4 = P.mainP[c].Eval4(vars2.data(), 8, res2.data(), nb);
+                if (s4 == 6)
+                    for (unsigned e = 0; e < nb; ++e)
+                        if (res2[e] != truth[base+e] &&
+                            fabs(res2[e]-truth[base+e]) > 1e-12*(fabs(truth[base+e])+1))
+                            ++bad;
+            }
+            printf("  SINGLE-TILE PROBE nb=28: bad=%ld/%zu\n", bad, truth.size());
+        }
+
+        // --- PROBE: composite Eval4 with tiny batches vs scalar ---
+        {
+            vector<double> pv(16), pr(2);
+            long tinyBad = 0;
+            for (unsigned k = 0; k < truth.size(); ++k)
+            {
+                unsigned ik = k / ((long)NS*(long)NS);
+                unsigned jk = (k / (long)NS) % (long)NS;
+                unsigned ij = k % (long)NS;
+                pv[0] = B[0] + (B[1]-B[0])*(double)ij/(double)(NS-1);
+                pv[1] = B[2] + (B[3]-B[2])*(double)jk/(double)(NS-1);
+                pv[2] = B[4] + (B[5]-B[4])*(double)ik/(double)(NS-1);
+                for (unsigned q = 3; q < 8; ++q) pv[q] = 0;
+                std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                { double fresh = P.mainP[c].Eval(pv.data());
+                  if (!(fresh == truth[k])) {
+                      static long tb = 0;
+                      if (tb < 4) printf("  TRUTHPROBE k=%u truth=%.6g freshScalar=%.6g\n",
+                                         k, truth[k], fresh);
+                      ++tb; } }
+                std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                double s1 = P.mainP[c].Eval4(pv.data(), 8, pr.data(), 1);
+                double s2 = 6; bool b2 = false; bool has2 = (k + 1 < truth.size());
+                if (has2) {
+                    unsigned k2 = k+1;
+                    unsigned ik2 = k2/((long)NS*(long)NS), jk2=(k2/(long)NS)%(long)NS, ij2=k2%(long)NS;
+                    for (unsigned q = 3; q < 8; ++q) pv[8+q] = 0;
+                    pv[8]  = B[0] + (B[1]-B[0])*(double)ij2/(double)(NS-1);
+                    pv[9]  = B[2] + (B[3]-B[2])*(double)jk2/(double)(NS-1);
+                    pv[10] = B[4] + (B[5]-B[4])*(double)ik2/(double)(NS-1);
+                    s2 = P.mainP[c].Eval4(pv.data(), 8, pr.data(), 2);
+                }
+                bool b1 = (s1 != 6) || !(pr[0] == truth[k]);
+                if (has2) b2 = (s2 != 6) || !(pr[1] == truth[k+1]);
+                if (b1 || b2) {
+                    if (tinyBad < 6) {
+                        printf("  TINYPROBE k=%u st1=%g e4_1=%.6g truth=%.6g",
+                               k, s1, pr[0], truth[k]);
+                        if (has2)
+                            printf(" | st2=%d e4_2=%.6g truth2=%.6g", (int)s2, pr[1], truth[k+1]);
+                        printf("\n");
+                    }
+                    ++tinyBad;
+                }
+            }
+            printf("  TINYPROBE total mismatched (nb=1/2): %ld / %zu\n", tinyBad, truth.size());
+        }
+
+        // --- per-sub-function bisection: scalar vs Eval4 at batch 64 ---
+        // Uses the SAME grid-raster batches as the main-level test, with the
+        // sub's t variable forced to 0 (the app calls SOLVE(x,y,z,0)).
+        {
+            const unsigned nb = 64;
+            vector<double> fvars(nb*4), fres(nb);
+            long totalBad = 0;
+            for (unsigned fk = 0; fk < P.nf; ++fk)
+            {
+                long bad = 0, okb = 0, divb = 0, othb = 0;
+                long total = (long)truth.size();
+                for (long base = 0; base < total && okb + divb + othb < 16;
+                     base += nb)
+                {
+                    unsigned nbv = (unsigned)std::min((long)nb, total - base);
+                    for (unsigned e = 0; e < nbv; ++e)
+                    {
+                        long k = base + e;
+                        unsigned ik = (unsigned)(k / ((long)NS*(long)NS));
+                        unsigned jk = (unsigned)((k / (long)NS) % (long)NS);
+                        unsigned ij = (unsigned)(k % (long)NS);
+                        fvars[e*4+0] = B[0] + (B[1]-B[0])*(double)ij/(double)(NS-1);
+                        fvars[e*4+1] = B[2] + (B[3]-B[2])*(double)jk/(double)(NS-1);
+                        fvars[e*4+2] = B[4] + (B[5]-B[4])*(double)ik/(double)(NS-1);
+                        fvars[e*4+3] = 0;
+                    }
+                    std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                    double s4 = P.fct[fk].Eval4(fvars.data(), 4, fres.data(), nbv);
+                    if (s4 == 5) { ++divb; continue; }
+                    if (s4 != 6) { ++othb;
+                        if (othb <= 2)
+                            printf("  fun %u: Eval4 status %g\n", fk, s4);
+                        continue; }
+                    ++okb;
+                    for (unsigned e = 0; e < nbv; ++e)
+                    {
+                        double sv[4] = { fvars[e*4], fvars[e*4+1], fvars[e*4+2], 0 };
+                        std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                        double sc = P.fct[fk].Eval(sv);
+                        if (fres[e] != sc &&
+                            fabs(fres[e]-sc) > 1e-12*(fabs(sc)+1)) ++bad;
+                    }
+                }
+                printf("  fun %u: Eval4-vs-scalar bad=%ld (ok=%ld div=%ld oth=%ld)\n",
+                       fk, bad, okb, divb, othb);
+                totalBad += bad;
+            }
+            printf("  sub-fun bisection: total bad=%ld\n", totalBad);
+        }
+
+        // --- main-expression variant bisection (AGSB regression probe) ---
+        if (name == "Apollonian_Glass_Smooth_Buffer")
+        {
+            const char* IFX =
+                "if(if(get(7)>0.6,get(6)<0.5,"
+                "if(get(7)>=RMIN,get(6)<=0.15+0.56*(1-exp(-2.5*"
+                "(get(4)*get(4)+get(5)*get(5)))),0)),"
+                "sqrt((x-get(4))*(x-get(4))+(y-get(5))*(y-get(5))"
+                "+(z-get(6))*(z-get(6)))-get(7),0.5)";
+            struct Var { const char* tag; string expr; };
+            vector<Var> vars;
+            vars.push_back({"solve-only", "SOLVE(x,y,z,0)"});
+            vars.push_back({"if-only",    string(IFX)});
+            vars.push_back({"max(if)",    string("max(sqrt(x*x+y*y+z*z)-(R-0.01),")
+                                  + IFX + ")"});
+            const char* kMV = "x,y,z,t,i_indx,j_indx,k_indx,max_ijk";
+            const unsigned nb = 64;
+            long total = (long)truth.size();
+            for (const Var& V : vars)
+            {
+                fp2::Parser<double> v;
+                for (auto& kv : P.consts) v.AddConstant(kv.first, kv.second);
+                for (unsigned fk = 0; fk < P.nf; ++fk)
+                    v.AddFunction(P.fnames[fk], P.fct[fk]);
+                if (v.Parse(V.expr.c_str(), kMV) >= 0)
+                { printf("  variant %s: parse failed (%s)\n",
+                          V.tag, v.ErrorMsg()); continue; }
+                v.AllocateStackMemory(64, (int)P.nbvar);
+                v.SetSharedStackSave(&P.slots);
+                vector<double> vv((size_t)nb*8), vres(nb);
+                long bad = 0, okb = 0, divb = 0, othb = 0;
+                for (long base = 0; base < total && okb+divb+othb < 16;
+                     base += nb)
+                {
+                    unsigned nbv = (unsigned)std::min((long)nb, total - base);
+                    for (unsigned e = 0; e < nbv; ++e)
+                    {
+                        long k = base + e;
+                        unsigned ik = (unsigned)(k / ((long)NS*(long)NS));
+                        unsigned jk = (unsigned)((k / (long)NS) % (long)NS);
+                        unsigned ij = (unsigned)(k % (long)NS);
+                        vv[e*8+0] = B[0] + (B[1]-B[0])*(double)ij/(double)(NS-1);
+                        vv[e*8+1] = B[2] + (B[3]-B[2])*(double)jk/(double)(NS-1);
+                        vv[e*8+2] = B[4] + (B[5]-B[4])*(double)ik/(double)(NS-1);
+                        vv[e*8+3] = 0; vv[e*8+4] = 0; vv[e*8+5] = 0;
+                        vv[e*8+6] = 0; vv[e*8+7] = 0;
+                    }
+                    std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                    double s4 = v.Eval4(vv.data(), 8, vres.data(), nbv);
+                    if (s4 == 5) { ++divb; continue; }
+                    if (s4 != 6) { ++othb;
+                        if (othb <= 2)
+                            printf("  variant %s: Eval4 status %g\n", V.tag, s4);
+                        continue; }
+                    ++okb;
+                    for (unsigned e = 0; e < nbv; ++e)
+                    {
+                        double sv[8] = { vv[e*8], vv[e*8+1], vv[e*8+2], 0,0,0,0,0 };
+                        std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                        double sc = v.Eval(sv);
+                        if (vres[e] != sc &&
+                            fabs(vres[e]-sc) > 1e-12*(fabs(sc)+1)) ++bad;
+                    }
+                }
+                printf("  variant %-11s: Eval4-vs-scalar bad=%ld "
+                       "(ok=%ld div=%ld oth=%ld)\n",
+                       V.tag, bad, okb, divb, othb);
+            }
+        }
+
+        for (unsigned bs : batchSizes)
+        {
+            long total = (long)truth.size();
+            vector<double> vars(bs*8), res(bs);
+            long bad2 = 0, bad4 = 0;
+            long st2ok = 0, st2div = 0, st2oth = 0, st4ok = 0, st4div = 0, st4oth = 0;
+            double first2 = 0, first4 = 0;
+            bool shown2 = false, shown4 = false;
+            for (long base = 0; base < total; base += bs)
+            {
+                unsigned nb = (unsigned)std::min((long)bs, total - base);
+                for (unsigned e = 0; e < nb; ++e)
+                {
+                    long k = base + e;
+                    unsigned ik = (unsigned)(k / ((long)NS*(long)NS));
+                    unsigned jk = (unsigned)((k / (long)NS) % (long)NS);
+                    unsigned ij = (unsigned)(k % (long)NS);
+                    vars[e*8+0] = B[0] + (B[1]-B[0])*(double)ij/(double)(NS-1);
+                    vars[e*8+1] = B[2] + (B[3]-B[2])*(double)jk/(double)(NS-1);
+                    vars[e*8+2] = B[4] + (B[5]-B[4])*(double)ik/(double)(NS-1);
+                    vars[e*8+3] = 0; vars[e*8+4] = 0; vars[e*8+5] = 0;
+                    vars[e*8+6] = 0; vars[e*8+7] = 0;
+                }
+                std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                double s2 = P.mainP[c].Eval2(vars.data(), 8, res.data(), nb);
+                if (s2 == 6)      st2ok++;
+                else if (s2 == 5) st2div++;
+                else              st2oth++;
+                if (s2 == 6)
+                    for (unsigned e = 0; e < nb; ++e)
+                        if (res[e] != truth[base+e] &&
+                            fabs(res[e]-truth[base+e]) > 1e-12*(fabs(truth[base+e])+1))
+                        { bad2++; if (!shown2) { shown2 = true;
+                              first2 = res[e]-truth[base+e]; } }
+                std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                double s4 = P.mainP[c].Eval4(vars.data(), 8, res.data(), nb);
+                if (s4 == 6)      st4ok++;
+                else if (s4 == 5) st4div++;
+                else              st4oth++;
+                if (s4 == 6)
+                    for (unsigned e = 0; e < nb; ++e)
+                        if (res[e] != truth[base+e] &&
+                            fabs(res[e]-truth[base+e]) > 1e-12*(fabs(truth[base+e])+1))
+                        { bad4++;
+                          { static long th[3] = {0,0,0};
+                            th[(e < 28) ? 0 : (e < 56) ? 1 : 2]++;
+                            if (th[0] + th[1] + th[2] == bad4)
+                                printf("  TILEHIST bad tile0=%ld tile1=%ld tile2=%ld\n", th[0], th[1], th[2]); }
+                          if (!shown4) { shown4 = true;
+                              first4 = res[e]-truth[base+e];
+                              printf("  DIAG k=%ld xyz=(%.4g,%.4g,%.4g) truth=%.6g E4=%.6g\n",
+                                     (long)(base+e), vars[e*8], vars[e*8+1], vars[e*8+2], truth[base+e], res[e]);
+                              { const unsigned S = nb;   // slotStride defaults to NbStack
+                                printf("  E4 slots (col):");
+                                for (unsigned q = 0; q < 9; ++q)
+                                    printf(" %.5g", P.slots[(size_t)q*S + e]);
+                                printf("\n"); }
+                              { double sv[8] = {vars[e*8], vars[e*8+1], vars[e*8+2], 0,0,0,0,0};
+                                std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                                double sc = P.mainP[c].Eval(sv);
+                                printf("  scalar=%.6g slots:", sc);
+                                for (unsigned q = 0; q < 9; ++q) printf(" %.5g", P.slots[q]);
+                                printf("\n");
+                                double pr1[1] = {0};
+                                std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                                double s1 = P.mainP[c].Eval4(sv, 8, pr1, 1);
+                                printf("  NB1PROBE: st=%g nb1=%.6g (truth=%.6g)\n", s1, pr1[0], truth[base+e]);
+                                for (unsigned q = 0; q < 9; ++q) printf(" %.5g", P.slots[q]);
+                                printf("\n"); fflush(stdout); }
+                              std::fill(P.slots.begin(), P.slots.end(), 0.0); } }
+            }
+            printf("  batch %4u: Eval2 valDiff=%ld (ok=%ld div=%ld oth=%ld)"
+                   "  Eval4 valDiff=%ld (ok=%ld div=%ld oth=%ld)"
+                   "  (first diff: E2 %g, E4 %g)\n",
+                   bs, bad2, st2ok, st2div, st2oth, bad4, st4ok, st4div, st4oth,
+                   first2, first4);
+        }
+    }
+}
+
 static void runPerfcmp(const string& path)
 {
     printf("\n========== PERF: fp2 Eval() vs Eval2() ==========\n");
@@ -2036,7 +2531,7 @@ int main(int argc, char** argv)
     if (argc > 1)
     {
         string a = argv[1];
-        if (a == "A" || a == "B" || a == "C" || a == "I" || a == "P") { mode = a; }
+        if (a == "A" || a == "B" || a == "C" || a == "I" || a == "P" || a == "M" || a == "N") { mode = a; }
         else                                              { collection = a; }
     }
     if (mode == "A" || mode == "AB") { runPartA(); runPartA2(); }
@@ -2044,5 +2539,16 @@ int main(int argc, char** argv)
     if (mode == "C" || mode == "AB") { runPartC(); runPeelD(); }
     if (mode == "I") runIndra(collection);
     if (mode == "P") runPerfcmp(collection);
+    if (mode == "N")
+    {
+        const char* mn = getenv("FP2_DEBUG_MODEL");
+        runModelCheck(collection, mn ? mn : "Apollonian_Glass_Smooth_Buffer");
+        return 0;
+    }
+    if (mode == "M")
+    {
+        const char* mn = getenv("FP2_DEBUG_MODEL");
+        runModelCheck(collection, mn ? mn : "Apollonian_Glass_Smooth_Buffer");
+    }
     return 0;
 }

@@ -1,0 +1,363 @@
+/***************************************************************************\
+|*  fparser3 — internal shared declarations (parser <-> VM <-> facade).    *|
+|*  Not part of the public API.                                            *|
+\***************************************************************************/
+
+#ifndef FP3_INTERNAL_H
+#define FP3_INTERNAL_H
+
+#include "fp3.h"
+#include "fp3_ops.h"
+#include <utility>
+#include <string>
+
+namespace fp3 {
+
+// Identifier characters (shared by the parser TU and the facade TU):
+// [A-Za-z_], digits after the first position, and any byte >= 0x80
+// (legacy UTF-8 identifier support).
+inline bool fp3IdentStart(unsigned char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        || c == '_' || c >= 0x80;
+}
+inline bool fp3IdentChar(unsigned char c)
+{
+    return fp3IdentStart(c) || (c >= '0' && c <= '9');
+}
+
+// Legacy containsOnlyValidIdentifierChars(): the whole string must be one
+// identifier (used by AddConstant/AddUnit/AddFunction name checks).
+bool fp3NameIsIdent(const std::string& name);
+
+// ---------------------------------------------------------------------------
+// Built-in function table.
+// ---------------------------------------------------------------------------
+enum BuiltinId : uint16_t
+{
+    B_ABS, B_ACOS, B_ACOSH, B_ARG, B_ASIN, B_ASINH, B_ATAN, B_ATAN2,
+    B_ATANH, B_CBRT, B_CEIL, B_CONJ, B_COS, B_COSH, B_COT, B_CSC,
+    B_EXP, B_EXP2, B_FLOOR, B_GET, B_HYPOT, B_IF, B_IMAG, B_INT,
+    B_LOG, B_LOG10, B_LOG2, B_MAX, B_MIN, B_POLAR, B_POW, B_PSH,
+    B_REAL, B_SEC, B_SIN, B_SINH, B_SQRT, B_TAN, B_TANH, B_TRUNC,
+    B_COTH, B_CSCH, B_ERF, B_ROUND, B_SECH, B_SIGN, B_EVAL,
+    BUILTIN_AMOUNT
+};
+
+struct BuiltinDef
+{
+    const char* name;
+    uint8_t     params;   // 0 = special (if/eval: arity resolved elsewhere)
+    uint8_t     flags;    // bit masks below
+};
+
+enum BuiltinFlags
+{
+    BF_ANGLE_IN  = 0x02,  // last argument is an angle (degrees -> radians
+                          // when the parser runs in degree mode)
+    BF_ANGLE_OUT = 0x04,  // result is an angle (radians -> degrees in
+                          // degree mode)
+    BF_COMPLEX_ONLY = 0x10 // only registered for complex Value_t
+};
+
+// The table is defined in fp3_parse.cc (order mirrors the legacy
+// FUNCTIONPARSERTYPES::Functions[] array).
+extern const BuiltinDef kBuiltin3[];
+
+// Index of a builtin name for value type T, or BUILTIN_AMOUNT if absent.
+template<typename T> unsigned builtinIndexOf(const char* name, unsigned len);
+
+// ---------------------------------------------------------------------------
+// Flat bytecode program.
+//
+// The parser compiles the expression directly into this stream (no AST).
+// Literal-exponent powers are expanded at COMPILE time into the legacy
+// DUP/SQR/MUL(+INV) powi chain or the exp(n*log(x)) tail, exactly like the
+// legacy bytecode, so results stay bit-identical and the VM has no special
+// pow paths.
+// ---------------------------------------------------------------------------
+enum Fp3Op : uint16_t
+{
+    I_LIT = 1,    // arg = literal index: push lits[arg]
+    I_VAR,        // arg = variable index: push vars row
+    I_INL,        // arg = inline register index: push registers[arg]
+    I_LET,        // arg = inline register index: pop value -> registers[arg]
+    I_NEG, I_NOT,
+    I_ADD, I_SUB, I_MUL, I_DIV, I_MOD,
+    I_POW,        // domain check (0^negative) + f3_pow
+    I_POWT,       // arg = literal index: exp(n*log(base)); checked log for
+                  // reals (base must be > 0), zero-check for complex
+    I_DUP, I_SQR, I_INV,      // powi chain pieces (INV: 1/x, error 1 at 0)
+    I_EQ, I_NE, I_LT, I_LE, I_GT, I_GE, I_AND, I_OR,
+    I_JZ,         // arg = target: pop condition; jump when !truth
+    I_JMP,        // arg = target
+    I_UN,         // arg = BuiltinId (unary builtin, incl. domain checks)
+    I_BIN,        // arg = BuiltinId (binary builtin)
+    I_PSH,        // stack [index, value] -> slots[...] = value; push 1
+    I_GET,        // pop index -> push slots[...]
+    I_EVAL,       // arg = nArgs: top nArgs rows are the call arguments;
+                  // recursive self-call with them; push the result row
+    I_PCALL,      // arg = funcIdx | (nParams << 16): linked sub-parser call
+    I_RAW         // arg = funcIdx | (nParams << 16): raw C function call
+};
+
+struct Fp3Instr { uint16_t op; uint32_t arg; };
+
+template<typename T>
+struct Fp3Program
+{
+    std::vector<Fp3Instr> code;
+    std::vector<T>        lits;      // literal values (exponents, tails)
+    unsigned              maxDepth;  // max operand-stack depth (compile)
+    bool                  valid;
+
+    Fp3Program() : maxDepth(1), valid(false) {}
+    void reset() { code.clear(); lits.clear(); maxDepth = 1; valid = false; }
+};
+
+// Legacy raw-C-function registration entry.
+struct RawEntry
+{
+    std::string name;
+    unsigned    params;
+    const void* fn;    // FunctionPtr (T(*)(const T*)); type-erased here
+};
+
+// ---------------------------------------------------------------------------
+// Parser data.
+// ---------------------------------------------------------------------------
+
+template<typename T>
+struct ParserData
+{
+    // --- state ---
+    int         parseErrorType;   // ParseErrorType
+    int         evalErrorType;    // EvalErrorType (legacy starts at 0)
+    bool        useDegrees;
+    const char* errorLocation;
+
+    // --- name tables (linear search; counts are small) ---
+    std::vector<std::string>          varNames;
+    std::vector<std::pair<std::string,T> > constants;
+    std::vector<std::pair<std::string,T> > units;
+    std::vector<RawEntry>             rawFuncs;
+    struct SubEntry { std::string name; unsigned params; struct ParserData<T>* data; };
+    std::vector<SubEntry>             subFuncs;
+    std::vector<std::string>          inlineVarNames;  // definition order
+    unsigned                          varCount;
+
+    // --- compiled program ---
+    Fp3Program<T> program;
+
+    // --- psh()/get() slot storage ---
+    std::vector<T>    ownSlots;
+    std::vector<T>*   sharedSlots;   // null = private
+
+    ParserData()
+        : parseErrorType(NO_FUNCTION_PARSED_YET), evalErrorType(EVAL_ERROR),
+          useDegrees(false), errorLocation(nullptr), varCount(0),
+          sharedSlots(nullptr) {}
+
+    std::vector<T>* slots() { return sharedSlots ? sharedSlots : &ownSlots; }
+
+    // Name lookups.
+    int findVar(const std::string& n) const
+    {
+        for (unsigned i = 0; i < varNames.size(); ++i)
+            if (varNames[i] == n) return (int)i;
+        return -1;
+    }
+    const T* findConst(const std::string& n) const
+    {
+        for (size_t i = 0; i < constants.size(); ++i)
+            if (constants[i].first == n) return &constants[i].second;
+        return nullptr;
+    }
+    const T* findUnit(const std::string& n) const
+    {
+        for (size_t i = 0; i < units.size(); ++i)
+            if (units[i].first == n) return &units[i].second;
+        return nullptr;
+    }
+    int findRawFunc(const std::string& n) const
+    {
+        for (size_t i = 0; i < rawFuncs.size(); ++i)
+            if (rawFuncs[i].name == n) return (int)i;
+        return -1;
+    }
+    int findSubFunc(const std::string& n) const
+    {
+        for (size_t i = 0; i < subFuncs.size(); ++i)
+            if (subFuncs[i].name == n) return (int)i;
+        return -1;
+    }
+    // Reverse scan: the LAST definition of a name wins (legacy cFetch
+    // semantics — verified empirically: 'a:=1;a:=2;a*x' uses a=2).
+    int findInlineVar(const std::string& n) const
+    {
+        for (size_t i = inlineVarNames.size(); i-- > 0;)
+            if (inlineVarNames[i] == n) return (int)i;
+        return -1;
+    }
+};
+
+// Legacy IsNeverNegativeValueOpcode (real pow-tail gate), by (op, builtin):
+// logical/comparison results and the never-negative value producers.
+inline bool fp3NeverNegOp(uint16_t op, uint32_t arg)
+{
+    switch (op)
+    {
+    case I_NOT:
+    case I_EQ: case I_NE: case I_LT: case I_LE: case I_GT: case I_GE:
+    case I_AND: case I_OR:
+        return true;
+    case I_UN:
+        switch (arg)
+        {
+        case B_SQRT: case B_HYPOT: case B_ABS: case B_ACOS: case B_COSH:
+            return true;
+        default: return false;
+        }
+    default: return false;
+    }
+}
+
+// powi eligibility + largest-odd-factor table (compile-time chain emission).
+inline bool fp3PowiEligible(long n)
+{
+    if (n == 0) return false;
+    long a = n < 0 ? -n : n;
+    return a >= 1 && (a <= 46 || (a <= 1024 && (a & (a - 1)) == 0));
+}
+
+inline int fp3PowiFactor(long n)
+{
+    static const unsigned char kTable[128] =
+    {
+         0,1,0,0,0,0,0,0,  0, 0,0,0,0,0,0,3,
+         0,0,0,0,0,0,0,0,  0, 5,0,3,0,0,3,0,
+         0,0,0,0,0,0,0,3,  0, 0,0,0,0,5,0,0,
+         0,0,5,3,0,0,3,5,  0, 3,0,0,3,0,0,3,
+         0,0,0,0,0,0,0,0,  0, 0,0,3,0,0,3,0,
+         0,9,0,0,0,5,0,3,  0, 0,5,7,0,0,0,5,
+         0,0,0,3,5,0,3,0,  0, 3,0,0,3,0,5,3,
+         0,0,3,5,0,9,0,7,  3,11,0,3,0,5,3,0,
+    };
+    if (n < 0 || n >= 128) return 0;
+    return kTable[n];
+}
+
+// Legacy cPow domain error: 0^negative.
+template<typename T>
+static bool fp3PowDomainError(const T& x, const T& y)
+{
+    if constexpr (Fp3IsComplex<T>::value)
+    {
+        const std::complex<double> z(0.0);
+        return x == z && ops::scalarizeC(y) < ops::scalarizeC(z);
+    }
+    else
+    {
+        return x == 0.0 && y < 0.0;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The parser/compiler. Recursive descent directly into bytecode, mirroring
+// the legacy Compile* chain exactly (precedence, the chained-comparison
+// structure, unit suffixes, inline variables, degree-mode angle wrapping,
+// error types/positions).
+// ---------------------------------------------------------------------------
+template<typename T>
+class ExprParser
+{
+public:
+    ExprParser(ParserData<T>& data, const char* src);
+
+    // Parses and compiles the whole source. On success the program is in
+    // data.program and the result is true; on failure data.parseErrorType /
+    // data.errorLocation are set and the result is false.
+    bool run();
+
+    // Tokenizer helpers (public: the facade's ParseVariables uses them).
+    static void skipSpace(const char*& s);
+    static unsigned readIdent(const char* s, std::string& out);
+
+private:
+    ParserData<T>& d;
+    const char*    p;      // cursor
+    Fp3Program<T>& prog;   // output stream (d.program)
+
+    // --- error helper ---
+    const char* fail(int type);
+
+    // --- emitting helpers ---
+    unsigned litIndex(const T& v) { prog.lits.push_back(v);
+                                        return (unsigned)prog.lits.size()-1; }
+    void emit(Fp3Op op, uint32_t arg = 0)
+    { prog.code.push_back(Fp3Instr{op, arg}); }
+    // Back-patching label: record the instruction index to patch.
+    unsigned mark() { return (unsigned)prog.code.size(); }
+    void patch(unsigned at) { prog.code[at].arg = (uint32_t)prog.code.size(); }
+
+    // --- grammar chain (lowest to highest precedence) ---
+    bool parseExpression();   // '|' chain
+    bool parseAnd();          // '&' chain
+    bool parseComparison();   // legacy chained-comparison loop
+    bool parseAddition();
+    bool parseMult();         // '*' '/' '%'
+    bool parseUnary();        // '-' '!'
+    bool parsePow();          // '^' (right-assoc, unary rhs)
+    bool parseElement();      // literal | identifier | '(' expr ')'
+
+    // --- identifier resolution ---
+    enum ResKind { R_NONE, R_VAR, R_CONST, R_UNIT, R_INLINE,
+                   R_BUILTIN, R_RAW, R_SUB };
+    struct Resolved
+    {
+        ResKind kind;
+        unsigned index;     // var / builtin / raw / sub index
+        const T* cval;      // constant / unit value
+    };
+    Resolved resolveName(const std::string& name);
+
+    // --- function-call argument parsing ---
+    // Parses "( a1, ..., aN )" for a node whose op/arg is already emitted
+    // as a placeholder... Instead: each call site emits its argument rows
+    // and then the call opcode itself. These helpers parse args and return
+    // the count parsed; the caller emits the opcode.
+    bool parseCallArgs(unsigned required);   // leaves arg rows on the stack
+    bool parseIf();                          // emits cond/branches + JZ/JMP
+
+    // --- literal ---
+    bool parseLiteral();                     // emits I_LIT
+
+    // --- pow support ---
+    // True if the last emitted instruction is a literal push of value v
+    // (from I_LIT); used for the e^x / 2^x folding and literal exponents.
+    bool lastIsLit(T& v) const;
+    // Emits the legacy powi chain for |n| (see legacy CompilePowi).
+    void emitPowiChain(long n);
+    // Completes a pow: the base's code ends at `baseEnd`; the exponent
+    // rows are [expStart, code.size()). If the exponent is a (possibly
+    // sign-flipped) literal, the legacy compile-time expansion applies
+    // (powi chain / exp(n*log) tail / plain checked pow); otherwise the
+    // plain checked pow is emitted. Shared by the '^' operator and the
+    // pow() function form (the legacy compiler expands both).
+    bool emitPowExpansion(size_t baseEnd, size_t expStart);
+
+    // Inline-variable scope: (name index -> register index) resolved at
+    // definition time; references look up the newest definition.
+    struct InlineScope { std::vector<std::pair<std::string,unsigned> > defs; };
+    InlineScope mScope;
+};
+
+// ---------------------------------------------------------------------------
+// Legacy ParseVariables (shared by the facade).
+// ---------------------------------------------------------------------------
+template<typename T>
+bool fp3ParseVariables(ParserData<T>& d, const std::string& vars);
+
+} // namespace fp3
+
+#endif // FP3_INTERNAL_H

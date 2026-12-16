@@ -458,7 +458,9 @@ T fp2RunVM(ParserData<T>& d, const T* vars, unsigned nbVar, T* results,
            unsigned slotOffset, bool divergence,
            const std::vector<int>* colMap,
            const int* scolsPtr, int scolsOff, Fp2Arena<T>& arena,
-           const Fp2Resume<T>* resume = nullptr);
+           const Fp2Resume<T>* resume = nullptr,
+           const std::vector<unsigned char>* inheritFrozen = nullptr,
+           unsigned inheritBase = 0);
 
 } // namespace fp2
 
