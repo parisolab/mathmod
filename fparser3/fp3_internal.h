@@ -98,7 +98,15 @@ enum Fp3Op : uint16_t
     I_EVAL,       // arg = nArgs: top nArgs rows are the call arguments;
                   // recursive self-call with them; push the result row
     I_PCALL,      // arg = funcIdx | (nParams << 16): linked sub-parser call
-    I_RAW         // arg = funcIdx | (nParams << 16): raw C function call
+    I_RAW,        // arg = funcIdx | (nParams << 16): raw C function call
+    // --- fused binops (compile-time pattern fusion, see tryFuseBin) ---
+    // Each consumes the left row in place and pops it: SP-- afterwards.
+    I_ADDL,       // arg = literal index:        row op= lits[arg]
+    I_SUBL, I_MULL, I_DIVL,     // DIV: zero-checked
+    I_GADD,       // arg = slot index (resolved value): row op= slots[...]
+    I_GSUB, I_GMUL, I_GDIV,
+    I_VADD,       // arg = variable index: row op= vars[...]
+    I_VSUB, I_VMUL, I_VDIV
 };
 
 struct Fp3Instr { uint16_t op; uint32_t arg; };
@@ -296,6 +304,12 @@ private:
                                         return (unsigned)prog.lits.size()-1; }
     void emit(Fp3Op op, uint32_t arg = 0)
     { prog.code.push_back(Fp3Instr{op, arg}); }
+
+    // Compile-time binop fusion: after emitting an arithmetic binop, look
+    // at the instruction tail and collapse common single-operand-right
+    // patterns into one fused opcode (fewer dispatches, fewer stack
+    // round-trips; identical arithmetic per lane).
+    bool tryFuseBin(Fp3Op op);
     // Back-patching label: record the instruction index to patch.
     unsigned mark() { return (unsigned)prog.code.size(); }
     void patch(unsigned at) { prog.code[at].arg = (uint32_t)prog.code.size(); }

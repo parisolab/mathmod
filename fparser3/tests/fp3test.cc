@@ -1167,6 +1167,142 @@ static void runPerf(const string& path, const string& only)
     }
 }
 
+// ===========================================================================
+// Part Q: instrumented profile (FP3_COUNT_INSTR builds) — per-mode time,
+// instructions/point and ns/instruction for fp3 (legacy timed as a
+// reference). Tells us whether Eval2 is dispatch-bound or memory-bound.
+// ===========================================================================
+
+static void runProfile(const string& path, const string& only)
+{
+    printf("\n========== PART Q: instrumented profile ==========\n");
+    ifstream f(path);
+    if (!f) { printf("cannot open %s\n", path.c_str()); return; }
+    string text((istreambuf_iterator<char>(f)), istreambuf_iterator<char>());
+    f.close();
+
+    JV root;
+    size_t i = 0;
+    if (!jsonValue(text, i, root) || root.type != JV::OBJ)
+    { printf("collection JSON parse failed\n"); return; }
+    const JV* models = root.find("MathModels");
+    if (!models || models->type != JV::ARR)
+    { printf("no MathModels array\n"); return; }
+
+    for (size_t mi = 0; mi < models->arr.size(); ++mi)
+    {
+        const JV& m = models->arr[mi];
+        const JV* iso = m.find("Iso3D");
+        if (!iso) continue;
+        string name = jstr(iso->find("Name") ? jarrItem(iso->find("Name"), 0)
+                                             : nullptr);
+        if (iso->find("Import")) continue;
+        if (m.find("Operations")) continue;
+        if (!only.empty() && name != only) continue;
+
+        MPipeline P;
+        if (!buildPipeline(m, P)) continue;
+
+        printf("\n--- %s (grid %u, %u comp) ---\n", name.c_str(),
+               P.grid[0], P.ncomp);
+
+        for (unsigned c = 0; c < P.ncomp; ++c)
+        {
+            unsigned NS = P.grid[c];
+            long total = (long)NS*(long)NS*(long)NS;
+
+            vector<double> vars((size_t)total*8), res(64);
+            for (long k = 0; k < total; ++k)
+            {
+                unsigned ik = (unsigned)(k / ((long)NS*(long)NS));
+                unsigned jk = (unsigned)((k / (long)NS) % (long)NS);
+                unsigned ij = (unsigned)(k % (long)NS);
+                vars[k*8+0] = P.B[0] + (P.B[1]-P.B[0])*(double)ij/(double)(NS-1);
+                vars[k*8+1] = P.B[2] + (P.B[3]-P.B[2])*(double)jk/(double)(NS-1);
+                vars[k*8+2] = P.B[4] + (P.B[5]-P.B[4])*(double)ik/(double)(NS-1);
+                vars[k*8+3]=0; vars[k*8+4]=0; vars[k*8+5]=0;
+                vars[k*8+6]=0; vars[k*8+7]=0;
+            }
+
+            auto prof = [&](const char* tag, int mode)
+            {
+                // engine: 'l' legacy, fp3/fp2 by tag[2] digit
+                const bool isLegacy = (tag[0] == 'l');
+                const char  eng3   = tag[2];          // '3' or '2'
+#ifdef FP3_COUNT_INSTR
+                const bool counted = (!isLegacy && eng3 == '3');
+                if (counted) fp3::fp3InstrCountReset();
+#endif
+                auto t0 = chrono::steady_clock::now();
+                long aborted = 0;
+                if (mode == 0)
+                {
+                    for (long k = 0; k < total; ++k)
+                    {
+                        std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                        if (isLegacy)     P.oldMain[c].Eval(&vars[k*8]);
+                        else if (eng3=='3') P.newMain[c].Eval(&vars[k*8]);
+                        else              P.f2Main[c].Eval(&vars[k*8]);
+                    }
+                }
+                else
+                {
+                    for (long base = 0; base < total; base += 64)
+                    {
+                        unsigned n = (unsigned)std::min((long)64, total - base);
+                        std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                        double st;
+                        if (isLegacy)
+                            st = (mode == 1)
+                                ? P.oldMain[c].Eval2(&vars[base*8], 8,
+                                                     res.data(), n)
+                                : P.oldMain[c].Eval4(&vars[base*8], 8,
+                                                     res.data(), n);
+                        else if (eng3 == '3')
+                            st = (mode == 1)
+                                ? P.newMain[c].Eval2(&vars[base*8], 8,
+                                                     res.data(), n)
+                                : P.newMain[c].Eval4(&vars[base*8], 8,
+                                                     res.data(), n);
+                        else
+                            st = (mode == 1)
+                                ? P.f2Main[c].Eval2(&vars[base*8], 8,
+                                                    res.data(), n)
+                                : P.f2Main[c].Eval4(&vars[base*8], 8,
+                                                    res.data(), n);
+                        if (st != 6) aborted += n;
+                    }
+                }
+                auto t1 = chrono::steady_clock::now();
+                double ms = chrono::duration<double, milli>(t1 - t0).count();
+#ifdef FP3_COUNT_INSTR
+                if (counted)
+                {
+                    unsigned long long ic = fp3::fp3InstrCount();
+                    printf("  %-14s %8.1f ms  ns/pt=%7.1f  instr/pt=%8.1f"
+                           "  ns/instr=%5.2f  aborted=%ld\n",
+                           tag, ms, ms*1e6/(double)total,
+                           (double)ic/(double)total,
+                           ms*1e6/(double)(ic ? ic : 1), aborted);
+                    return;
+                }
+#endif
+                printf("  %-14s %8.1f ms  ns/pt=%7.1f"
+                       "                        aborted=%ld\n",
+                       tag, ms, ms*1e6/(double)total, aborted);
+            };
+
+            printf("  comp %u, %ld pts\n", c, total);
+            prof("legacy Eval",  0);
+            prof("fp3 Eval",     0);
+            prof("legacy Eval2", 1);
+            prof("fp3 Eval2",    1);
+            prof("legacy Eval4", 2);
+            prof("fp3 Eval4",    2);
+        }
+    }
+}
+
 int main(int argc, char** argv)
 {
     string mode = "A";
@@ -1182,5 +1318,6 @@ int main(int argc, char** argv)
     if (mode == "A2" || mode == "ALL") runPartA2();
     if (mode == "M" || mode == "ALL") runModels(path, only);
     if (mode == "P") runPerf(path, only);
+    if (mode == "Q") runProfile(path, only);
     return 0;
 }

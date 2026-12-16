@@ -33,6 +33,12 @@
 
 namespace fp3 {
 
+#ifdef FP3_COUNT_INSTR
+// Instrumented builds only: executed-instruction counter for profiling.
+void fp3InstrCountReset();
+unsigned long long fp3InstrCount();
+#endif
+
 // ---------------------------------------------------------------------------
 // Error enums — identical names and values to the legacy fparser enums
 // (the application translates ParseErrorType 1:1 in pariso/commun.h).

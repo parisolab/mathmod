@@ -314,6 +314,7 @@ bool ExprParser<T>::parseAddition()
         skipSpace(p);
         if (!parseMult()) return false;
         emit(op);
+        tryFuseBin(op);
     }
 }
 
@@ -332,7 +333,70 @@ bool ExprParser<T>::parseMult()
         skipSpace(p);
         if (!parseUnary()) return false;
         emit(op);
+        tryFuseBin(op);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Compile-time binop fusion. The right operand has just been emitted; if
+// it ended with exactly one load instruction, fold that load into the
+// binop. Tail patterns (BIN is the last emitted instruction):
+//   [I_LIT i][BIN]            -> [I_ADDL/I_SUBL/I_MULL/I_DIVL i]
+//   [I_VAR j][BIN]            -> [I_VADD/I_VSUB/I_VMUL/I_VDIV j]
+//   [I_LIT g][I_GET][BIN]     -> [I_GADD/I_GSUB/I_GMUL/I_GDIV g-value]
+// Any other tail (the common case) is left untouched. Fusion is purely
+// local to the emitted tail, so semantics are unchanged: the fused op
+// performs the identical per-lane arithmetic on the same operands.
+// ---------------------------------------------------------------------------
+template<typename T>
+bool ExprParser<T>::tryFuseBin(Fp3Op op)
+{
+    if (op != I_ADD && op != I_SUB && op != I_MUL && op != I_DIV)
+        return false;
+    std::vector<Fp3Instr>& code = prog.code;
+    const size_t sz = code.size();
+    if (sz < 2) return false;
+
+    const Fp3Op fused = (op == I_ADD) ? I_ADDL : (op == I_SUB) ? I_SUBL
+                      : (op == I_MUL) ? I_MULL : I_DIVL;
+
+    // [I_LIT i][BIN]
+    if (code[sz-2].op == I_LIT)
+    {
+        const uint32_t litIdx = code[sz-2].arg;
+        code.pop_back();                       // drop the LIT push
+        code.back().op  = fused;               // rewrite the BIN in place
+        code.back().arg = litIdx;
+        return true;
+    }
+    // [I_VAR j][BIN]  (the redundant variable push is removed too)
+    if (code[sz-2].op == I_VAR)
+    {
+        const uint32_t varIdx = code[sz-2].arg;
+        code.pop_back();                   // drop the BIN
+        code.pop_back();                   // drop the I_VAR push
+        emit((Fp3Op)(fused + (I_VADD - I_ADDL)), varIdx);
+        return true;
+    }
+    // [I_LIT g][I_GET][BIN]  (g is a literal -> its VALUE is the slot
+    // index; resolve it at compile time)
+    if (sz >= 3 && code[sz-3].op == I_LIT && code[sz-2].op == I_GET)
+    {
+        double g = 0.0;
+        if constexpr (Fp3IsComplex<T>::value)
+            g = prog.lits[code[sz-3].arg].real();
+        else
+            g = (double)prog.lits[code[sz-3].arg];
+        if (g >= 0.0 && g < 4294967296.0 && g == (double)(uint64_t)g)
+        {
+            code.pop_back();                   // drop the BIN
+            code.pop_back();                   // drop the GET
+            code.back().op  = (Fp3Op)(fused + (I_GADD - I_ADDL));
+            code.back().arg = (uint32_t)(uint64_t)g;
+            return true;
+        }
+    }
+    return false;
 }
 
 template<typename T>

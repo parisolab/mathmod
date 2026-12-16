@@ -218,6 +218,55 @@ magnitudes ≤1e-8 relative everywhere (Part M threshold). The interleaved
 per-point comparison of Part M (the acceptance criterion) shows exact
 equality within that threshold.
 
+## Batch-performance work: profile-driven optimizations (2026-12-15/16)
+
+An instrumented profile (`-DFP3_COUNT_INSTR` builds + harness mode `Q`:
+per-mode instructions/point and ns/instruction) showed:
+
+* the scalar (Single) path runs at ~1.3–2.8 ns/instruction — healthy;
+* every BATCHED dispatch (Eval2 AND Eval4) cost 15–22 ns — the lever;
+* Eval2's signature: batches abort after few instructions, so total
+  time = instructions-until-divergence × per-instruction cost;
+* at n=64 the working sets already fit L1/L2 — column tiling was
+  deferred (no pressure; revisit for NbStack ≥ 128).
+
+Two optimizations followed, both inside the single executor:
+
+**C — vectorizable column loops.** The loop-invariant opcode dispatch
+moved OUTSIDE the column loops (the ADD/SUB/MUL and comparison cases
+previously switched per column), hot loads/stores got `__restrict`,
+I_LIT became a broadcast store, and I_VAR grew a contiguous-copy fast
+path when the variable column map is the identity (computed once per
+run). Effect: batch modes 8–25% faster.
+
+**B — compile-time binop fusion.** `ExprParser::tryFuseBin` collapses
+the emitted tail of every arithmetic binop into one fused opcode:
+
+* `[LIT i][BIN]` → `I_ADDL/I_SUBL/I_MULL/I_DIVL` (right literal)
+* `[LIT g][GET][BIN]` → `I_GADD/I_GSUB/I_GMUL/I_GDIV` (right get(),
+  slot index resolved at compile time)
+* `[VAR j][BIN]` → `I_VADD/I_VSUB/I_VMUL/I_VDIV` (right variable)
+
+The fused ops update the left (top) row in place with NO SP change
+(net stack effect 0 — same peak depth as the original pair, which the
+max-depth pass already models via its net-0 default group). Semantics
+are lane-identical (same operands, same per-lane arithmetic, same
+zero/bounds checks).
+
+Measured cumulative effect vs the pre-optimization baseline
+(Q mode, 64³ grids):
+
+| model | Eval4 before → after | Eval2 before → after | scalar before → after |
+|---|---|---|---|
+| AGSB | 146.3 → **120.5 ms** (-18%) | 18.3 → **15.2 ms** (-17%) | ~390 → ~383 ms |
+| Indra ×2 | 550.8 → **442.3 ms** (-20%) | 79.3 → **64.2 ms** (-19%) | 2717 → **2261 ms** (-17%) |
+| Mandelbulb | 21.6 → **18.0 ms** (-17%) | 3.6 → **2.6 ms** (-28%) | ~108 → ~107 ms |
+
+Instruction counts dropped 11–22% (AGSB scalar 1133 → 882 instr/pt;
+Indra 7150 → 5770). Correctness unchanged: Part A/A2 diff=0, the full
+187-model sweep shows the same models at the same ULP-level counts as
+before (Arena 373, Gyroidal 71, BrokenJar 85/956288, …; nothing new).
+
 ## Known gaps / next steps
 
 * `Eval2Run`-style internal entry points are not exposed (the app does

@@ -30,6 +30,13 @@
 
 namespace fp3 {
 
+#ifdef FP3_COUNT_INSTR
+// Instrumented builds only: executed-instruction counter (profiling).
+static thread_local unsigned long long t_fp3Instr = 0;
+void fp3InstrCountReset() { t_fp3Instr = 0; }
+unsigned long long fp3InstrCount() { return t_fp3Instr; }
+#endif
+
 // ---------------------------------------------------------------------------
 // Legacy parse-error message table (ErrorMsg()).
 // ---------------------------------------------------------------------------
@@ -165,6 +172,13 @@ struct Fp3Run
     T        errRet;       // the status/value the batch returns on error
 };
 
+// Identity column-map check (one pass per run, on entry).
+static bool fp3IsIdentity(const std::vector<unsigned>& v, unsigned n)
+{
+    for (unsigned k = 0; k < n; ++k) if (v[k] != k) return false;
+    return true;
+}
+
 template<typename T>
 static bool fp3SlotBadAddr(const T& addr, unsigned slotCount)
 {
@@ -231,6 +245,9 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
     // Single: the compile-time constant 1 folds every column loop below
     // into straight-line code (the scalar fast path).
     const unsigned n = Single ? 1u : (unsigned)vcols.size();
+    // Identity column maps allow contiguous (vectorizable) variable
+    // loads; computed once per run.
+    const bool vIdent = !Single && fp3IsIdentity(vcols, n);
     const unsigned maxRows = prog->maxDepth;
     const unsigned nInline = (unsigned)R.d->inlineVarNames.size();
 
@@ -244,6 +261,9 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
 
     while (IP < codeSize)
     {
+#ifdef FP3_COUNT_INSTR
+        ++t_fp3Instr;
+#endif
         const Fp3Instr in = code[IP++];
 #ifdef FP3_BOUNDS
         if ((unsigned)(SP + 1) > maxRows)
@@ -261,28 +281,52 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
         {
         case I_LIT:
             ++SP; top = stack + (size_t)SP * n;
-            for (unsigned k = 0; k < n; ++k) top[k] = prog->lits[in.arg];
+            {
+                T* __restrict dst = top;
+                const T lv = prog->lits[in.arg];
+                for (unsigned k = 0; k < n; ++k) dst[k] = lv;
+            }
             break;
 
         case I_VAR:
             ++SP; top = stack + (size_t)SP * n;
-            for (unsigned k = 0; k < n; ++k)
-                top[k] = vars[(size_t)in.arg * vStride + vcols[k]];
+            if (vIdent)
+            {
+                // Contiguous columns: plain vectorizable copy.
+                const T* __restrict src = vars + (size_t)in.arg * vStride;
+                T* __restrict dst = top;
+                for (unsigned k = 0; k < n; ++k) dst[k] = src[k];
+            }
+            else
+            {
+                for (unsigned k = 0; k < n; ++k)
+                    top[k] = vars[(size_t)in.arg * vStride + vcols[k]];
+            }
             break;
 
         case I_INL:
             ++SP; top = stack + (size_t)SP * n;
-            for (unsigned k = 0; k < n; ++k) top[k] = regs[(size_t)in.arg * n + k];
+            {
+                const T* __restrict src = regs + (size_t)in.arg * n;
+                T* __restrict dst = top;
+                for (unsigned k = 0; k < n; ++k) dst[k] = src[k];
+            }
             break;
 
         case I_LET:
-            for (unsigned k = 0; k < n; ++k)
-                regs[(size_t)in.arg * n + k] = top[k];
+            {
+                T* __restrict dst = regs + (size_t)in.arg * n;
+                const T* __restrict src = top;
+                for (unsigned k = 0; k < n; ++k) dst[k] = src[k];
+            }
             --SP;
             break;
 
         case I_NEG:
-            for (unsigned k = 0; k < n; ++k) top[k] = -top[k];
+            {
+                T* __restrict t = top;
+                for (unsigned k = 0; k < n; ++k) t[k] = -t[k];
+            }
             break;
 
         case I_NOT:
@@ -292,26 +336,31 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
 
         case I_ADD: case I_SUB: case I_MUL:
         {
-            T* a = top - n;
-            for (unsigned k = 0; k < n; ++k)
-            {
-                if (in.op == I_ADD) a[k] = a[k] + top[k];
-                else if (in.op == I_SUB) a[k] = a[k] - top[k];
-                else                    a[k] = a[k] * top[k];
-            }
+            // The opcode is loop-invariant: dispatch OUTSIDE the column
+            // loop so the body is a plain vectorizable binop.
+            T* __restrict a = top - n;
+            const T* __restrict b = top;
+            if (in.op == I_ADD)
+                for (unsigned k = 0; k < n; ++k) a[k] = a[k] + b[k];
+            else if (in.op == I_SUB)
+                for (unsigned k = 0; k < n; ++k) a[k] = a[k] - b[k];
+            else
+                for (unsigned k = 0; k < n; ++k) a[k] = a[k] * b[k];
             --SP;
             break;
         }
 
         case I_DIV: case I_MOD:
         {
-            T* a = top - n;
+            T* __restrict a = top - n;
+            const T* __restrict b = top;
             for (unsigned k = 0; k < n; ++k)
-            {
-                if (top[k] == T())
+                if (b[k] == T())
                 { R.err = DIVISION_BY_ZERO; R.errRet = (T)1; goto done; }
-                a[k] = (in.op == I_DIV) ? (a[k] / top[k]) : f3_mod(a[k], top[k]);
-            }
+            if (in.op == I_DIV)
+                for (unsigned k = 0; k < n; ++k) a[k] = a[k] / b[k];
+            else
+                for (unsigned k = 0; k < n; ++k) a[k] = f3_mod(a[k], b[k]);
             --SP;
             break;
         }
@@ -369,22 +418,42 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
         case I_EQ: case I_NE: case I_LT: case I_LE: case I_GT: case I_GE:
         case I_AND: case I_OR:
         {
-            T* a = top - n;
-            for (unsigned k = 0; k < n; ++k)
+            T* __restrict a = top - n;
+            const T* __restrict b = top;
+            switch (in.op)
             {
-                bool r;
-                switch (in.op)
-                {
-                case I_EQ: r = f3_eq(a[k], top[k]); break;
-                case I_NE: r = f3_ne(a[k], top[k]); break;
-                case I_LT: r = f3_lt(a[k], top[k]); break;
-                case I_LE: r = f3_le(a[k], top[k]); break;
-                case I_GT: r = f3_lt(top[k], a[k]); break;   // legacy fold
-                case I_GE: r = f3_le(top[k], a[k]); break;   // legacy fold
-                case I_AND: r = f3_truth(a[k]) && f3_truth(top[k]); break;
-                default:    r = f3_truth(a[k]) || f3_truth(top[k]); break;
-                }
-                a[k] = r ? (T)1 : T();
+            case I_EQ:
+                for (unsigned k = 0; k < n; ++k)
+                    a[k] = f3_eq(a[k], b[k]) ? (T)1 : T();
+                break;
+            case I_NE:
+                for (unsigned k = 0; k < n; ++k)
+                    a[k] = f3_ne(a[k], b[k]) ? (T)1 : T();
+                break;
+            case I_LT:
+                for (unsigned k = 0; k < n; ++k)
+                    a[k] = f3_lt(a[k], b[k]) ? (T)1 : T();
+                break;
+            case I_LE:
+                for (unsigned k = 0; k < n; ++k)
+                    a[k] = f3_le(a[k], b[k]) ? (T)1 : T();
+                break;
+            case I_GT:   // legacy fold: a > b  ==  b < a
+                for (unsigned k = 0; k < n; ++k)
+                    a[k] = f3_lt(b[k], a[k]) ? (T)1 : T();
+                break;
+            case I_GE:   // legacy fold: a >= b ==  b <= a
+                for (unsigned k = 0; k < n; ++k)
+                    a[k] = f3_le(b[k], a[k]) ? (T)1 : T();
+                break;
+            case I_AND:
+                for (unsigned k = 0; k < n; ++k)
+                    a[k] = (f3_truth(a[k]) && f3_truth(b[k])) ? (T)1 : T();
+                break;
+            default:
+                for (unsigned k = 0; k < n; ++k)
+                    a[k] = (f3_truth(a[k]) || f3_truth(b[k])) ? (T)1 : T();
+                break;
             }
             --SP;
             break;
@@ -602,27 +671,115 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
         case I_BIN:
         {
             const unsigned id = in.arg;
-            T* a = top - n;
+            T* __restrict a = top - n;
+            const T* __restrict b = top;
             switch (id)
             {
             case B_ATAN2:
-                for (unsigned k = 0; k < n; ++k) a[k] = f3_atan2(a[k], top[k]);
+                for (unsigned k = 0; k < n; ++k) a[k] = f3_atan2(a[k], b[k]);
                 break;
             case B_HYPOT:
-                for (unsigned k = 0; k < n; ++k) a[k] = f3_hypot(a[k], top[k]);
+                for (unsigned k = 0; k < n; ++k) a[k] = f3_hypot(a[k], b[k]);
                 break;
             case B_MAX:
-                for (unsigned k = 0; k < n; ++k) a[k] = f3_max(a[k], top[k]);
+                for (unsigned k = 0; k < n; ++k) a[k] = f3_max(a[k], b[k]);
                 break;
             case B_MIN:
-                for (unsigned k = 0; k < n; ++k) a[k] = f3_min(a[k], top[k]);
+                for (unsigned k = 0; k < n; ++k) a[k] = f3_min(a[k], b[k]);
                 break;
             case B_POLAR:
-                for (unsigned k = 0; k < n; ++k) a[k] = f3_polar(a[k], top[k]);
+                for (unsigned k = 0; k < n; ++k) a[k] = f3_polar(a[k], b[k]);
                 break;
             default: break;
             }
             --SP;
+            break;
+        }
+
+        // ---- fused binops (see ExprParser::tryFuseBin) ----
+        // The right-operand load was removed at compile time, so the LEFT
+        // operand is the TOP row: each fused op updates row SP in place
+        // and does NOT change SP (net stack effect 0 — the result row
+        // replaces the left row exactly like the original pair did).
+        case I_ADDL: case I_SUBL: case I_MULL: case I_DIVL:
+        {
+            T* __restrict a = top;
+            const T lv = prog->lits[in.arg];
+            if (in.op == I_DIVL)
+            {
+                if (lv == T())
+                { R.err = DIVISION_BY_ZERO; R.errRet = (T)1; goto done; }
+                for (unsigned k = 0; k < n; ++k) a[k] = a[k] / lv;
+            }
+            else if (in.op == I_ADDL)
+                for (unsigned k = 0; k < n; ++k) a[k] = a[k] + lv;
+            else if (in.op == I_SUBL)
+                for (unsigned k = 0; k < n; ++k) a[k] = a[k] - lv;
+            else
+                for (unsigned k = 0; k < n; ++k) a[k] = a[k] * lv;
+            break;
+        }
+
+        case I_GADD: case I_GSUB: case I_GMUL: case I_GDIV:
+        {
+            T* __restrict a = top;
+            for (unsigned k = 0; k < n; ++k)
+            {
+                T stt;
+                if constexpr (Fp3IsComplex<T>::value)
+                    stt = (T)((double)in.arg) * (T)(double)R.slotStride
+                        + (T)((double)R.slotOffset + (double)acols[k]);
+                else
+                    stt = (T)((double)in.arg * (double)R.slotStride
+                              + (double)R.slotOffset + (double)acols[k]);
+                if (fp3SlotBadAddr(stt, R.slotCount))
+                { R.err = VAR_OVERFLOW; R.errRet = (T)7; goto done; }
+                const T sv = slotData[fp3SlotSubscript(stt)];
+                if (in.op == I_GADD)      a[k] = a[k] + sv;
+                else if (in.op == I_GSUB) a[k] = a[k] - sv;
+                else if (in.op == I_GMUL) a[k] = a[k] * sv;
+                else
+                {
+                    if (sv == T())
+                    { R.err = DIVISION_BY_ZERO; R.errRet = (T)1; goto done; }
+                    a[k] = a[k] / sv;
+                }
+            }
+            break;
+        }
+
+        case I_VADD: case I_VSUB: case I_VMUL: case I_VDIV:
+        {
+            T* __restrict a = top;
+            if (in.op == I_VDIV)
+            {
+                for (unsigned k = 0; k < n; ++k)
+                    if (vars[(size_t)in.arg * vStride + vcols[k]] == T())
+                    { R.err = DIVISION_BY_ZERO; R.errRet = (T)1; goto done; }
+                for (unsigned k = 0; k < n; ++k)
+                    a[k] = a[k] / vars[(size_t)in.arg * vStride
+                                     + vcols[k]];
+            }
+            else if (vIdent)
+            {
+                const T* __restrict src = vars + (size_t)in.arg * vStride;
+                if (in.op == I_VADD)
+                    for (unsigned k = 0; k < n; ++k) a[k] = a[k] + src[k];
+                else if (in.op == I_VSUB)
+                    for (unsigned k = 0; k < n; ++k) a[k] = a[k] - src[k];
+                else
+                    for (unsigned k = 0; k < n; ++k) a[k] = a[k] * src[k];
+            }
+            else
+            {
+                for (unsigned k = 0; k < n; ++k)
+                {
+                    const T rv = vars[(size_t)in.arg * vStride + vcols[k]];
+                    if (in.op == I_VADD)      a[k] = a[k] + rv;
+                    else if (in.op == I_VSUB) a[k] = a[k] - rv;
+                    else                      a[k] = a[k] * rv;
+                }
+            }
             break;
         }
 
