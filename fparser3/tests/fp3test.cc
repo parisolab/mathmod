@@ -1098,6 +1098,202 @@ static void runProfile(const string& path, const string& only)
 }
 
 // ===========================================================================
+// Part D: the df() derivative built-in and short-arity sub-parser calls.
+// ===========================================================================
+
+static void runPartD()
+{
+    printf("\n========== PART D: df() + short-arity calls ==========\n");
+
+    long pass = 0, fail = 0;
+    auto ok = [&](const char* what, bool good)
+    {
+        if (good) ++pass;
+        else { ++fail; printf("  FAIL: %s\n", what); }
+    };
+
+    // ---------------- short-arity sub-parser calls ----------------
+    // G4 is the linear 4-parameter function; the expanded reference inlines
+    // the calls with the identical operation order (bit-exact expected).
+    fp3::Parser<double> g4, m1, m2;
+    g4.Parse("x + 2*y + 3*z + 4*t", "x,y,z,t");
+    ok("G4 parses", g4.GetParseErrorType() == fp3::FP_NO_ERROR);
+    m1.AddFunction("G4", g4);
+    ok("m1 parses (1..4 args)",
+       m1.Parse("G4(x) + 2*G4(x,y) + 3*G4(x,y,z) + 4*G4(x,y,z,t)",
+                "x,y,z,t") < 0
+       && m1.GetParseErrorType() == fp3::FP_NO_ERROR);
+    m2.Parse("x + 2*(x+2*y) + 3*(x+2*y+3*z) + 4*(x+2*y+3*z+4*t)",
+             "x,y,z,t");
+
+    const size_t kS = sizeof(kSamples)/sizeof(kSamples[0]);
+    bool sameScalar = true;
+    for (size_t k = 0; k < kS; ++k)
+    {
+        double pt[4] = { kSamples[k][0], kSamples[k][1],
+                         kSamples[k][2], kSamples[k][3] };
+        if (m1.Eval(pt) != m2.Eval(pt)) sameScalar = false;
+    }
+    ok("short-arity scalar bit-exact vs expanded reference", sameScalar);
+
+    // batched: 8 columns over the samples, point-major vars
+    {
+        vector<double> vars(kS * 4), r1(kS), r2(kS);
+        for (size_t k = 0; k < kS; ++k)
+            for (unsigned v = 0; v < 4; ++v)
+                vars[k*4 + v] = kSamples[k][v];
+        m1.Eval4(vars.data(), 4, r1.data(), (unsigned)kS);
+        m2.Eval4(vars.data(), 4, r2.data(), (unsigned)kS);
+        bool same = true;
+        for (size_t k = 0; k < kS; ++k) if (r1[k] != r2[k]) same = false;
+        ok("short-arity Eval4 bit-exact", same);
+    }
+
+    // short-arity parse errors
+    {
+        fp3::Parser<double> bad;
+        bad.AddFunction("G4", g4);
+        bad.Parse("G4()", "x,y,z,t");
+        ok("G4() -> ILL_PARAMS_AMOUNT",
+           bad.GetParseErrorType() == fp3::ILL_PARAMS_AMOUNT);
+        bad.Parse("G4(x,y,z,t,1)", "x,y,z,t");
+        ok("5 args -> ILL_PARAMS_AMOUNT",
+           bad.GetParseErrorType() == fp3::ILL_PARAMS_AMOUNT);
+        bad.Parse("G4(", "x,y,z,t");
+        ok("G4( -> parse error",
+           bad.GetParseErrorType() != fp3::FP_NO_ERROR);
+    }
+
+    // ---------------- df(): sub-parser derivatives ----------------
+    fp3::Parser<double> sq, sn, md;
+    sq.Parse("x*x", "x,y,z,t");
+    sn.Parse("sin(x)", "x,y,z,t");
+    md.AddFunction("Sq", sq);
+    md.AddFunction("Sn", sn);
+    md.AddFunction("raw7", fp3RawSeven, 7);
+
+    struct DCase { const char* expr; int which;   // analytic-check selector
+                   double tol; };
+    // which: 0 -> 2x ; 1 -> cos(x) ; 2 -> 2y ; 3 -> 3 ; 4 -> 0.25 ; 5 -> -1
+    static const DCase cases[] = {
+        { "df(Sq,1)",            0, 1e-9 },   // exact for a quadratic
+        { "df(Sn,1)",            1, 1e-7 },   // central-difference error
+        { "df(Sn,1,1e-3)",       1, 1e-5 },   // explicit step
+        // The raw-function derivatives are analytic constants, but the
+        // finite-difference quotient still carries cancellation rounding
+        // (~eps*|f|/h ~ 1e-10 with the default step): 1e-8 is the gate.
+        { "df(raw7,2)",          2, 1e-8 },   // 2*y (quadratic: exact)
+        { "df(raw7,1)",          3, 1e-8 },   // 3
+        { "df(raw7,4)",          5, 1e-8 },   // -1
+        { "df(raw7,7)",          4, 1e-8 },   // 0.25
+        { "df(Sq,1)*2 + x",      6, 1e-9 },   // inside a bigger expression
+    };
+    for (const DCase& dc : cases)
+    {
+        fp3::Parser<double> p;
+        p.AddFunction("Sq", sq);
+        p.AddFunction("Sn", sn);
+        p.AddFunction("raw7", fp3RawSeven, 7);
+        // Parse returns -1 on success, the function length on failure.
+        if (p.Parse(dc.expr, "x,y,z,t") >= 0
+            || p.GetParseErrorType() != fp3::FP_NO_ERROR)
+        { ok(dc.expr, false); continue; }
+
+        bool good = true;
+        for (size_t k = 0; k < kS && good; ++k)
+        {
+            double pt[4] = { kSamples[k][0], kSamples[k][1],
+                             kSamples[k][2], kSamples[k][3] };
+            const double x = pt[0], y = pt[1];
+            double want;
+            switch (dc.which)
+            {
+            case 0:  want = 2*x;         break;
+            case 1:  want = std::cos(x); break;
+            case 2:  want = 2*y;         break;
+            case 3:  want = 3.0;         break;
+            case 4:  want = 0.25;        break;
+            case 5:  want = -1.0;        break;
+            default: want = 4*x + x;     break;   // df(Sq,1)*2 + x
+            }
+            const double got = p.Eval(pt);
+            const double err = std::fabs(got - want)
+                             / (std::fabs(want) + 1e-12);
+            if (err > dc.tol) { good = false;
+                printf("  DIFF %-24s got=%.17g want=%.17g rel=%.3g\n",
+                       dc.expr, got, want, err); }
+        }
+        ok(dc.expr, good);
+    }
+
+    // df batched: Eval4 vs the scalar value per column (bit-exact)
+    {
+        fp3::Parser<double> p;
+        p.AddFunction("Sq", sq);
+        p.Parse("df(Sq,1)", "x,y,z,t");
+        vector<double> vars(kS * 4), res(kS);
+        for (size_t k = 0; k < kS; ++k)
+            for (unsigned v = 0; v < 4; ++v)
+                vars[k*4 + v] = kSamples[k][v];
+        p.Eval4(vars.data(), 4, res.data(), (unsigned)kS);
+        bool same = true;
+        for (size_t k = 0; k < kS; ++k)
+        {
+            double pt[4] = { kSamples[k][0], kSamples[k][1],
+                             kSamples[k][2], kSamples[k][3] };
+            if (res[k] != p.Eval(pt)) same = false;
+        }
+        ok("df Eval4 bit-exact vs scalar", same);
+    }
+
+    // df on a 2-variable sub-parser from a 4-variable caller
+    {
+        fp3::Parser<double> s2, p2;
+        s2.Parse("x*x + y*y", "x,y");
+        p2.AddFunction("S2", s2);
+        p2.Parse("df(S2,1)", "x,y,z,t");
+        bool good = true;
+        for (size_t k = 0; k < kS && good; ++k)
+        {
+            double pt[4] = { kSamples[k][0], kSamples[k][1], 0, 0 };
+            const double want = 2*pt[0];
+            const double got = p2.Eval(pt);
+            if (std::fabs(got - want) > 1e-9 * (std::fabs(want) + 1))
+                good = false;
+        }
+        ok("df on fewer-param sub", good);
+    }
+
+    // df parse errors
+    {
+        fp3::Parser<double> bad;
+        bad.AddFunction("Sq", sq);
+        bad.Parse("df(Nope,1)", "x,y,z,t");
+        ok("df(unknown) -> UNKNOWN_IDENTIFIER",
+           bad.GetParseErrorType() == fp3::UNKNOWN_IDENTIFIER);
+        bad.Parse("df(Sq,0)", "x,y,z,t");
+        ok("df k=0 -> ILL_PARAMS_AMOUNT",
+           bad.GetParseErrorType() == fp3::ILL_PARAMS_AMOUNT);
+        bad.Parse("df(Sq,5)", "x,y,z,t");
+        ok("df k>params -> ILL_PARAMS_AMOUNT",
+           bad.GetParseErrorType() == fp3::ILL_PARAMS_AMOUNT);
+        bad.Parse("df(Sq)", "x,y,z,t");
+        ok("df missing k -> ILL_PARAMS_AMOUNT",
+           bad.GetParseErrorType() == fp3::ILL_PARAMS_AMOUNT);
+    }
+
+    // df is real-only: invisible to complex parsers (plain identifier then)
+    {
+        fp3::Parser<std::complex<double> > pc;
+        pc.Parse("df(x,1)", "u,v");
+        ok("df hidden in complex parser",
+           pc.GetParseErrorType() == fp3::UNKNOWN_IDENTIFIER);
+    }
+
+    printf("Part D: pass=%ld fail=%ld\n", pass, fail);
+}
+
+// ===========================================================================
 // Part GC/GV: golden fingerprints of the fp3 engine over the full
 // collection — the regression gate now that the differential legacy
 // oracle is gone. For every testable model component we hash the EXACT
@@ -1269,6 +1465,7 @@ int main(int argc, char** argv)
     printf("fparser3 differential tests\n");
     if (mode == "A" || mode == "ALL") runPartA();
     if (mode == "R" || mode == "ALL") runPartR();
+    if (mode == "D" || mode == "ALL") runPartD();
     if (mode == "A2" || mode == "ALL") runPartA2();
     if (mode == "M" || mode == "ALL") runModels(path, only);
     if (mode == "Q") runProfile(path, only);

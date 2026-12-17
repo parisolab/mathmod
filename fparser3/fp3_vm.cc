@@ -874,16 +874,26 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
         case I_PCALL:
         {
             const unsigned idx = in.arg & 0xFFFFu;
-            const unsigned P   = in.arg >> 16;
-#ifdef FP3_DEBUG
-            fprintf(stderr, "[PCALL idx=%u P=%u n=%u SP=%d]\n", idx, P, n, SP);
-#endif
+            const unsigned P   = in.arg >> 16;   // ACTUAL argument count
             ParserData<T>& sub = *R.d->subFuncs[idx].data;
-            T* args = arena.alloc((size_t)P * n);
-            for (unsigned v = 0; v < P; ++v)
+            const unsigned subV = R.d->subFuncs[idx].params; // full param list
+#ifdef FP3_DEBUG
+            fprintf(stderr, "[PCALL idx=%u P=%u/%u n=%u SP=%d]\n",
+                    idx, P, subV, n, SP);
+#endif
+            // Short-arity calls: the trailing sub parameters beyond the
+            // P bound rows evaluate to 0.
+            T* args = arena.alloc((size_t)subV * n);
+            for (unsigned v = 0; v < subV; ++v)
             {
-                const T* row = stack + (size_t)(SP - P + 1 + v) * n;
-                for (unsigned k = 0; k < n; ++k) args[(size_t)v * n + k] = row[k];
+                T* dst = args + (size_t)v * n;
+                if (v < P)
+                {
+                    const T* row = stack + (size_t)(SP - P + 1 + v) * n;
+                    for (unsigned k = 0; k < n; ++k) dst[k] = row[k];
+                }
+                else
+                    for (unsigned k = 0; k < n; ++k) dst[k] = T();
             }
             // The P argument rows collapse into the call result.
             SP -= (int)P - 1;
@@ -951,6 +961,146 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
                     one[v] = stack[(size_t)(SP + v) * n + k];
                 top[k] = fn(one.data());
             }
+            break;
+        }
+
+        case I_DERIV:
+        {
+            // df(f, k[, h]): central-difference derivative of a linked
+            // sub-parser (or raw C function) w.r.t. its k-th (1-based)
+            // parameter, taken at the CALLER's current variable values.
+            // The top stack row holds the step (explicit h, or a dummy the
+            // VM fills with the default 1e-6*max(1,|arg|)) and is replaced
+            // in place by the result — net stack effect 0.
+            const unsigned idx   = in.arg & 0xFFFFu;
+            const unsigned k     = (in.arg >> 16) & 0xFFu;
+            const bool hasH      = ((in.arg >> 24) & 1u) != 0;
+            const bool isRaw     = ((in.arg >> 25) & 1u) != 0;
+            T* hRow = stack + (size_t)SP * n;
+
+#ifdef FP3_DEBUG
+            fprintf(stderr, "[DERIV idx=%u k=%u hasH=%u raw=%u n=%u]\n",
+                    idx, k, hasH, isRaw, n);
+#endif
+
+            if (isRaw)
+            {
+                typedef T (*FnPtr)(const T*);
+                FnPtr fn = (FnPtr)R.d->rawFuncs[idx].fn;
+                const unsigned P = R.d->rawFuncs[idx].params;
+                T* hs = arena.alloc(n);          // the step used per column
+                std::vector<T> plus(P), minus(P);
+                for (unsigned c = 0; c < n; ++c)
+                {
+                    const unsigned col = vcols[c];
+                    for (unsigned v = 0; v < P; ++v)
+                    {
+                        const T val = (v < R.d->varCount)
+                                        ? vars[(size_t)v * vStride + col]
+                                        : T();
+                        plus[v] = val;
+                        minus[v] = val;
+                    }
+                    const T ak = plus[k - 1];
+                    const T h  = hasH ? hRow[c]
+                                      : (T)(1e-6 * std::max(1.0, std::abs(ak)));
+                    hs[c] = h;
+                    plus[k - 1]  = plus[k - 1]  + h;
+                    minus[k - 1] = minus[k - 1] - h;
+                    const T rp = fn(plus.data());
+                    const T rm = fn(minus.data());
+                    hRow[c] = (rp - rm) / ((T)2 * h);
+                }
+                break;
+            }
+
+            ParserData<T>& sub = *R.d->subFuncs[idx].data;
+            const unsigned subV = R.d->subFuncs[idx].params;
+            if (sub.parseErrorType != FP_NO_ERROR)
+            {
+                // Same convention as I_PCALL: an unparsed/failed sub-parser
+                // yields 0; a set sub error code aborts with 0.
+                if (sub.evalErrorType != 0)
+                { R.err = sub.evalErrorType; R.errRet = (T)0; goto done; }
+                for (unsigned c = 0; c < n; ++c) hRow[c] = T();
+                break;
+            }
+
+            // Two argument sets: parameter k shifted +h / -h; every other
+            // parameter reads the caller's variable j (0 when the caller
+            // has fewer variables than f has parameters).
+            T* argsP = arena.alloc((size_t)subV * n);
+            T* argsM = arena.alloc((size_t)subV * n);
+            T* hs    = arena.alloc(n);
+            for (unsigned c = 0; c < n; ++c)
+            {
+                const unsigned col = vcols[c];
+                for (unsigned v = 0; v < subV; ++v)
+                {
+                    const T val = (v < R.d->varCount)
+                                    ? vars[(size_t)v * vStride + col]
+                                    : T();
+                    argsP[(size_t)v * n + c] = val;
+                    argsM[(size_t)v * n + c] = val;
+                }
+                const T ak = argsP[(size_t)(k - 1) * n + c];
+                const T h  = hasH ? hRow[c]
+                                  : (T)(1e-6 * std::max(1.0, std::abs(ak)));
+                hs[c] = h;
+                argsP[(size_t)(k - 1) * n + c] = ak + h;
+                argsM[(size_t)(k - 1) * n + c] = ak - h;
+            }
+
+            // Run the sub program twice (+h / -h) exactly like I_PCALL,
+            // then form (f(+h) - f(-h)) / (2h).
+            static thread_local std::vector<unsigned> idV3;
+            std::vector<unsigned>& idV = idV3;
+            idV.resize(n);
+            for (unsigned c = 0; c < n; ++c) idV[c] = c;
+            const unsigned nIn3 = (unsigned)sub.inlineVarNames.size();
+            T* regs3 = arena.allocZeroed((size_t)nIn3 * n);
+            T* regs4 = arena.allocZeroed((size_t)nIn3 * n);
+
+            Fp3Run<T> R2;
+            R2.d = &sub;
+            R2.slots = sub.slots();
+            R2.slotCount = (unsigned)R2.slots->size();
+            R2.slotStride = R.slotStride;
+            R2.slotOffset = R.slotOffset;
+            R2.tolerant = R.tolerant;
+            R2.err = 0; R2.errRet = (T)6;
+            unsigned rsp = 0;
+            T* resP = fp3Execute(R2, &sub.program, argsP, n, idV, acols, regs3,
+                                 0, -1, static_cast<T*>(nullptr), rsp, arena);
+            if (!resP || R2.err)
+            {
+                if (!R2.err) { R.err = EVAL_ERROR; R.errRet = (T)0; }
+                else         { R.err = R2.err; R.errRet = R2.errRet; }
+                goto done;
+            }
+
+            Fp3Run<T> R3;
+            R3.d = &sub;
+            R3.slots = sub.slots();
+            R3.slotCount = (unsigned)R3.slots->size();
+            R3.slotStride = R.slotStride;
+            R3.slotOffset = R.slotOffset;
+            R3.tolerant = R.tolerant;
+            R3.err = 0; R3.errRet = (T)6;
+            unsigned rsp3 = 0;
+            T* resM = fp3Execute(R3, &sub.program, argsM, n, idV, acols, regs4,
+                                 0, -1, static_cast<T*>(nullptr), rsp3, arena);
+            if (!resM || R3.err)
+            {
+                if (!R3.err) { R.err = EVAL_ERROR; R.errRet = (T)0; }
+                else         { R.err = R3.err; R.errRet = R3.errRet; }
+                goto done;
+            }
+            sub.evalErrorType = EVAL_NO_ERROR;
+
+            for (unsigned c = 0; c < n; ++c)
+                hRow[c] = (resP[(size_t)rsp  * n + c]
+                         - resM[(size_t)rsp3 * n + c]) / ((T)2 * hs[c]);
             break;
         }
 

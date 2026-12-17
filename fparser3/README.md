@@ -69,6 +69,35 @@ caller's exact shared-slot entries.
 * raw C functions — `I_RAW`: called per column with a dense argument
   array (legacy).
 
+### Built-in derivative: `df(f, k[, h])`
+
+Scripts used to hand-roll finite differences for every script function
+(`DFxu=((Fx(u+du,v,t)-Fx(u,v,t))/du)`). `df` replaces that block:
+
+* `df(Fx, 1)` → ∂Fx/∂(1st parameter) at the CALLER's current variable
+  values (`df(Fx, 2)` → ∂/∂(2nd parameter), …); `f` may be a linked
+  sub-parser (Funct) or a raw C function.
+* **Central difference** `(f(+h) − f(−h))/(2h)` — ~2 orders of magnitude
+  more accurate than the forward differences scripts use, at the same
+  cost (2 evaluations).
+* Default step `h = 1e-6 · max(1, |arg|)` per column (scale-aware);
+  an optional third argument overrides it with any expression.
+* Implementation: a new `I_DERIV` opcode runs the sub program twice over
+  the same batch columns (±h on the k-th argument) — vectorizes for free
+  in Eval2/Eval4. Real-only (hidden in complex parsers).
+* **Name-collision rule:** the built-in yields to a linked sub-parser or
+  raw function named `df` (the collection's Lattice models use `df` as an
+  ordinary function name and keep resolving as calls).
+
+### Short-arity sub-parser calls
+
+Linked sub-parser calls may now pass FEWER arguments than the sub's
+parameter list: `f(a, b)` on a `(x,y,z,t)` function binds `a→x`, `b→y`
+and the trailing parameters evaluate to 0. Full-arity calls are
+unchanged; too many arguments is still ILL_PARAMS_AMOUNT. The call opcode
+carries the ACTUAL argument count and the VM zero-fills the unbound
+parameter rows.
+
 ### Compile-time numeric compatibility
 
 Literal exponents expand at compile time exactly like the legacy
@@ -106,6 +135,7 @@ clang++ -std=c++17 -O2 -I../.. -o /tmp/fp3test fp3test.cc \
 /tmp/fp3test A      # expression suite: scalar vs Eval4 over samples
 /tmp/fp3test A2     # complex suite: scalar vs Eval4
 /tmp/fp3test R      # raw C functions (the Import mechanism's built-ins)
+/tmp/fp3test D      # df() derivative built-in + short-arity calls
 /tmp/fp3test M /path/to/mathmodcollection.js [ModelName]
 /tmp/fp3test GC /path/to/mathmodcollection.js   # capture golden fingerprints
 /tmp/fp3test GV /path/to/mathmodcollection.js   # verify against the golden
@@ -128,16 +158,25 @@ Harness env hooks: `FP3_MAXD` (override the MAXD const/slider for
 recursion-depth bisection), `FP3_FXYZ_SUBST` (replace every component's
 Fxyz expression for part bisection).
 
-## Verification status (2026-12-16, post legacy-removal)
+## Verification status (2026-12-17, with df() + short-arity calls)
 
 * Part A: diff=0 (scalar vs Eval4, 992 points).
 * Part A2 (complex): diff=0 (scalar vs Eval4).
 * Part R (raw functions): 640/640 exact (scalar reference, batched
   Eval4 + Eval2, two consecutive calls with different data).
+* Part D (df + short arity): 22/22 — sub-parser and raw-function
+  derivatives vs analytic values (quadratics exact; trig within the
+  central-difference error; raw constants within FD cancellation ~1e-8),
+  explicit step, df inside bigger expressions, fewer-param subs, Eval4
+  bit-exact vs scalar, parse errors, complex gating; short-arity calls
+  bit-exact vs the expanded reference (scalar + Eval4).
 * Part M (187 Iso3D models): **batched Eval4 bit-identical to fp3
   scalar on every model** (0 bad points; 3 models abort the whole batch
-  on legitimately-erroring grids — abortOK).
-* Golden gate: GV checked=266, mismatch=0, missing=0.
+  on legitimately-erroring grids — abortOK). The Lattice models (linked
+  `df` functions) parse and build as before (built-in yields to the
+  linked name).
+* Golden gate: GV checked=266, mismatch=0, missing=0 — the new features
+  are purely additive; existing script results are bit-unchanged.
 
 ## App integration (fp3-only)
 

@@ -84,6 +84,7 @@ const BuiltinDef kBuiltin3[BUILTIN_AMOUNT] =
     /* B_SECH   */ { "sech",  1, BF_ANGLE_IN },
     /* B_SIGN   */ { "sign",  1, 0 },
     /* B_EVAL   */ { "eval",  0, 0 },
+    /* B_DF     */ { "df",    0, BF_REAL_ONLY },
 };
 
 template<typename T>
@@ -99,6 +100,8 @@ bool builtinVisible3(unsigned id)
 {
     if (kBuiltin3[id].flags & BF_COMPLEX_ONLY)
         return IsComplexTrait3<T>::value;
+    if (kBuiltin3[id].flags & BF_REAL_ONLY)
+        return !IsComplexTrait3<T>::value;
     return true;
 }
 
@@ -558,9 +561,15 @@ ExprParser<T>::resolveName(const std::string& name)
     // first (type-gated), then the name table {variable, constant, unit,
     // raw function, sub-parser}, then inline variables, then unknown.
 
-    // 1) builtins (type-gated)
+    // 1) builtins (type-gated). The df built-in yields to a linked
+    // sub-parser or raw function of the same name — collection scripts
+    // use "df" as an ordinary function name (the Lattice models), and
+    // those must keep resolving as calls.
     unsigned bi = builtinIndexOf<T>(name.c_str(), (unsigned)name.size());
-    if (bi != BUILTIN_AMOUNT) { r.kind = R_BUILTIN; r.index = bi; return r; }
+    if (bi != BUILTIN_AMOUNT
+        && !(bi == B_DF && (d.findSubFunc(name) >= 0
+                            || d.findRawFunc(name) >= 0)))
+    { r.kind = R_BUILTIN; r.index = bi; return r; }
 
     // 2) variables
     int vi = d.findVar(name);
@@ -755,6 +764,8 @@ bool ExprParser<T>::parseElement()
             emit(I_EVAL, d.varCount);
             return true;
         }
+        if (id == B_DF)
+            return parseDeriv();
         if (id == B_POW)
         {
             // pow(a, b): the legacy compiler expands a literal exponent
@@ -812,13 +823,106 @@ bool ExprParser<T>::parseElement()
         return true;
 
     case R_SUB:
-        if (!parseCallArgs(d.subFuncs[r.index].params)) return false;
-        emit(I_PCALL, r.index | (d.subFuncs[r.index].params << 16));
+    {
+        // Linked sub-parser calls accept FEWER arguments than the sub's
+        // parameter list: the k arguments bind positionally to the first
+        // k parameters and the remaining parameters evaluate to 0 (the
+        // I_PCALL zero-fills them at run time). Full-arity calls keep the
+        // legacy behaviour; more than params arguments is still
+        // ILL_PARAMS_AMOUNT.
+        const unsigned maxP = d.subFuncs[r.index].params;
+        if (*p != '(') return fail(EXPECT_PARENTH_FUNC), false;
+        ++p;
+        if (!parseExpression())
+        {
+            const char* save = p;
+            skipSpace(save);
+            if (*save == ')') { p = save; return fail(ILL_PARAMS_AMOUNT), false; }
+            return false;   // inner error already reported
+        }
+        unsigned nArgs = 1;
+        while (*p == ',')
+        {
+            ++p;
+            if (!parseExpression()) return false;
+            if (++nArgs > maxP) return fail(ILL_PARAMS_AMOUNT), false;
+        }
+        if (*p != ')') return fail(MISSING_PARENTH), false;
+        ++p; skipSpace(p);
+        emit(I_PCALL, r.index | (nArgs << 16));
         return true;
+    }
 
     default:
         return fail(UNKNOWN_IDENTIFIER), false;
     }
+}
+
+// --- df(f, k[, h]) : central-difference derivative --------------------------
+//
+// f : the name of a LINKED sub-parser or raw C function (resolved at compile
+//     time; the function must already be added to the parser).
+// k : 1-based integer parameter index (1..params of f).
+// h : optional per-column step expression. When absent a dummy row is pushed
+//     and the VM computes 1e-6*max(1,|arg|) per column.
+//
+// The derivative is taken at the CALLER's current variable values:
+// sub-parameter j of the call reads caller variable j (0 when the caller
+// has fewer variables than f has parameters).
+//
+// Emission: [h bytecode | dummy I_LIT 1] then I_DERIV (the step row is
+// replaced in place by the result — net stack effect 0).
+template<typename T>
+bool ExprParser<T>::parseDeriv()
+{
+    if (*p != '(') return fail(EXPECT_PARENTH_FUNC), false;
+    ++p; skipSpace(p);
+
+    // First argument: the function name.
+    std::string fname;
+    const unsigned len = readIdent(p, fname);
+    if (len == 0) return fail(SYNTAX_ERROR), false;
+    p += len;
+    skipSpace(p);
+    const int si = d.findSubFunc(fname);
+    const int ri = (si < 0) ? d.findRawFunc(fname) : -1;
+    if (si < 0 && ri < 0) return fail(UNKNOWN_IDENTIFIER), false;
+    const unsigned params = (si >= 0) ? (unsigned)d.subFuncs[si].params
+                                      : (unsigned)d.rawFuncs[ri].params;
+    const unsigned isRaw  = (si >= 0) ? 0u : 1u;
+
+    if (*p != ',')
+        return fail(*p == ')' ? ILL_PARAMS_AMOUNT : SYNTAX_ERROR), false;
+    ++p; skipSpace(p);
+
+    // Second argument: the 1-based parameter index (integer literal).
+    char* endp = nullptr;
+    const long k = std::strtol(p, &endp, 10);
+    if (endp == p) return fail(SYNTAX_ERROR), false;
+    p = endp; skipSpace(p);
+    if (k < 1 || (unsigned long)k > (long)params)
+        return fail(ILL_PARAMS_AMOUNT), false;
+
+    // Optional third argument: the step expression.
+    bool hasH = false;
+    if (*p == ',')
+    {
+        ++p;
+        if (!parseExpression()) return false;
+        hasH = true;
+    }
+    if (*p != ')')
+        return fail(*p == ',' ? ILL_PARAMS_AMOUNT : MISSING_PARENTH), false;
+    ++p; skipSpace(p);
+
+    if (!hasH)
+        emit(I_LIT, litIndex((T)1));   // dummy step row (VM computes the default)
+    const unsigned fidx = (si >= 0) ? (unsigned)si : (unsigned)ri;
+    emit(I_DERIV, (int)(fidx
+                        | ((unsigned)k << 16)
+                        | ((hasH ? 1u : 0u) << 24)
+                        | (isRaw << 25)));
+    return true;
 }
 
 // --- top level ---------------------------------------------------------------

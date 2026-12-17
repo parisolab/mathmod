@@ -8,6 +8,7 @@
 
 #include "fp3.h"
 #include "fp3_ops.h"
+#include <algorithm>
 #include <utility>
 #include <string>
 
@@ -40,7 +41,7 @@ enum BuiltinId : uint16_t
     B_EXP, B_EXP2, B_FLOOR, B_GET, B_HYPOT, B_IF, B_IMAG, B_INT,
     B_LOG, B_LOG10, B_LOG2, B_MAX, B_MIN, B_POLAR, B_POW, B_PSH,
     B_REAL, B_SEC, B_SIN, B_SINH, B_SQRT, B_TAN, B_TANH, B_TRUNC,
-    B_COTH, B_CSCH, B_ERF, B_ROUND, B_SECH, B_SIGN, B_EVAL,
+    B_COTH, B_CSCH, B_ERF, B_ROUND, B_SECH, B_SIGN, B_EVAL, B_DF,
     BUILTIN_AMOUNT
 };
 
@@ -57,7 +58,8 @@ enum BuiltinFlags
                           // when the parser runs in degree mode)
     BF_ANGLE_OUT = 0x04,  // result is an angle (radians -> degrees in
                           // degree mode)
-    BF_COMPLEX_ONLY = 0x10 // only registered for complex Value_t
+    BF_COMPLEX_ONLY = 0x10, // only registered for complex Value_t
+    BF_REAL_ONLY   = 0x20  // only registered for real Value_t (df)
 };
 
 // The table is defined in fp3_parse.cc (order mirrors the legacy
@@ -97,8 +99,18 @@ enum Fp3Op : uint16_t
     I_GET,        // pop index -> push slots[...]
     I_EVAL,       // arg = nArgs: top nArgs rows are the call arguments;
                   // recursive self-call with them; push the result row
-    I_PCALL,      // arg = funcIdx | (nParams << 16): linked sub-parser call
+    I_PCALL,      // arg = funcIdx | (nActual << 16): linked sub-parser call;
+                  // nActual <= subFuncs[funcIdx].params — the unbound
+                  // trailing parameters evaluate to 0 (short-arity calls)
     I_RAW,        // arg = funcIdx | (nParams << 16): raw C function call
+    I_DERIV,      // arg = funcIdx | (k << 16) | (hasH << 24) | (isRaw << 25):
+                  // central-difference derivative df(f,k[,h]) of a linked
+                  // sub-parser (isRaw=0) or raw C function (isRaw=1) w.r.t.
+                  // its k-th (1-based) parameter, taken at the CALLER's
+                  // current variable values. The top stack row is the step:
+                  // either the explicit h expression, or a dummy row (the
+                  // VM computes 1e-6*max(1,|arg|) per column). The row is
+                  // replaced in place by the derivative (net 0).
     // --- fused binops (compile-time pattern fusion, see tryFuseBin) ---
     // Each consumes the left row in place and pops it: SP-- afterwards.
     I_ADDL,       // arg = literal index:        row op= lits[arg]
@@ -341,6 +353,8 @@ private:
     // and then the call opcode itself. These helpers parse args and return
     // the count parsed; the caller emits the opcode.
     bool parseCallArgs(unsigned required);   // leaves arg rows on the stack
+    bool parseDeriv();                       // df(f, k[, h]) — emits the step
+                                             // row (dummy when absent) + I_DERIV
     bool parseIf();                          // emits cond/branches + JZ/JMP
 
     // --- literal ---
