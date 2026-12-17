@@ -18,7 +18,6 @@
  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA            *
  ***************************************************************************/
 #include "parametersoptions.h"
-#include "../fparser/fparser.hh"
 #include "../fparser3/fp3_bridge.h"
 #include <QtGui>
 #include <math.h>

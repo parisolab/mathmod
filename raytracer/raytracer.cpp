@@ -18,7 +18,6 @@
  ***************************************************************************/
 
 #include "raytracer.h"
-#include "../fparser/fparser.hh"
 #include "../fparser3/fp3_bridge.h"
 
 #include <QVector3D>
@@ -98,7 +97,7 @@ inline double saturate(double v) { return clampd(v, 0.0, 1.0); }
 struct PtrFuncDef
 {
     std::string name;
-    FunctionParser::FunctionPtr fn;
+    MPParser::FunctionPtr fn;
     unsigned param;
 };
 
@@ -124,7 +123,7 @@ MPParser* buildParser(const std::string& expr,
     for (size_t i = 0; i < ptrFuncs.size(); ++i)
         p->AddFunction(ptrFuncs[i].name, ptrFuncs[i].fn, ptrFuncs[i].param);
     p->Parse(expr, vars);
-    if (p->GetParseErrorType() != FunctionParser::FP_NO_ERROR)
+    if (p->GetParseErrorType() != fp3::FP_NO_ERROR)
     {
         std::cerr << "[RayTracer] parse error in \"" << expr << "\" (" << vars
                   << "): " << p->ErrorMsg() << std::endl;
@@ -584,14 +583,14 @@ static void evalBatchRaw(MPParser* F, unsigned nbvar, const std::vector<double>&
         // EvalBatch: Eval4 by default; "Eval2": true scripts abort
         // divergent ray groups (status 5 -> the streak/scalar fallback).
         const double status = F->EvalBatch(&vars[0], nbvar, &res[0], nb);
-        if (status == double(FunctionParser::EVAL_NO_ERROR))
+        if (status == double(fp3::EVAL_NO_ERROR))
         {
             streak = 0;
             for (unsigned e = 0; e < nb; ++e)
                 out[e] = res[e];
             return;
         }
-        if (double(status) == double(FunctionParser::IF_FUNCT_ERROR))
+        if (double(status) == double(fp3::IF_FUNCT_ERROR))
         {
             if (++streak < 64)
             {
@@ -1884,7 +1883,7 @@ public:
             for (size_t f = 0; f < ptrFuncs.size(); ++f)
                 p->AddFunction(ptrFuncs[f].name, ptrFuncs[f].fn, ptrFuncs[f].param);
             p->Parse(expr, vars);
-            if (p->GetParseErrorType() != FunctionParser::FP_NO_ERROR)
+            if (p->GetParseErrorType() != fp3::FP_NO_ERROR)
             {
                 std::cerr << "[RayTracer] internal function \"" << name << "\" failed: "
                           << p->ErrorMsg() << std::endl;
@@ -2021,7 +2020,7 @@ private:
         for (size_t f = 0; f < funcs.size(); ++f)
             p->AddFunction(funcs[f].first, *funcs[f].second);
         p->Parse(expr, "pi");
-        if (p->GetParseErrorType() != FunctionParser::FP_NO_ERROR)
+        if (p->GetParseErrorType() != fp3::FP_NO_ERROR)
         {
             delete p;
             return 0;

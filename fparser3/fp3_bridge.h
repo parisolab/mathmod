@@ -2,26 +2,20 @@
 #define FP3_BRIDGE_H
 
 // ---------------------------------------------------------------------------
-// Engine switch between the legacy fparser and the fparser3 core.
+// MathMod parser wrapper over the fparser3 core (fp3.h).
 //
-// fparser3 is the DEFAULT engine (all mathmod calculations — viewer and
-// ray tracer — run on it). Per-script opt-out: a model JSON object may
-// carry the boolean key "LEGACY": true to run that script on the legacy
-// fparser instead (A/B comparison). The batch-mode key "Eval2": true
-// selects Eval2() over the default Eval4() at the batched call sites.
+// fparser3 is THE engine: all mathmod calculations — viewer and ray
+// tracer — run on it. The batch-mode key "Eval2": true selects Eval2()
+// over the default Eval4() at the batched call sites (read where
+// scripts are ingested and where the ray-tracer scene is built).
 //
-// The keys are read where the script JSON is ingested (drawingoptions)
-// and where the ray-tracer scene is built (raytracerbridge). Parsers
-// resolve their engine LAZILY, at first use (Parse/AddConstant/...), so
-// the construction order relative to JSON ingestion does not matter.
-//
-// MPParser / MPParserC mirror the subset of the legacy FunctionParser /
-// FunctionParser_cd API that MathMod uses, with identical signatures and
-// return types (including the legacy enums), so existing call sites are
-// unaffected apart from the declared type.
+// MPParser / MPParserC mirror the parser API subset that MathMod uses,
+// with identical signatures and return types, as thin wrappers around
+// fp3::Parser<double> / fp3::Parser<std::complex<double>>. Parsers
+// resolve LAZILY, at first use (Parse/AddConstant/...), so the
+// construction order relative to JSON ingestion does not matter.
 // ---------------------------------------------------------------------------
 
-#include "../fparser/fparser.hh"
 #include "fp3.h"
 
 #include <complex>
@@ -30,22 +24,9 @@
 
 namespace fp3switch
 {
-    // Engine codes for the global per-script selection. Written on the
-    // main thread while ingesting a script; read ( lazily ) by parsers.
-    // Default: fparser3; "LEGACY": true opts a script back to the
-    // legacy fparser (A/B comparison).
-    enum EngineCode { ENG_LEGACY = 0, ENG_FP3 = 1 };
-
-    inline constexpr int defaultEngine() { return (int)ENG_FP3; }
-
-    inline int& engineCode() { static int v = defaultEngine(); return v; }
-    inline void setEngine(int code) { engineCode() = code; }
-    inline int engine() { return engineCode(); }
-
     // Per-script batch mode: which evaluator the batched call sites use —
-    // Eval4 (divergence-tolerant, default) or Eval2 (legacy abort-on-
-    // divergence semantics with the caller's scalar fallback). Applies to
-    // whichever engine is active (legacy and fp3 both implement both).
+    // Eval4 (divergence-tolerant, default) or Eval2 (abort-on-divergence
+    // semantics with the caller's scalar fallback).
     enum BatchMode { BATCH_EVAL4 = 0, BATCH_EVAL2 = 1 };
 
     inline constexpr int defaultBatchMode() { return (int)BATCH_EVAL4; }
@@ -57,16 +38,18 @@ namespace fp3switch
 }
 
 // ---------------------------------------------------------------------------
-// Real (double) parser switch.
+// Real (double) parser wrapper.
 // ---------------------------------------------------------------------------
 class MPParser
 {
 public:
+    typedef fp3::Parser<double>::FunctionPtr FunctionPtr;
+
     MPParser()
-        : mResolved(false), mLegacy(nullptr), mF3(nullptr) {}
+        : mResolved(false), mF3(nullptr) {}
 
     MPParser(const MPParser& o)
-        : mResolved(false), mLegacy(nullptr), mF3(nullptr)
+        : mResolved(false), mF3(nullptr)
     {
         if (o.mResolved) { resolve(); copyFrom(o); }
     }
@@ -76,7 +59,7 @@ public:
         if (this != &o)
         {
             release();
-            mResolved = false; mLegacy = nullptr; mF3 = nullptr;
+            mResolved = false; mF3 = nullptr;
             if (o.mResolved) { resolve(); copyFrom(o); }
         }
         return *this;
@@ -86,42 +69,39 @@ public:
 
     int Parse(const char* function, const std::string& vars,
               bool useDegrees = false)
-    { resolve(); return mIsFp3 ? mF3->Parse(function, vars, useDegrees) : mLegacy->Parse(function, vars, useDegrees); }
+    { resolve(); return mF3->Parse(function, vars, useDegrees); }
 
     int Parse(const std::string& function, const std::string& vars,
               bool useDegrees = false)
-    { resolve(); return mIsFp3 ? mF3->Parse(function, vars, useDegrees) : mLegacy->Parse(function, vars, useDegrees); }
+    { resolve(); return mF3->Parse(function, vars, useDegrees); }
 
     bool AddConstant(const std::string& name, double value)
-    { resolve(); return mIsFp3 ? mF3->AddConstant(name, value) : mLegacy->AddConstant(name, value); }
+    { resolve(); return mF3->AddConstant(name, value); }
 
     bool AddUnit(const std::string& name, double value)
-    { resolve(); return mIsFp3 ? mF3->AddUnit(name, value) : mLegacy->AddUnit(name, value); }
+    { resolve(); return mF3->AddUnit(name, value); }
 
-    bool AddFunction(const std::string& name,
-                     FunctionParser::FunctionPtr fn, unsigned paramsAmount)
-    { resolve(); return mIsFp3 ? mF3->AddFunction(name, fn, paramsAmount) : mLegacy->AddFunction(name, fn, paramsAmount); }
+    bool AddFunction(const std::string& name, FunctionPtr fn,
+                     unsigned paramsAmount)
+    { resolve(); return mF3->AddFunction(name, fn, paramsAmount); }
 
     bool AddFunction(const std::string& name, MPParser& sub)
-    {
-        resolve(); sub.resolve();
-        if (engineOf() != sub.engineOf()) return false;  // no cross-engine linking
-        return mIsFp3 ? mF3->AddFunction(name, *sub.mF3)
-                      : mLegacy->AddFunction(name, *sub.mLegacy);
-    }
+    { resolve(); sub.resolve(); return mF3->AddFunction(name, *sub.mF3); }
 
     double Eval(const double* vars)
-    { resolve(); return mIsFp3 ? mF3->Eval(vars) : mLegacy->Eval(vars); }
+    { resolve(); return mF3->Eval(vars); }
 
     double Eval2(const double* Vars, unsigned Nbvar, double* results,
                  unsigned NbStack, int position = -1, unsigned vStride = 1,
                  unsigned slotStride = 0, unsigned slotOffset = 0)
-    { resolve(); return mIsFp3 ? mF3->Eval2(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset) : mLegacy->Eval2(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset); }
+    { resolve(); return mF3->Eval2(Vars, Nbvar, results, NbStack, position,
+                                   vStride, slotStride, slotOffset); }
 
     double Eval4(const double* Vars, unsigned Nbvar, double* results,
                  unsigned NbStack, int position = -1, unsigned vStride = 1,
                  unsigned slotStride = 0, unsigned slotOffset = 0)
-    { resolve(); return mIsFp3 ? mF3->Eval4(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset) : mLegacy->Eval4(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset); }
+    { resolve(); return mF3->Eval4(Vars, Nbvar, results, NbStack, position,
+                                   vStride, slotStride, slotOffset); }
 
     // Batched evaluation honoring the per-script batch mode
     // ("Eval2": true -> Eval2; default Eval4). The status protocol is
@@ -137,76 +117,59 @@ public:
                        slotStride, slotOffset); }
 
     void AllocateStackMemory(unsigned nbStack, int nbvar = 0)
-    { resolve();
-      if (mIsFp3) mF3->AllocateStackMemory(nbStack, nbvar);
-      else mLegacy->AllocateStackMemory(nbStack, nbvar); }
+    { resolve(); mF3->AllocateStackMemory(nbStack, nbvar); }
 
     void SetSharedStackSave(std::vector<double>* slotStore)
-    { resolve();
-      if (mIsFp3) mF3->SetSharedStackSave(slotStore);
-      else mLegacy->SetSharedStackSave(slotStore); }
+    { resolve(); mF3->SetSharedStackSave(slotStore); }
 
     int EvalError() const
-    { resolve(); return mIsFp3 ? mF3->EvalError() : mLegacy->EvalError(); }
+    { resolve(); return mF3->EvalError(); }
 
-    // Legacy enum type preserved (values identical in both engines).
-    FunctionParser::ParseErrorType GetParseErrorType() const
-    { resolve();
-      return static_cast<FunctionParser::ParseErrorType>(
-                 mIsFp3 ? (int)mF3->GetParseErrorType()
-                        : (int)mLegacy->GetParseErrorType()); }
+    fp3::ParseErrorType GetParseErrorType() const
+    { resolve(); return mF3->GetParseErrorType(); }
 
     const char* ErrorMsg() const
-    { resolve(); return mIsFp3 ? mF3->ErrorMsg() : mLegacy->ErrorMsg(); }
+    { resolve(); return mF3->ErrorMsg(); }
 
 private:
-    int engineOf() const
-    { return mIsFp3 ? (int)fp3switch::ENG_FP3 : (int)fp3switch::ENG_LEGACY; }
-
     void resolve() const
     {
         if (!mResolved)
         {
-            const int eng = fp3switch::engine();
-            mIsFp3 = (eng == fp3switch::ENG_FP3);
-            if (mIsFp3)      mF3     = new fp3::Parser<double>();
-            else             mLegacy = new FunctionParser();
+            mF3 = new fp3::Parser<double>();
             mResolved = true;
         }
     }
 
     void release()
     {
-        delete mLegacy; mLegacy = nullptr;
-        delete mF3;     mF3 = nullptr;
+        delete mF3; mF3 = nullptr;
         mResolved = false;
     }
 
     void copyFrom(const MPParser& o) const
     {
-        if (mIsFp3)      mF3     = new fp3::Parser<double>(*o.mF3);
-        else             mLegacy = new FunctionParser(*o.mLegacy);
+        mF3 = new fp3::Parser<double>(*o.mF3);
     }
 
     mutable bool mResolved;
-    mutable bool mIsFp3 = false;
-    mutable FunctionParser* mLegacy;
     mutable fp3::Parser<double>* mF3;
 };
 
 // ---------------------------------------------------------------------------
-// Complex parser switch (legacy FunctionParser_cd counterpart).
+// Complex parser wrapper.
 // ---------------------------------------------------------------------------
 class MPParserC
 {
 public:
     typedef std::complex<double> Cplx;
+    typedef fp3::Parser<Cplx>::FunctionPtr FunctionPtr;
 
     MPParserC()
-        : mResolved(false), mLegacy(nullptr), mF3(nullptr) {}
+        : mResolved(false), mF3(nullptr) {}
 
     MPParserC(const MPParserC& o)
-        : mResolved(false), mLegacy(nullptr), mF3(nullptr)
+        : mResolved(false), mF3(nullptr)
     {
         if (o.mResolved) { resolve(); copyFrom(o); }
     }
@@ -216,7 +179,7 @@ public:
         if (this != &o)
         {
             release();
-            mResolved = false; mLegacy = nullptr; mF3 = nullptr;
+            mResolved = false; mF3 = nullptr;
             if (o.mResolved) { resolve(); copyFrom(o); }
         }
         return *this;
@@ -226,45 +189,42 @@ public:
 
     int Parse(const char* function, const std::string& vars,
               bool useDegrees = false)
-    { resolve(); return mIsFp3 ? mF3->Parse(function, vars, useDegrees) : mLegacy->Parse(function, vars, useDegrees); }
+    { resolve(); return mF3->Parse(function, vars, useDegrees); }
 
     int Parse(const std::string& function, const std::string& vars,
               bool useDegrees = false)
-    { resolve(); return mIsFp3 ? mF3->Parse(function, vars, useDegrees) : mLegacy->Parse(function, vars, useDegrees); }
+    { resolve(); return mF3->Parse(function, vars, useDegrees); }
 
     bool AddConstant(const std::string& name, double value)
-    { resolve(); return mIsFp3 ? mF3->AddConstant(name, Cplx(value)) : mLegacy->AddConstant(name, Cplx(value)); }
+    { resolve(); return mF3->AddConstant(name, Cplx(value)); }
 
     bool AddUnit(const std::string& name, double value)
-    { resolve(); return mIsFp3 ? mF3->AddUnit(name, Cplx(value)) : mLegacy->AddUnit(name, Cplx(value)); }
+    { resolve(); return mF3->AddUnit(name, Cplx(value)); }
 
-    bool AddFunction(const std::string& name,
-                     FunctionParser_cd::FunctionPtr fn, unsigned paramsAmount)
-    { resolve(); return mIsFp3 ? mF3->AddFunction(name, fn, paramsAmount) : mLegacy->AddFunction(name, fn, paramsAmount); }
+    bool AddFunction(const std::string& name, FunctionPtr fn,
+                     unsigned paramsAmount)
+    { resolve(); return mF3->AddFunction(name, fn, paramsAmount); }
 
     bool AddFunction(const std::string& name, MPParserC& sub)
-    {
-        resolve(); sub.resolve();
-        if (engineOf() != sub.engineOf()) return false;  // no cross-engine linking
-        return mIsFp3 ? mF3->AddFunction(name, *sub.mF3)
-                      : mLegacy->AddFunction(name, *sub.mLegacy);
-    }
+    { resolve(); sub.resolve(); return mF3->AddFunction(name, *sub.mF3); }
 
     Cplx Eval(const Cplx* vars)
-    { resolve(); return mIsFp3 ? mF3->Eval(vars) : mLegacy->Eval(vars); }
+    { resolve(); return mF3->Eval(vars); }
 
     Cplx EvalC(const Cplx* vars)
-    { resolve(); return mIsFp3 ? mF3->EvalC(vars) : mLegacy->EvalC(vars); }
+    { resolve(); return mF3->EvalC(vars); }
 
     Cplx Eval2(const Cplx* Vars, unsigned Nbvar, Cplx* results,
                unsigned NbStack, int position = -1, unsigned vStride = 1,
                unsigned slotStride = 0, unsigned slotOffset = 0)
-    { resolve(); return mIsFp3 ? mF3->Eval2(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset) : mLegacy->Eval2(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset); }
+    { resolve(); return mF3->Eval2(Vars, Nbvar, results, NbStack, position,
+                                   vStride, slotStride, slotOffset); }
 
     Cplx Eval4(const Cplx* Vars, unsigned Nbvar, Cplx* results,
                unsigned NbStack, int position = -1, unsigned vStride = 1,
                unsigned slotStride = 0, unsigned slotOffset = 0)
-    { resolve(); return mIsFp3 ? mF3->Eval4(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset) : mLegacy->Eval4(Vars, Nbvar, results, NbStack, position, vStride, slotStride, slotOffset); }
+    { resolve(); return mF3->Eval4(Vars, Nbvar, results, NbStack, position,
+                                   vStride, slotStride, slotOffset); }
 
     // Batched evaluation honoring the per-script batch mode
     // ("Eval2": true -> Eval2; default Eval4).
@@ -278,59 +238,42 @@ public:
                        slotStride, slotOffset); }
 
     void AllocateStackMemory(unsigned nbStack, int nbvar = 0)
-    { resolve();
-      if (mIsFp3) mF3->AllocateStackMemory(nbStack, nbvar);
-      else mLegacy->AllocateStackMemory(nbStack, nbvar); }
+    { resolve(); mF3->AllocateStackMemory(nbStack, nbvar); }
 
     void SetSharedStackSave(std::vector<Cplx>* slotStore)
-    { resolve();
-      if (mIsFp3) mF3->SetSharedStackSave(slotStore);
-      else mLegacy->SetSharedStackSave(slotStore); }
+    { resolve(); mF3->SetSharedStackSave(slotStore); }
 
     int EvalError() const
-    { resolve(); return mIsFp3 ? mF3->EvalError() : mLegacy->EvalError(); }
+    { resolve(); return mF3->EvalError(); }
 
-    FunctionParser::ParseErrorType GetParseErrorType() const
-    { resolve();
-      return static_cast<FunctionParser::ParseErrorType>(
-                 mIsFp3 ? (int)mF3->GetParseErrorType()
-                        : (int)mLegacy->GetParseErrorType()); }
+    fp3::ParseErrorType GetParseErrorType() const
+    { resolve(); return mF3->GetParseErrorType(); }
 
     const char* ErrorMsg() const
-    { resolve(); return mIsFp3 ? mF3->ErrorMsg() : mLegacy->ErrorMsg(); }
+    { resolve(); return mF3->ErrorMsg(); }
 
 private:
-    int engineOf() const
-    { return mIsFp3 ? (int)fp3switch::ENG_FP3 : (int)fp3switch::ENG_LEGACY; }
-
     void resolve() const
     {
         if (!mResolved)
         {
-            const int eng = fp3switch::engine();
-            mIsFp3 = (eng == fp3switch::ENG_FP3);
-            if (mIsFp3)      mF3     = new fp3::Parser<Cplx>();
-            else             mLegacy = new FunctionParser_cd();
+            mF3 = new fp3::Parser<Cplx>();
             mResolved = true;
         }
     }
 
     void release()
     {
-        delete mLegacy; mLegacy = nullptr;
-        delete mF3;     mF3 = nullptr;
+        delete mF3; mF3 = nullptr;
         mResolved = false;
     }
 
     void copyFrom(const MPParserC& o) const
     {
-        if (mIsFp3)      mF3     = new fp3::Parser<Cplx>(*o.mF3);
-        else             mLegacy = new FunctionParser_cd(*o.mLegacy);
+        mF3 = new fp3::Parser<Cplx>(*o.mF3);
     }
 
     mutable bool mResolved;
-    mutable bool mIsFp3 = false;
-    mutable FunctionParser_cd* mLegacy;
     mutable fp3::Parser<Cplx>* mF3;
 };
 

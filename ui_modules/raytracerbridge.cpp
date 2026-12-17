@@ -23,7 +23,6 @@
                       //  only through mathmod.h)
 #include "../raytracer/raytracer.h"
 #include "../pariso/parisoobject.h"
-#include "../fparser/fparser.hh"
 
 #include <QJsonArray>
 #include <QVector3D>
@@ -62,7 +61,7 @@ double evalScalar(const std::string& expr, MasterThread* mt, bool& ok)
     for (size_t k = 0; k < mt->SliderNames.size() && k < mt->SliderValues.size(); ++k)
         p.AddConstant(mt->SliderNames[k], mt->SliderValues[k]);
     p.Parse(expr, "pi");
-    if (p.GetParseErrorType() != FunctionParser::FP_NO_ERROR)
+    if (p.GetParseErrorType() != fp3::FP_NO_ERROR)
         return 0.0;
     double vals[1] = {kPi};
     double v = p.Eval(vals);
@@ -218,7 +217,7 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
     for (uint j = 0; j < mt->FunctSize && j < mt->Functs.size() && j < mt->FunctNames.size(); ++j)
     {
         // Recursive eval() helpers are registered like any other function:
-        // the fparser fork implements eval() as a built-in (cEval opcode,
+        // fparser3 implements eval() as a built-in (cEval opcode,
         // recursive re-run of the owning parser), and each render thread
         // compiles private parser copies, so the recursion is thread-safe.
         if (mt->Functs[j].empty())
@@ -276,25 +275,9 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             if (v.isBool()) rtSphereAll = v.toBool();
             else if (v.isArray()) rtSphereArr = v.toArray();
         }
-        // Parser engine + batch mode selection (same key shape as the
-        // viewer path).
+        // Batch mode selection (same key shape as the viewer path).
         {
-            // Engine: default fparser3; "FP3" -> fparser3 (explicit),
-            // "LEGACY" -> legacy fparser (A/B comparison).
-            bool fp3 = modelJson["Iso3D"].toObject()["FP3"].toBool();
-            if (!fp3) fp3 = modelJson["Param3D"].toObject()["FP3"].toBool();
-            if (!fp3) fp3 = modelJson["Param3D_C"].toObject()["FP3"].toBool();
-            if (!fp3) fp3 = modelJson["Param4D"].toObject()["FP3"].toBool();
-            if (!fp3) fp3 = modelJson["Param4D_C"].toObject()["FP3"].toBool();
-            bool legacy = modelJson["Iso3D"].toObject()["LEGACY"].toBool();
-            if (!legacy) legacy = modelJson["Param3D"].toObject()["LEGACY"].toBool();
-            if (!legacy) legacy = modelJson["Param3D_C"].toObject()["LEGACY"].toBool();
-            if (!legacy) legacy = modelJson["Param4D"].toObject()["LEGACY"].toBool();
-            if (!legacy) legacy = modelJson["Param4D_C"].toObject()["LEGACY"].toBool();
-            if (fp3)         fp3switch::setEngine(fp3switch::ENG_FP3);
-            else if (legacy) fp3switch::setEngine(fp3switch::ENG_LEGACY);
-            else             fp3switch::setEngine(fp3switch::defaultEngine());
-            // Batch mode: "Eval2": true -> Eval2(); default Eval4().
+            // "Eval2": true -> Eval2(); default Eval4().
             bool ev2 = modelJson["Iso3D"].toObject()["Eval2"].toBool();
             if (!ev2) ev2 = modelJson["Param3D"].toObject()["Eval2"].toBool();
             if (!ev2) ev2 = modelJson["Param3D_C"].toObject()["Eval2"].toBool();

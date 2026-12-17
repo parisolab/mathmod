@@ -1,8 +1,11 @@
 # fparser3 — bytecode/VM rewrite of the MathMod fparser core
 
-`fparser3` replaces the legacy `fparser` with a **single bytecode/VM
-engine**: one program format, one executor, one divergence concept. It
-exists to be maintainable and debuggable.
+`fparser3` is **the** MathMod expression engine: a **single
+bytecode/VM engine** — one program format, one executor, one divergence
+concept. It replaced the legacy `fparser`, which has since been
+**removed from the codebase** (2026-12-16); every calculation — viewer
+and ray tracer — runs on fp3. It exists to be maintainable and
+debuggable.
 
 ## Files
 
@@ -13,8 +16,9 @@ exists to be maintainable and debuggable.
 | `fp3_ops.h`      | numeric operations (exact legacy semantics) |
 | `fp3_parse.cc`   | recursive-descent parser compiled DIRECTLY into bytecode   |
 | `fp3_vm.cc`      | the virtual machine + the compatibility facade             |
-| `fp3_bridge.h`    | `MPParser` / `MPParserC` — the app's engine switch (legacy ↔ fp3) |
-| `tests/fp3test.cc` | differential harness vs the legacy fparser               |
+| `fp3_bridge.h`   | `MPParser` / `MPParserC` — the app wrapper + batch-mode key |
+| `tests/fp3test.cc` | self-consistency + golden-fingerprint harness            |
+| `tests/fp3_golden.txt` | golden fingerprints (266 components) — the regression gate |
 
 ## Architecture (the whole design in one paragraph)
 
@@ -89,105 +93,125 @@ Build any TU with `-DFP3_DEBUG` and the VM/facade print:
 (ip, opcode, SP, computed maxDepth) if a run grows past the computed
 stack depth — the first place to look if a model misbehaves.
 
-The differential harness (`tests/fp3test.cc`) compares fp3 against the
-legacy parser on the full `mathmodcollection.js`:
+## Test harness
+
+The harness (`tests/fp3test.cc`) checks **self-consistency** (the batch
+paths must reproduce the scalar path exactly) plus the **golden
+fingerprints** over the full collection:
 
 ```
 cd fparser3/tests
-clang++ -std=c++17 -O2 -I../../fparser -o /tmp/fp3test fp3test.cc \
-      ../../fparser/fparser.cc ../fp3_parse.cc ../fp3_vm.cc
-/tmp/fp3test A     # expression suite (scalar)
-/tmp/fp3test A2    # complex suite (scalar)
+clang++ -std=c++17 -O2 -I../.. -o /tmp/fp3test fp3test.cc \
+      ../fp3_parse.cc ../fp3_vm.cc
+/tmp/fp3test A      # expression suite: scalar vs Eval4 over samples
+/tmp/fp3test A2     # complex suite: scalar vs Eval4
+/tmp/fp3test R      # raw C functions (the Import mechanism's built-ins)
 /tmp/fp3test M /path/to/mathmodcollection.js [ModelName]
+/tmp/fp3test GC /path/to/mathmodcollection.js   # capture golden fingerprints
+/tmp/fp3test GV /path/to/mathmodcollection.js   # verify against the golden
 ```
 
 Part M evaluates every Iso3D model through the application pipeline
 (8-var main parsers, 4-var Funct sub-parsers, shared slots, app-const
-replica): scalar grid comparison against legacy scalar, plus batched
-`Eval4` comparison against legacy scalar per point (the ground truth).
+replica) and compares batched `Eval4` against the **fp3 scalar** value
+per point — they must be bit-identical.
+
+**Golden fingerprints (GC/GV)**: per model/component, FNV-64 hashes of
+the exact bit patterns of (a) the scalar grid evaluation (value + error
+code per point) and (b) the Eval4 batched results (per-batch status +
+result bits), stored tab-separated in `tests/fp3_golden.txt`. GC
+rewrites it, GV verifies (`mismatch=0 missing=0` is the acceptance
+gate). This replaced the differential-vs-legacy oracle when the legacy
+parser was removed.
+
 Harness env hooks: `FP3_MAXD` (override the MAXD const/slider for
 recursion-depth bisection), `FP3_FXYZ_SUBST` (replace every component's
 Fxyz expression for part bisection).
 
-## Verification status (2026-12-15)
+## Verification status (2026-12-16, post legacy-removal)
 
-* Part A: same=1004, diff=0, errMismatch=0.
-* Part A2 (complex): same=405, diff=0, errMismatch=0.
-* Part M (187 Iso3D models, ~10.25M scalar + ~3M batched points):
-  0 error-class mismatches; batched Eval4 bit-identical to legacy
-  scalar on 174 models — including all recursion-heavy ones (Indra
-  524288 pts, Mandelbulb, Mandelbrot_escape_eval, AGSB, Apollonian
-  variant); 10 models differ by ULP-level amounts (≤ ~1e-8 relative,
-  chaotic-trajectory ordering in iterative surfaces); 3 models abort
-  on every point because the model itself errors there (matches the
-  legacy per-point error behaviour).
+* Part A: diff=0 (scalar vs Eval4, 992 points).
+* Part A2 (complex): diff=0 (scalar vs Eval4).
+* Part R (raw functions): 640/640 exact (scalar reference, batched
+  Eval4 + Eval2, two consecutive calls with different data).
+* Part M (187 Iso3D models): **batched Eval4 bit-identical to fp3
+  scalar on every model** (0 bad points; 3 models abort the whole batch
+  on legitimately-erroring grids — abortOK).
+* Golden gate: GV checked=266, mismatch=0, missing=0.
 
-## App integration (two-engine switch)
+## App integration (fp3-only)
 
-`fparser3/fp3_bridge.h` (`MPParser` / `MPParserC`) routes to two
-engines: **fparser3 (default)** and the legacy fparser. A script may
-opt back with a JSON key on any model object (`Iso3D` / `Param3D` /
-`Param3D_C` / `Param4D` / `Param4D_C`):
+`fparser3/fp3_bridge.h` (`MPParser` / `MPParserC`) wraps
+`fp3::Parser<double>` / `fp3::Parser<complex<double>>` with the API
+subset MathMod uses. Parsers resolve lazily at first use. The only
+per-script key is:
 
-* `"LEGACY": true` → legacy fparser (A/B comparison)
-* `"FP3": true`    → fparser3 (explicit; same as the default)
-* `"Eval2": true`  → batched call sites use `Eval2()` instead of the
-  default `Eval4()` (orthogonal to the engine choice — applies to
-  whichever engine is active)
+* `"Eval2": true` → batched call sites use `Eval2()` instead of the
+  default `Eval4()` (`fp3switch::setBatchMode` / `useEval2`).
 
-The keys are read where scripts are ingested (`ui_modules/
+The key is read where scripts are ingested (`ui_modules/
 drawingoptions.cpp`) and where the ray-tracer scene is built
-(`ui_modules/raytracerbridge.cpp`); the switch lives in
-`fp3switch` (`setEngine` / `setBatchMode`). Parsers resolve their
-engine lazily at first use.
+(`ui_modules/raytracerbridge.cpp`). The former `"LEGACY"` / `"FP3"`
+engine keys were removed together with the legacy parser.
 
-## Performance vs the legacy fparser (2026-12-15, Apple Silicon, -O2)
+## Legacy removal + golden gate (2026-12-16)
 
-Dedicated comparison (`/tmp/fp3test P <collection> [Model]`): legacy and
-fp3 in one process, every mode over the model grid, correctness counts
-vs the legacy scalar ground truth. Grid capped at 64 per axis
-(262,144 pts/component).
+The legacy `fparser/` directory was removed along with every reference
+(`MathMod.pro` entries, the `fparser.hh` includes in
+`pariso/commun.h`, `raytracer/raytracer.cpp`,
+`ui_modules/raytracerbridge.cpp`, `ui_modules/parametersoptions.cpp`,
+the `FunctionParser::*` type/status uses, and the LEGACY engine keys).
+The app's own status-code enum in `pariso/commun.h` is independent and
+stays (its comment now points at `fp3.h`).
+
+Removal was gated by golden fingerprints captured **before** the
+surgery: 266 component hashes over the whole collection. A controlled
+variant experiment (current harness + only the const-evaluator reverted
+to legacy) reproduced the pre-removal hashes bit-for-bit, proving the
+engine and pipeline wiring were untouched. The 44 components whose
+harness values shifted ULP-level between the two captures were traced
+to the harness's own const-evaluator switch (legacy → fp3) — the
+application always evaluated consts through the bridge (fp3), so app
+behavior is unchanged; the committed golden is the post-removal,
+app-faithful baseline.
+
+## Performance reference (Apple Silicon, -O2)
+
+Historical comparison numbers vs the legacy parser are no longer
+reproducible (legacy removed); the fp3 figures below stand as the
+reference. Grid capped at 64 per axis (262,144 pts/component).
 
 ### Eval4 — the application's heavy path
 
-| model      | legacy               | **fparser3**              |
-|------------|----------------------|---------------------------|
-| AGSB       | 21.9 ms — aborts ALL (documented limitation: true-branch errors on inert data) | **148.7 ms — completes, correct within 1 ULP** |
-| Indra ×2   | 618 ms / 613 ms      | **560 ms / 564 ms**       |
-| Mandelbulb | 2.9 ms — 34% abort   | **26.1 ms — completes**   |
-| BrokenJar c0 | 52 ms — 62% abort  | **209 ms — completes**    |
-| BrokenJar c2 | 50 ms — 22% abort  | **122 ms — completes**    |
-
-**fp3 is the fastest Eval4 on every model, and divergence-completes AGSB
-correctly** (the legacy aborts all points). Where both complete they are
-bit-identical (Indra: 524,288 pts exact).
+| model      | **fparser3 Eval4**          |
+|------------|-----------------------------|
+| AGSB       | 120.5 ms — completes divergent regions correctly |
+| Indra ×2   | 442.3 ms                    |
+| Mandelbulb | 18.0 ms — completes         |
 
 ### Eval2 (abort-on-divergence semantics)
 
-| model      | legacy | fparser3 |
-|------------|--------|----------|
-| AGSB       | 21.3 ms | 19.3 ms (all abort — divergent model) |
-| Indra ×2   | 85 ms  | **83 ms** (identical abort counts) |
-| Mandelbulb | **2.1 ms** | 4.2 ms (identical abort counts) |
-| BrokenJar c0 | **44 ms** | 90 ms (identical abort counts) |
+| model      | fparser3 Eval2 |
+|------------|----------------|
+| AGSB       | 15.2 ms        |
+| Indra ×2   | 64.2 ms        |
+| Mandelbulb | 2.6 ms         |
 
 ### Scalar Eval (UI/preview path) — after the single-lane optimization
 
-| model      | legacy | fparser3 | fp3/legacy |
-|------------|--------|----------|------------|
-| AGSB       | **268 ms** | 337 ms | 1.26× |
-| AGSB (MAXD=0) | **77 ms** | 100 ms | 1.30× |
-| Indra ×2   | **2.28 s** | 2.66 s | 1.16× |
-| Mandelbulb | **53.8 ms** | 97.6 ms | 1.81× |
-| BrokenJar c0 | **427 ms** | 977 ms | 2.29× |
-| BrokenJar c2 | **259 ms** | 591 ms | 2.28× |
+| model      | fparser3 scalar |
+|------------|-----------------|
+| AGSB       | ~337 ms         |
+| Indra ×2   | ~2.3 s          |
+| Mandelbulb | ~98 ms          |
 
-The first measurement of fp3 scalar showed a 2.5–2.7× gap vs legacy.
-Diagnosis: (a) per-instruction column-loop overhead (the runtime column
-count prevented constant folding even for one column) and (b) per-call /
-per-recursion heap traffic (variable normalization copy, per-eval
-identity-map vectors, per-call maps/registers). Fixed INSIDE the single
-executor — no second evaluation path:
+The first measurement of fp3 scalar showed a 2.5–2.7× gap vs the (then
+existing) legacy engine. Diagnosis: (a) per-instruction column-loop
+overhead (the runtime column count prevented constant folding even for
+one column) and (b) per-call / per-recursion heap traffic (variable
+normalization copy, per-eval identity-map vectors, per-call
+maps/registers). Fixed INSIDE the single executor — no second
+evaluation path:
 
 * `fp3ExecuteBody<T, Single>` — the executor templated on the
   single-column case: `n` becomes the compile-time constant 1, every
@@ -200,21 +224,6 @@ executor — no second evaluation path:
   buffers (no allocation after warm-up).
 * The per-eval / per-sub-call identity column maps became reusable
   thread-local vectors (LIFO usage pattern).
-
-Result: fp3 scalar improved 1.6–2.4× (AGSB 692→337 ms, Indra 4.39→2.66 s,
-Mandelbulb 230→98 ms, BrokenJar c0 1969→977 ms) — the legacy gap closed
-to 1.16–1.3× on the recursion-dominant models. Batch modes also improved
-slightly (AGSB Eval4 148.7→140.5 ms, Indra Eval4 560→545 ms).
-
-The legacy scalar engine remains the fastest single-point evaluator;
-the application's heavy paths all use Eval4, where fp3 leads on every
-model.
-
-Harness note: fp3 differs from the legacy scalar engine by
-~1 ULP on a fraction of points on recursion models (AGSB: ~16%);
-magnitudes ≤1e-8 relative everywhere (Part M threshold). The interleaved
-per-point comparison of Part M (the acceptance criterion) shows exact
-equality within that threshold.
 
 ## Batch-performance work: profile-driven optimizations (2026-12-15/16)
 
@@ -261,9 +270,7 @@ Measured cumulative effect vs the pre-optimization baseline
 | Mandelbulb | 21.6 → **18.0 ms** (-17%) | 3.6 → **2.6 ms** (-28%) | ~108 → ~107 ms |
 
 Instruction counts dropped 11–22% (AGSB scalar 1133 → 882 instr/pt;
-Indra 7150 → 5770). Correctness unchanged: Part A/A2 diff=0, the full
-187-model sweep shows the same models at the same ULP-level counts as
-before (Arena 373, Gyroidal 71, BrokenJar 85/956288, …; nothing new).
+Indra 7150 → 5770).
 
 ## Known gaps / next steps
 

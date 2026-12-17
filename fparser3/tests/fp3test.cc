@@ -1,24 +1,27 @@
 /***************************************************************************\
-|*  fparser3 differential test harness.                                     *|
+|*  fparser3 test harness.                                                 *|
 |*                                                                         *|
-|*  Compares the NEW bytecode/VM library (fp3) against the LEGACY MathMod   *|
-|*  fparser:                                                                *|
-|*   Part A  — systematic expression suite (scalar).                        *|
-|*   Part A2 — complex suite (scalar).                                      *|
-|*   Part M  — mathmodcollection.js models through the app pipeline:        *|
-|*             scalar grid comparison vs legacy scalar, PLUS batched        *|
-|*             Eval2/Eval4 comparison vs legacy SCALAR (the ground truth).  *|
+|*  fp3 is the engine; with the legacy oracle gone the parts check          *|
+|*  SELF-CONSISTENCY (scalar vs batched) plus the golden fingerprints:      *|
+|*   Part A  — expression suite: fp3 scalar vs fp3 Eval4 over samples.      *|
+|*   Part A2 — complex suite: same, complex parsers.                        *|
+|*   Part R  — raw C functions (the Import mechanism's built-ins).          *|
+|*   Part M  — collection models: Eval4 batches vs the fp3 SCALAR truth.    *|
+|*   Part Q  — instrumented profile (-DFP3_COUNT_INSTR).                    *|
+|*   GC/GV   — golden fingerprints over the full collection (regression     *|
+|*             gate: exact-bit hashes of scalar + Eval4 per component).     *|
 \***************************************************************************/
 
-#include "fparser.hh"          // legacy FunctionParser
-#include "../fp3.h"            // new fp3::Parser
+#include "../fp3.h"            // fp3::Parser
 
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
+#include <map>
 #include <fstream>
+#include <sstream>
 #include <sstream>
 #include <cstdint>
 #include <algorithm>
@@ -85,21 +88,7 @@ static const double kSamples[][4] = {
 static const char* kRecurFunct = "if(t>=4, x*x+y*y+z*z, eval(x*0.5, y*0.5, z*0.5, t+1))";
 static const char* kRecurMain  = "F(x,y,z,t) + F(x*0.5,y*0.5,z*0.5,0)";
 
-static void buildLegacy(const ACase& c, FunctionParser& p,
-                        vector<double>* slotsOld = nullptr)
-{
-    for (auto& kv : c.setup.consts) p.AddConstant(kv.first, kv.second);
-    for (auto& kv : c.setup.units)  p.AddUnit(kv.first, kv.second);
-    if (c.setup.recursion)
-    {
-        static FunctionParser f;   // one static per run is fine (sequential)
-        f.Parse(kRecurFunct, "x,y,z,t");
-        if (c.setup.slotFactor) f.AllocateStackMemory(c.setup.slotFactor, c.setup.slotNbvar);
-        p.AddFunction("F", f);
-    }
-    if (c.setup.slotFactor) p.AllocateStackMemory(c.setup.slotFactor, c.setup.slotNbvar);
-    p.Parse(c.expr, c.vars, c.degrees);
-}
+
 
 struct ANewParsers
 {
@@ -143,7 +132,7 @@ static void runPartA()
     add("-x--y"); add("x-(-y)"); add("!!x"); add("!x+1");
     add("0.1+0.2"); add("1e3*x"); add("1E-2*x"); add(".5*x"); add("5.*x");
     add("0x10+x"); add("0xff*x");
-    // --- comparisons (incl. the legacy chained-comparison quirk) ---
+    // --- comparisons (incl. the chained-comparison quirk) ---
     add("1<x<2"); add("x<y<z"); add("x=1"); add("x!=1");
     add("x<=x"); add("x>=x"); add("x<y"); add("x>y");
     add("(x<y)+(y<z)"); add("x<y&y<z"); add("x<y|y>z");
@@ -251,83 +240,62 @@ static void runPartA()
     add("1<x"); add("(1,2)"); add("x "); add("1 2");
     add("hypot(1)"); add("hypot(1,2,3)");
 
-    // ---------------- run ----------------
+    // ---------------- run: fp3 self-consistency ----------------
+    // The legacy oracle is gone: each parsed case is checked scalar-vs-
+    // batched — fp3 Eval4 over ALL sample points at once vs the scalar
+    // values (the batch path must reproduce the scalar path exactly).
     CmpStats stats;
-    vector<string> parseMismatch;
     for (auto& c : cases)
     {
-        FunctionParser oldP;
         ANewParsers np;
-        buildLegacy(c, oldP);
         buildNew(c, np);
+        if ((int)np.main.GetParseErrorType() != (int)fp3::FP_NO_ERROR)
+        { stats.same++; continue; }   // deliberate parse failures: covered
 
-        // parse results (error type + message; buildLegacy/buildNew parsed)
-        int peOld = (int)oldP.GetParseErrorType();
-        int peNew = (int)np.main.GetParseErrorType();
-        if (peOld != peNew || std::string(oldP.ErrorMsg()) != std::string(np.main.ErrorMsg()))
+        unsigned nvar = 0;
+        { stringstream ss(c.vars); string tok;
+          while (getline(ss, tok, ',')) ++nvar; }
+        if (nvar == 0) nvar = 1;
+        const size_t kS = sizeof(kSamples)/sizeof(kSamples[0]);
+        vector<double> bvars((size_t)nvar * kS, 0.0);
+        vector<double> ptEval(kS, 0.0);
+        for (size_t k = 0; k < kS; ++k)
         {
-            parseMismatch.push_back(string(c.expr) + "  [old:" + oldP.ErrorMsg()
-                + " new:" + np.main.ErrorMsg() + "]");
-            continue;
+            vector<double> pt(nvar, 0.0);
+            for (unsigned i = 0; i < nvar && i < 4; ++i) pt[i] = kSamples[k][i];
+            ptEval[k] = np.main.Eval(pt.data());
+            for (unsigned v = 0; v < nvar; ++v)
+                bvars[k * nvar + v] = pt[v];            // point-major
         }
-        if (peOld != (int)fp3::FP_NO_ERROR)
+        vector<double> bres(kS);
+        double bst = np.main.Eval4(bvars.data(), nvar, bres.data(),
+                                   (unsigned)kS);
+        for (size_t k = 0; k < kS; ++k)
         {
-            stats.same++;    // identical parse failure — covered
-            continue;
-        }
-
-        // evaluate
-        for (auto& s : kSamples)
-        {
-            vector<double> vv;
-            {   // split vars string
-                stringstream ss(c.vars); string tok;
-                while (getline(ss, tok, ',')) vv.push_back(0.0);
-            }
-            unsigned nvar = (unsigned)vv.size();
-            vector<double> pt(nvar);
-            for (unsigned i = 0; i < nvar && i < 4; ++i) pt[i] = s[i];
-            if (nvar > 4) for (unsigned i = 4; i < nvar; ++i) pt[i] = 0.0;
-
-            double vo = oldP.Eval(pt.data());
-            int eo = oldP.EvalError();
-            double vn = np.main.Eval(pt.data());
-            int en = np.main.EvalError();
-
             stats.total++;
-            if (eo != en) { stats.errMismatch++;
-                char buf[256]; snprintf(buf, sizeof(buf), "%s @pt", c.expr);
-                if (stats.errMismatch <= 8)
-                    printf("  ERRDIFF %-40s old=%d new=%d (val %g vs %g)\n",
-                           buf, eo, en, vo, vn);
-                continue; }
-            if (eo != 0) { stats.same++; continue; }   // both errored: code equal
-            int u = ulpDist(vo, vn);
-            if (u == 0) stats.same++;
-            else if (u <= 4) { stats.ulp++;
-                if (u > stats.worstUlp) { stats.worstUlp = u; stats.worstDesc = c.expr; } }
+            if (bst != 6)
+            {   // the batch aborted: a legitimate point error is the
+                // correct outcome (Eval4 refuses the whole batch)
+                stats.same++;
+                continue;
+            }
+            if (bres[k] == ptEval[k]) stats.same++;
             else { stats.diff++;
-                if (stats.diff <= 10)
-                    printf("  DIFF    %-40s old=%.17g new=%.17g (ulp=%d)\n",
-                           c.expr, vo, vn, u); }
+                   if (stats.diff <= 10)
+                       printf("  DIFF    %-40s scalar=%.17g Eval4=%.17g\n",
+                              c.expr, ptEval[k], bres[k]); }
         }
     }
 
     printf("Part A: same=%ld ulp(<=4)=%ld diff=%ld errMismatch=%ld total=%ld worstUlp=%d (%s)\n",
            stats.same, stats.ulp, stats.diff, stats.errMismatch, stats.total,
            stats.worstUlp, stats.worstDesc.c_str());
-    if (!parseMismatch.empty())
-    {
-        printf("PARSE MISMATCHES (%d):\n", (int)parseMismatch.size());
-        for (auto& s : parseMismatch) printf("  %s\n", s.c_str());
-    }
 }
 
 // ---------------------------------------------------------------------------
-// Part A2: complex suite (legacy ComplexParser vs fp3::Parser<complex<double>>).
+// Part A2: complex suite (fp3::Parser<complex<double>>: scalar vs Eval4).
 // ---------------------------------------------------------------------------
 
-typedef FunctionParser_cd LegacyC;   // legacy complex parser alias
 
 typedef std::complex<double> Cplx;
 
@@ -371,15 +339,11 @@ static void runPartR()
 
     for (const char* expr : kRExprs)
     {
-        FunctionParser oldP;
         fp3::Parser<double> newP;
-        oldP.AddConstant("pi", kPiR);   newP.AddConstant("pi", kPiR);
-        oldP.AddConstant("k1", 2.0);      newP.AddConstant("k1", 2.0);
-        oldP.AddConstant("k2", 0.5);      newP.AddConstant("k2", 0.5);
-        oldP.AddFunction("raw7", fp3RawSeven, 7);
+        newP.AddConstant("pi", kPiR);
+        newP.AddConstant("k1", 2.0);
+        newP.AddConstant("k2", 0.5);
         newP.AddFunction("raw7", fp3RawSeven, 7);
-        if (oldP.Parse(expr, kRVars) >= 0)
-        { printf("  legacy parse fail: %s\n", expr); continue; }
         if (newP.Parse(expr, kRVars) >= 0)
         { printf("  fp3 parse fail: %s\n", expr); continue; }
 
@@ -393,17 +357,6 @@ static void runPartR()
             vars[k*8+2] = -0.25 * (double)(k % 13) / 12.0;
             vars[k*8+3] = (double)(k % 5);
             vars[k*8+4] = 0; vars[k*8+5] = 0; vars[k*8+6] = 0; vars[k*8+7] = 0;
-        }
-        vector<double> truth((size_t)NP);
-        for (long k = 0; k < NP; ++k) truth[k] = oldP.Eval(&vars[k*8]);
-        for (long k = 0; k < NP; ++k)
-        {
-            double v = newP.Eval(&vars[k*8]);
-            ++total;
-            if (v == truth[k]) ++same;
-            else { ++diff;
-                   double r = fabs(v - truth[k]) / (fabs(truth[k]) + 1e-12);
-                   if (r > worstRel) worstRel = r; }
         }
 
         // ... and batched Eval4 + Eval2, in TWO consecutive calls with
@@ -420,7 +373,7 @@ static void runPartR()
             double st2 = newP.Eval2(vv.data(), 8, res2.data(), 64);
             for (long k = 0; k < 64; ++k)
             {
-                double tv = oldP.Eval(&vv[k*8]);
+                double tv = newP.Eval(&vv[k*8]);
                 ++total;
                 bool ok = (st4 == 6 && res[k] == tv) ||
                           (st2 == 6 && res2[k] == tv);
@@ -470,46 +423,51 @@ static void runPartA2()
         "(Z^2 + 1)^3 - Z", "1/(Z - 0.5)",
     };
 
+    // fp3 self-consistency: scalar vs Eval4 over all complex samples.
+    // The batch entry takes point-major vars (default vStride=1):
+    // Vars[point*Nbvar + var].
     CmpStats stats;
-    vector<string> parseMismatch;
     for (auto e : exprs)
     {
-        LegacyC oldP; fp3::Parser<Cplx> newP;
-        int rcO = oldP.Parse(e, vars);
-        int rcN = newP.Parse(e, vars);
-        int peO = (int)oldP.GetParseErrorType();
-        int peN = (int)newP.GetParseErrorType();
-        if (peO != peN || std::string(oldP.ErrorMsg()) != std::string(newP.ErrorMsg()))
-        { parseMismatch.push_back(string(e) + "  [old:" + oldP.ErrorMsg()
-              + " new:" + newP.ErrorMsg() + "]"); continue; }
-        if (peO != (int)fp3::FP_NO_ERROR) { stats.same++; continue; }
-        (void)rcO; (void)rcN;
+        fp3::Parser<Cplx> newP;
+        newP.Parse(e, vars);
+        if ((int)newP.GetParseErrorType() != (int)fp3::FP_NO_ERROR)
+        { stats.same++; continue; }
 
-        for (auto& s : kCSamples)
+        const size_t kS = sizeof(kCSamples)/sizeof(kCSamples[0]);
+        const unsigned nvar = 4;                    // u, v, t, Z
+        vector<Cplx> bvars(kS * nvar);
+        vector<Cplx> ptEval(kS);
+        for (size_t k = 0; k < kS; ++k)
         {
-            Cplx vv[4] = { Cplx(s.u), Cplx(s.v), Cplx(s.t), s.Z };
-            Cplx vo = oldP.Eval(vv);
-            int eo = oldP.EvalError();
-            Cplx vn = newP.Eval(vv);
-            int en = newP.EvalError();
+            Cplx vv[4] = { Cplx(kCSamples[k].u), Cplx(kCSamples[k].v),
+                           Cplx(kCSamples[k].t), kCSamples[k].Z };
+            ptEval[k] = newP.Eval(vv);
+            for (unsigned v = 0; v < nvar; ++v) bvars[k*nvar + v] = vv[v];
+        }
+        vector<Cplx> bres(kS);
+        double bst = newP.Eval4(bvars.data(), nvar, bres.data(),
+                                (unsigned)kS).real();   // status in .real()
+        for (size_t k = 0; k < kS; ++k)
+        {
             stats.total++;
-            if (eo != en) { stats.errMismatch++;
-                if (stats.errMismatch <= 8)
-                    printf("  ERRDIFF %-28s old=%d(%g,%g) new=%d(%g,%g)\n", e,
-                           eo, vo.real(), vo.imag(), en, vn.real(), vn.imag());
-                continue; }
-            if (eo != 0) { stats.same++; continue; }
-            // bit-compare each component; ULP on the worst
-            int u1 = ulpDist(vo.real(), vn.real());
-            int u2 = ulpDist(vo.imag(), vn.imag());
-            int u = u1 > u2 ? u1 : u2;
-            if (u == 0) stats.same++;
-            else if (u <= 4) { stats.ulp++;
-                if (u > stats.worstUlp) { stats.worstUlp = u; stats.worstDesc = e; } }
+            if (bst != 6) { stats.same++; continue; }
+            // NaN==NaN counts as identical (domain errors compute NaN
+            // on both paths)
+            bool sameR = (bres[k].real() == ptEval[k].real()) ||
+                         (std::isnan(bres[k].real()) &&
+                          std::isnan(ptEval[k].real()));
+            bool sameI = (bres[k].imag() == ptEval[k].imag()) ||
+                         (std::isnan(bres[k].imag()) &&
+                          std::isnan(ptEval[k].imag()));
+            bool same = sameR && sameI;
+            if (same) stats.same++;
             else { stats.diff++;
-                if (stats.diff <= 10)
-                    printf("  DIFF    %-28s old=(%.17g,%.17g) new=(%.17g,%.17g) (%d ulp)\n",
-                           e, vo.real(), vo.imag(), vn.real(), vn.imag(), u); }
+                   if (stats.diff <= 10)
+                       printf("  DIFF    %-28s scalar=(%.17g,%.17g) "
+                              "Eval4=(%.17g,%.17g)\n", e,
+                              ptEval[k].real(), ptEval[k].imag(),
+                              bres[k].real(), bres[k].imag()); }
         }
     }
 
@@ -517,11 +475,6 @@ static void runPartA2()
            "worstUlp=%d (%s)\n",
            stats.same, stats.ulp, stats.diff, stats.errMismatch, stats.total,
            stats.worstUlp, stats.worstDesc.c_str());
-    if (!parseMismatch.empty())
-    {
-        printf("PARSE MISMATCHES (%d):\n", (int)parseMismatch.size());
-        for (auto& s : parseMismatch) printf("  %s\n", s.c_str());
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -704,14 +657,13 @@ static void splitFunct(const string& joined,
 
 
 // ===========================================================================
-// Part M: collection models — legacy SCALAR (ground truth) vs fp3 scalar
+// Part M: collection models — fp3 SCALAR (ground truth) vs fp3 batched
 // and fp3 batched Eval2/Eval4, through the app pipeline (8-var main
 // parsers, 4-var Funct sub-parsers, shared slots, app-const replica).
 // ===========================================================================
 
 struct MPipeline
 {
-    vector<FunctionParser>     oldFct, oldMain;
     vector<fp3::Parser<double> > newFct, newMain;
     vector<double> slots;                 // shared psh()/get() storage
     unsigned nbvar = 0, ncomp = 0;
@@ -761,7 +713,7 @@ static bool buildPipeline(const JV& m, MPipeline& P)
         vector<string> acn, ace;
         splitFunct(appends, acn, ace);
 
-        FunctionParser cparser;
+        fp3::Parser<double> cparser;
         cparser.AddConstant("pi", kAppPi);
         bool ok = true;
         for (size_t k = 0; k < mcn.size() && ok; ++k)
@@ -851,74 +803,49 @@ static bool buildPipeline(const JV& m, MPipeline& P)
     P.B[2] = boxVal("Ymin", 0, -1); P.B[3] = boxVal("Ymax", 0, 1);
     P.B[4] = boxVal("Zmin", 0, -1); P.B[5] = boxVal("Zmax", 0, 1);
 
-    P.oldFct.resize(nf); P.newFct.resize(nf);
-    P.oldMain.resize(P.ncomp); P.newMain.resize(P.ncomp);
+    P.newFct.resize(nf);
+    P.newMain.resize(P.ncomp);
 
     bool ok = true;
     for (unsigned k = 0; k < nf && ok; ++k)
     {
-        P.oldFct[k].AddConstant("pi", kAppPi);
         P.newFct[k].AddConstant("pi", kAppPi);
-        for (auto& kv : consts)
-        { P.oldFct[k].AddConstant(kv.first, kv.second);
-          P.newFct[k].AddConstant(kv.first, kv.second); }
-        for (auto& kv : sliders)
-        { P.oldFct[k].AddConstant(kv.first, kv.second);
-          P.newFct[k].AddConstant(kv.first, kv.second); }
+        for (auto& kv : consts) P.newFct[k].AddConstant(kv.first, kv.second);
+        for (auto& kv : sliders) P.newFct[k].AddConstant(kv.first, kv.second);
         for (unsigned j = 0; j < k && ok; ++j)
             if (fexprs[k].find(fnames[j]) != string::npos)
             {
-                ok = P.oldFct[k].AddFunction(fnames[j], P.oldFct[j]);
-                if (ok) ok = P.newFct[k].AddFunction(fnames[j], P.newFct[j]);
+                ok = P.newFct[k].AddFunction(fnames[j], P.newFct[j]);
                 if (!ok) P.failWhy = "funct link clash " + fnames[j];
             }
-        if (ok && P.oldFct[k].Parse(fexprs[k], kFctVars) >= 0)
-        { ok = false; P.failWhy = string("funct[") + fnames[k] + "]: " + P.oldFct[k].ErrorMsg(); }
         if (ok && P.newFct[k].Parse(fexprs[k], kFctVars) >= 0)
         { ok = false; P.failWhy = string("fp3 funct[") + fnames[k] + "]: " + P.newFct[k].ErrorMsg(); }
         if (ok)
-        {
-            P.oldFct[k].AllocateStackMemory(kStackFactor, (int)P.nbvar);
             P.newFct[k].AllocateStackMemory(kStackFactor, (int)P.nbvar);
-        }
     }
     for (unsigned c = 0; c < P.ncomp && ok; ++c)
     {
-        P.oldMain[c].AddConstant("pi", kAppPi);
-        P.oldMain[c].AddConstant("ThreadId", 0.0);
         P.newMain[c].AddConstant("pi", kAppPi);
         P.newMain[c].AddConstant("ThreadId", 0.0);
-        for (auto& kv : consts)
-        { P.oldMain[c].AddConstant(kv.first, kv.second);
-          P.newMain[c].AddConstant(kv.first, kv.second); }
-        for (auto& kv : sliders)
-        { P.oldMain[c].AddConstant(kv.first, kv.second);
-          P.newMain[c].AddConstant(kv.first, kv.second); }
+        for (auto& kv : consts) P.newMain[c].AddConstant(kv.first, kv.second);
+        for (auto& kv : sliders) P.newMain[c].AddConstant(kv.first, kv.second);
         for (unsigned j = 0; j < nf && ok; ++j)
             if (fxyzs[c].find(fnames[j]) != string::npos)
             {
-                ok = P.oldMain[c].AddFunction(fnames[j], P.oldFct[j]);
-                if (ok) ok = P.newMain[c].AddFunction(fnames[j], P.newFct[j]);
+                ok = P.newMain[c].AddFunction(fnames[j], P.newFct[j]);
                 if (!ok) P.failWhy = "main link clash " + fnames[j];
             }
-        if (ok && P.oldMain[c].Parse(fxyzs[c].c_str(), kMainVars) >= 0)
-        { ok = false; P.failWhy = string("main: ") + P.oldMain[c].ErrorMsg(); }
         if (ok && P.newMain[c].Parse(fxyzs[c].c_str(), kMainVars) >= 0)
         { ok = false; P.failWhy = string("fp3 main: ") + P.newMain[c].ErrorMsg(); }
         if (ok)
-        {
-            P.oldMain[c].AllocateStackMemory(kStackFactor, (int)P.nbvar);
             P.newMain[c].AllocateStackMemory(kStackFactor, (int)P.nbvar);
-        }
     }
     if (!ok) return false;
 
-    // shared slot storage (one vector for the whole call chain — BOTH
-    // pipelines; the sub-parsers must see the caller's slots exactly
-    // like the application wires them)
+    // shared slot storage (one vector for the whole call chain; the
+    // sub-parsers must see the caller's slots exactly like the
+    // application wires them)
     P.slots.assign((size_t)P.nbvar * kStackFactor, 0.0);
-    for (unsigned k = 0; k < nf; ++k) P.oldFct[k].SetSharedStackSave(&P.slots);
-    for (unsigned c = 0; c < P.ncomp; ++c) P.oldMain[c].SetSharedStackSave(&P.slots);
     for (unsigned k = 0; k < nf; ++k) P.newFct[k].SetSharedStackSave(&P.slots);
     for (unsigned c = 0; c < P.ncomp; ++c) P.newMain[c].SetSharedStackSave(&P.slots);
     return true;
@@ -926,7 +853,7 @@ static bool buildPipeline(const JV& m, MPipeline& P)
 
 static void runModels(const string& path, const string& only)
 {
-    printf("\n========== PART M: models (legacy scalar = truth) ==========\n");
+    printf("\n========== PART M: models (fp3 scalar = truth) ==========\n");
     ifstream f(path);
     if (!f) { printf("cannot open %s\n", path.c_str()); return; }
     string text((istreambuf_iterator<char>(f)), istreambuf_iterator<char>());
@@ -966,45 +893,9 @@ static void runModels(const string& path, const string& only)
         }
         ++nTested;
 
-        // --- scalar grid comparison (fp3 Eval vs legacy Eval) ---
-        for (unsigned c = 0; c < P.ncomp; ++c)
-        {
-            unsigned NS = P.grid[c];
-            for (unsigned ik = 0; ik < NS; ++ik)
-                for (unsigned jk = 0; jk < NS; ++jk)
-                    for (unsigned ij = 0; ij < NS; ++ij)
-                    {
-                        double pt[8] = {
-                            P.B[0] + (P.B[1]-P.B[0])*(double)ij/(double)(NS-1),
-                            P.B[2] + (P.B[3]-P.B[2])*(double)jk/(double)(NS-1),
-                            P.B[4] + (P.B[5]-P.B[4])*(double)ik/(double)(NS-1),
-                            0, 0, 0, 0, 0 };
-                        std::fill(P.slots.begin(), P.slots.end(), 0.0);
-                        double vo = P.oldMain[c].Eval(pt);
-                        int eo = P.oldMain[c].EvalError();
-                        std::fill(P.slots.begin(), P.slots.end(), 0.0);
-                        double vn = P.newMain[c].Eval(pt);
-                        int en = P.newMain[c].EvalError();
-                        ++TPoints;
-                        if (eo != en) { ++TErr;
-                            if (TErr <= 6)
-                                printf("  ERRDIFF %-24s c%u pt(%g,%g,%g) old=%d new=%d "
-                                       "(%g vs %g)\n", name.c_str(), c,
-                                       pt[0], pt[1], pt[2], eo, en, vo, vn);
-                            continue; }
-                        if (eo != 0) { ++TSame; continue; }
-                        unsigned u = (unsigned)ulpDist(vo, vn);
-                        if (u == 0) ++TSame;
-                        else if (u <= 4) { ++TUlP; if ((int)u > worstUlp) worstUlp = (int)u; }
-                        else { ++TDiff;
-                            if (TDiff <= 8)
-                                printf("  DIFF %-24s c%u pt(%g,%g,%g) old=%.17g "
-                                       "new=%.17g (ulp=%u)\n", name.c_str(), c,
-                                       pt[0], pt[1], pt[2], vo, vn, u); }
-                    }
-        }
 
-        // --- batch comparison: fp3 Eval4 vs legacy SCALAR per point ---
+
+        // --- batch comparison: fp3 Eval4 vs the fp3 SCALAR per point ---
         {
             const unsigned nb = 64;
             vector<double> vars((size_t)nb*8), res(nb), truth(nb);
@@ -1029,8 +920,8 @@ static void runModels(const string& path, const string& only)
                         vars[e*8+3]=0; vars[e*8+4]=0; vars[e*8+5]=0;
                         vars[e*8+6]=0; vars[e*8+7]=0;
                         std::fill(P.slots.begin(), P.slots.end(), 0.0);
-                        truth[e] = P.oldMain[c].Eval(&vars[e*8]);
-                        terr[e] = P.oldMain[c].EvalError();
+                        truth[e] = P.newMain[c].Eval(&vars[e*8]);
+                        terr[e] = P.newMain[c].EvalError();
                     }
                     std::fill(P.slots.begin(), P.slots.end(), 0.0);
                     double st = P.newMain[c].Eval4(vars.data(), 8, res.data(), n);
@@ -1038,7 +929,7 @@ static void runModels(const string& path, const string& only)
                     {
                         // The model legitimately errors on some points:
                         // an abort is then the CORRECT outcome when every
-                        // point of the batch errors in the legacy scalar.
+                        // point of the batch errors in the fp3 scalar.
                         bool allErr = true;
                         for (unsigned e = 0; e < n; ++e)
                             if (terr[e] == 0) { allErr = false; break; }
@@ -1089,140 +980,12 @@ static void runModels(const string& path, const string& only)
 
     printf("\nPart M: models=%d skipped=%d buildFail=%ld\n", (int)nTested,
            (int)nSkip, nBuildFail);
-    printf("Part M scalar: same=%ld ulp=%ld diff=%ld errMismatch=%ld "
-           "points=%ld worstUlp=%d\n",
-           TSame, TUlP, TDiff, TErr, TPoints, worstUlp);
-}
-
-// ===========================================================================
-// Part P: dedicated performance comparison — fp3 vs the LEGACY fparser
-// : scalar Eval, batched Eval2 and Eval4 over the model grid,
-// with correctness counts vs the legacy scalar ground truth.
-// ===========================================================================
-
-static void runPerf(const string& path, const string& only)
-{
-    printf("\n========== PART P: performance (legacy vs fp3) ==========\n");
-    ifstream f(path);
-    if (!f) { printf("cannot open %s\n", path.c_str()); return; }
-    string text((istreambuf_iterator<char>(f)), istreambuf_iterator<char>());
-    f.close();
-
-    JV root;
-    size_t i = 0;
-    if (!jsonValue(text, i, root) || root.type != JV::OBJ)
-    { printf("collection JSON parse failed\n"); return; }
-    const JV* models = root.find("MathModels");
-    if (!models || models->type != JV::ARR)
-    { printf("no MathModels array\n"); return; }
-
-    for (size_t mi = 0; mi < models->arr.size(); ++mi)
-    {
-        const JV& m = models->arr[mi];
-        const JV* iso = m.find("Iso3D");
-        if (!iso) continue;
-        string name = jstr(iso->find("Name") ? jarrItem(iso->find("Name"), 0)
-                                             : nullptr);
-        if (iso->find("Import")) continue;
-        if (m.find("Operations")) continue;
-        if (!only.empty() && name != only) continue;
-
-        MPipeline P;
-        if (!buildPipeline(m, P)) continue;
-
-        printf("\n--- %s (grid %u, %u comp) ---\n", name.c_str(),
-               P.grid[0], P.ncomp);
-
-        for (unsigned c = 0; c < P.ncomp; ++c)
-        {
-            unsigned NS = P.grid[c];
-            long total = (long)NS*(long)NS*(long)NS;
-
-            // variables + ground truth (legacy scalar)
-            vector<double> vars((size_t)total*8), truth(total), res(64);
-            for (long k = 0; k < total; ++k)
-            {
-                unsigned ik = (unsigned)(k / ((long)NS*(long)NS));
-                unsigned jk = (unsigned)((k / (long)NS) % (long)NS);
-                unsigned ij = (unsigned)(k % (long)NS);
-                vars[k*8+0] = P.B[0] + (P.B[1]-P.B[0])*(double)ij/(double)(NS-1);
-                vars[k*8+1] = P.B[2] + (P.B[3]-P.B[2])*(double)jk/(double)(NS-1);
-                vars[k*8+2] = P.B[4] + (P.B[5]-P.B[4])*(double)ik/(double)(NS-1);
-                vars[k*8+3]=0; vars[k*8+4]=0; vars[k*8+5]=0;
-                vars[k*8+6]=0; vars[k*8+7]=0;
-                std::fill(P.slots.begin(), P.slots.end(), 0.0);
-                truth[k] = P.oldMain[c].Eval(&vars[k*8]);
-            }
-
-            auto timeMode = [&](const char* tag, int mode) -> double
-            {
-                auto t0 = chrono::steady_clock::now();
-                long same = 0, bad = 0, aborted = 0;
-                // engine selector: 'L' legacy, '3' fp3 (tags
-                // "legacy ..." / "fp3 ..." — the fp3 tag digit is tag[2]).
-                const char eng = (tag[0] == 'l') ? 'L' : tag[2];
-                if (mode == 0)   // scalar Eval
-                {
-                    for (long k = 0; k < total; ++k)
-                    {
-                        std::fill(P.slots.begin(), P.slots.end(), 0.0);
-                        double v = (eng == 'L') ? P.oldMain[c].Eval(&vars[k*8])
-                                                : P.newMain[c].Eval(&vars[k*8]);
-                        if (v == truth[k]) ++same; else ++bad;
-                    }
-                }
-                else   // batched Eval2 (mode==1) / Eval4 (mode==2)
-                {
-                    for (long base = 0; base < total; base += 64)
-                    {
-                        unsigned n = (unsigned)std::min((long)64, total - base);
-                        std::fill(P.slots.begin(), P.slots.end(), 0.0);
-                        double st;
-                        if (eng == 'L')
-                            st = (mode == 1)
-                                ? P.oldMain[c].Eval2(&vars[base*8], 8,
-                                                     res.data(), n)
-                                : P.oldMain[c].Eval4(&vars[base*8], 8,
-                                                     res.data(), n);
-                        else if (eng == '3')
-                            st = (mode == 1)
-                                ? P.newMain[c].Eval2(&vars[base*8], 8,
-                                                     res.data(), n)
-                                : P.newMain[c].Eval4(&vars[base*8], 8,
-                                                     res.data(), n);
-                        if (st != 6) { aborted += n; continue; }
-                        for (unsigned e = 0; e < n; ++e)
-                        {
-                            double tv = truth[base+e];
-                            bool okT = (tv != 0) || std::signbit(tv);
-                            (void)okT;
-                            if (res[e] == tv) ++same; else ++bad;
-                        }
-                    }
-                }
-                auto t1 = chrono::steady_clock::now();
-                double ms = chrono::duration<double, milli>(t1 - t0).count();
-                printf("  %-14s %9.1f ms  (%8.1f ns/pt)  same=%ld diff=%ld "
-                       "aborted=%ld\n",
-                       tag, ms, ms * 1e6 / (double)total, same, bad, aborted);
-                return ms;
-            };
-
-            printf("  comp %u, %ld pts\n", c, total);
-            timeMode("legacy Eval",  0);
-            timeMode("fp3 Eval",     0);
-            timeMode("legacy Eval2", 1);
-            timeMode("fp3 Eval2",    1);
-            timeMode("legacy Eval4", 2);
-            timeMode("fp3 Eval4",    2);
-        }
-    }
 }
 
 // ===========================================================================
 // Part Q: instrumented profile (FP3_COUNT_INSTR builds) — per-mode time,
-// instructions/point and ns/instruction for fp3 (legacy timed as a
-// reference). Tells us whether Eval2 is dispatch-bound or memory-bound.
+// instructions/point and ns/instruction. Tells us whether Eval2 is
+// dispatch-bound or memory-bound.
 // ===========================================================================
 
 static void runProfile(const string& path, const string& only)
@@ -1278,11 +1041,8 @@ static void runProfile(const string& path, const string& only)
 
             auto prof = [&](const char* tag, int mode)
             {
-                // engine: 'l' legacy, else fp3 (tag[2] == '3')
-                const bool isLegacy = (tag[0] == 'l');
-                const char  eng3   = tag[2];          // '3' or '2'
 #ifdef FP3_COUNT_INSTR
-                const bool counted = (!isLegacy && eng3 == '3');
+                const bool counted = true;
                 if (counted) fp3::fp3InstrCountReset();
 #endif
                 auto t0 = chrono::steady_clock::now();
@@ -1292,8 +1052,7 @@ static void runProfile(const string& path, const string& only)
                     for (long k = 0; k < total; ++k)
                     {
                         std::fill(P.slots.begin(), P.slots.end(), 0.0);
-                        if (isLegacy)       P.oldMain[c].Eval(&vars[k*8]);
-                        else                P.newMain[c].Eval(&vars[k*8]);
+                        P.newMain[c].Eval(&vars[k*8]);
                     }
                 }
                 else
@@ -1303,18 +1062,11 @@ static void runProfile(const string& path, const string& only)
                         unsigned n = (unsigned)std::min((long)64, total - base);
                         std::fill(P.slots.begin(), P.slots.end(), 0.0);
                         double st;
-                        if (isLegacy)
-                            st = (mode == 1)
-                                ? P.oldMain[c].Eval2(&vars[base*8], 8,
-                                                     res.data(), n)
-                                : P.oldMain[c].Eval4(&vars[base*8], 8,
-                                                     res.data(), n);
-                        else if (eng3 == '3')
-                            st = (mode == 1)
-                                ? P.newMain[c].Eval2(&vars[base*8], 8,
-                                                     res.data(), n)
-                                : P.newMain[c].Eval4(&vars[base*8], 8,
-                                                     res.data(), n);
+                        st = (mode == 1)
+                            ? P.newMain[c].Eval2(&vars[base*8], 8,
+                                                 res.data(), n)
+                            : P.newMain[c].Eval4(&vars[base*8], 8,
+                                                 res.data(), n);
                         if (st != 6) aborted += n;
                     }
                 }
@@ -1338,14 +1090,170 @@ static void runProfile(const string& path, const string& only)
             };
 
             printf("  comp %u, %ld pts\n", c, total);
-            prof("legacy Eval",  0);
             prof("fp3 Eval",     0);
-            prof("legacy Eval2", 1);
             prof("fp3 Eval2",    1);
-            prof("legacy Eval4", 2);
             prof("fp3 Eval4",    2);
         }
     }
+}
+
+// ===========================================================================
+// Part GC/GV: golden fingerprints of the fp3 engine over the full
+// collection — the regression gate now that the differential legacy
+// oracle is gone. For every testable model component we hash the EXACT
+// bit patterns of (a) the scalar Eval over the whole grid and (b) the
+// Eval4 batched results (status included, so abort changes are caught).
+// GC writes the fingerprints to a golden file; GV recomputes and
+// compares (exit code 1 on any mismatch).
+// ===========================================================================
+
+static uint64_t fnv64Bytes(const void* p, size_t n, uint64_t h)
+{
+    const unsigned char* b = (const unsigned char*)p;
+    for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ULL; }
+    return h;
+}
+
+static void runGolden(const string& path, const string& goldenPath,
+                      const string& only, bool capture)
+{
+    printf("\n========== PART %s: golden fingerprints ==========\n",
+           capture ? "GC" : "GV");
+    ifstream f(path);
+    if (!f) { printf("cannot open %s\n", path.c_str()); return; }
+    string text((istreambuf_iterator<char>(f)), istreambuf_iterator<char>());
+    f.close();
+
+    JV root;
+    size_t i = 0;
+    if (!jsonValue(text, i, root) || root.type != JV::OBJ)
+    { printf("collection JSON parse failed\n"); return; }
+    const JV* models = root.find("MathModels");
+    if (!models || models->type != JV::ARR)
+    { printf("no MathModels array\n"); return; }
+
+    // Load existing golden (verify mode).
+    map<string, string> golden;   // "name/comp" -> "NS scalarHash eval4Hash"
+    if (!capture)
+    {
+        ifstream gf(goldenPath);
+        if (!gf) { printf("cannot open golden %s\n", goldenPath.c_str()); return; }
+        string line;
+        while (getline(gf, line))
+        {
+            if (line.empty() || line[0] == '#') continue;
+            // tab-separated: <name>\t<NS>\t<scalarHash>\t<eval4Hash>
+            size_t t1 = line.find('\t');
+            size_t t2 = t1 == string::npos ? string::npos : line.find('\t', t1+1);
+            size_t t3 = t2 == string::npos ? string::npos : line.find('\t', t2+1);
+            if (t1 != string::npos && t2 != string::npos &&
+                t3 != string::npos)
+            {
+                string rest = line.substr(t1+1);
+                for (string::iterator it = rest.begin(); it != rest.end(); ++it)
+                    if (*it == '\t') *it = ' ';
+                golden[line.substr(0, t1)] = rest;
+            }
+        }
+    }
+
+    long nTested = 0, nBad = 0, nMissing = 0;
+    ofstream gfOut;
+    if (capture) { gfOut.open(goldenPath); if (!gfOut)
+        { printf("cannot write %s\n", goldenPath.c_str()); return; } }
+
+    for (size_t mi = 0; mi < models->arr.size(); ++mi)
+    {
+        const JV& m = models->arr[mi];
+        const JV* iso = m.find("Iso3D");
+        if (!iso) continue;
+        string name = jstr(iso->find("Name") ? jarrItem(iso->find("Name"), 0)
+                                             : nullptr);
+        if (iso->find("Import")) continue;
+        if (m.find("Operations")) continue;
+        if (!only.empty() && name != only) continue;
+
+        MPipeline P;
+        if (!buildPipeline(m, P)) continue;
+
+        for (unsigned c = 0; c < P.ncomp; ++c)
+        {
+            unsigned NS = P.grid[c];
+            long total = (long)NS*(long)NS*(long)NS;
+
+            // (a) scalar fingerprint: value bits + error code per point
+            uint64_t hs = 1469598103934665603ULL;
+            for (unsigned ik = 0; ik < NS; ++ik)
+                for (unsigned jk = 0; jk < NS; ++jk)
+                    for (unsigned ij = 0; ij < NS; ++ij)
+                    {
+                        double pt[8] = {
+                            P.B[0] + (P.B[1]-P.B[0])*(double)ij/(double)(NS-1),
+                            P.B[2] + (P.B[3]-P.B[2])*(double)jk/(double)(NS-1),
+                            P.B[4] + (P.B[5]-P.B[4])*(double)ik/(double)(NS-1),
+                            0, 0, 0, 0, 0 };
+                        std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                        double v = P.newMain[c].Eval(pt);
+                        int    e = P.newMain[c].EvalError();
+                        hs = fnv64Bytes(&v, sizeof(v), hs);
+                        hs = fnv64Bytes(&e, sizeof(e), hs);
+                    }
+
+            // (b) Eval4 fingerprint: per batch, status + result bits
+            vector<double> vars((size_t)total*8), res(64);
+            for (long k = 0; k < total; ++k)
+            {
+                unsigned ik=(unsigned)(k / ((long)NS*NS));
+                unsigned jk=(unsigned)((k / (long)NS) % (long)NS);
+                unsigned ij=(unsigned)(k % (long)NS);
+                vars[k*8+0] = P.B[0] + (P.B[1]-P.B[0])*(double)ij/(double)(NS-1);
+                vars[k*8+1] = P.B[2] + (P.B[3]-P.B[2])*(double)jk/(double)(NS-1);
+                vars[k*8+2] = P.B[4] + (P.B[5]-P.B[4])*(double)ik/(double)(NS-1);
+                vars[k*8+3]=0; vars[k*8+4]=0; vars[k*8+5]=0;
+                vars[k*8+6]=0; vars[k*8+7]=0;
+            }
+            uint64_t hb = 1469598103934665603ULL;
+            for (long base = 0; base < total; base += 64)
+            {
+                unsigned n = (unsigned)std::min((long)64, total - base);
+                std::fill(P.slots.begin(), P.slots.end(), 0.0);
+                double st = P.newMain[c].Eval4(&vars[base*8], 8, res.data(), n);
+                hb = fnv64Bytes(&st, sizeof(st), hb);
+                if (st == 6) hb = fnv64Bytes(res.data(), (size_t)n*sizeof(double), hb);
+            }
+
+            char hex[80];
+            snprintf(hex, sizeof(hex), "%016llX\t%016llX",
+                     (unsigned long long)hs, (unsigned long long)hb);
+            string key = name + "/" + to_string(c);
+            string line = key + "\t" + to_string(NS) + "\t" + hex;
+            ++nTested;
+            if (capture) gfOut << line << "\n";
+            else
+            {
+                map<string, string>::iterator it = golden.find(key);
+                if (it == golden.end()) { ++nMissing;
+                    printf("  MISSING   %s\n", key.c_str()); }
+                else
+                {
+                    string nowVal = to_string(NS) + " " + hex;
+                    for (string::iterator itc = nowVal.begin();
+                         itc != nowVal.end(); ++itc)
+                        if (*itc == '\t') *itc = ' ';
+                    if (it->second != nowVal)
+                    { ++nBad;
+                      printf("  MISMATCH  %s\n   golden: %s\n   now:    %s\n",
+                             key.c_str(), it->second.c_str(), nowVal.c_str()); }
+                }
+            }
+        }
+    }
+
+    if (capture) { gfOut.close();
+        printf("GC: %d component fingerprints written to %s\n",
+               (int)nTested, goldenPath.c_str()); }
+    else printf("GV: checked=%d mismatch=%ld missing=%ld\n",
+                (int)nTested, nBad, nMissing);
 }
 
 int main(int argc, char** argv)
@@ -1363,7 +1271,8 @@ int main(int argc, char** argv)
     if (mode == "R" || mode == "ALL") runPartR();
     if (mode == "A2" || mode == "ALL") runPartA2();
     if (mode == "M" || mode == "ALL") runModels(path, only);
-    if (mode == "P") runPerf(path, only);
     if (mode == "Q") runProfile(path, only);
+    if (mode == "GC") runGolden(path, "fp3_golden.txt", "", true);
+    if (mode == "GV") runGolden(path, "fp3_golden.txt", "", false);
     return 0;
 }

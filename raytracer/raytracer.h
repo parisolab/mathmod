@@ -32,7 +32,7 @@
  *
  *  Unlike the OpenGL viewer, this tracer never touches the triangle mesh:
  *  it evaluates the mathematical expressions themselves (through the very
- *  same expression parser, fparser, that MathMod uses) to find where rays
+ *  same expression parser, fparser3, that MathMod uses) to find where rays
  *  meet the surfaces:
  *
  *    - implicit surfaces   F(x,y,z,t) = 0   -> Newton/sphere tracing along

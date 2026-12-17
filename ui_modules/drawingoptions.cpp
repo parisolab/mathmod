@@ -1549,12 +1549,6 @@ void DrawingOptions::MandatoryParFieldprocess(const QJsonObject &QObj,
         const MandatoryParField &idx,
         const ModelType &mod)
 {
-    // Parser engine selection: default fparser3; "LEGACY": true opts
-    // the script back to the legacy fparser (A/B comparison).
-    if (QObj.contains("LEGACY") && QObj["LEGACY"].toBool())
-        fp3switch::setEngine(fp3switch::ENG_LEGACY);
-    else
-        fp3switch::setEngine(fp3switch::defaultEngine());
     // Batch mode: "Eval2": true -> Eval2(); default Eval4().
     fp3switch::setBatchMode((QObj.contains("Eval2") && QObj["Eval2"].toBool())
         ? fp3switch::BATCH_EVAL2 : fp3switch::BATCH_EVAL4);
@@ -1637,12 +1631,6 @@ void DrawingOptions::MandatoryParFieldprocess(const QJsonObject &QObj,
 void DrawingOptions::MandatoryIsoFieldprocess(const QJsonObject &QObj,
         const MandatoryIsoField &idx)
 {
-    // Parser engine selection: default fparser3; "LEGACY": true opts
-    // the script back to the legacy fparser (A/B comparison).
-    if (QObj.contains("LEGACY") && QObj["LEGACY"].toBool())
-        fp3switch::setEngine(fp3switch::ENG_LEGACY);
-    else
-        fp3switch::setEngine(fp3switch::defaultEngine());
     // Batch mode: "Eval2": true -> Eval2(); default Eval4().
     fp3switch::setBatchMode((QObj.contains("Eval2") && QObj["Eval2"].toBool())
         ? fp3switch::BATCH_EVAL2 : fp3switch::BATCH_EVAL4);

@@ -6,7 +6,6 @@ HEADERS   = ui_modules/drawingoptions.h \
             ui_modules/selectoptions.h \
             pariso/parametric/Model3D.h \
             pariso/parametric/ND/Matrix4D.h \
-            fparser/fparser.hh \
             pariso/isosurface/Iso3D.h \
             pariso/parisoobject.h \
             pariso/isosurface/TableMap.h \
@@ -22,7 +21,6 @@ HEADERS   = ui_modules/drawingoptions.h \
             ui_modules/addparam.h \
             ui_modules/editor.h \
             ui_modules/uicontrolserver.h \
-            fparser/fpconfig.hh \
             fparser3/fp3.h \
             fparser3/fp3_ops.h \
             fparser3/fp3_internal.h \
@@ -35,7 +33,6 @@ SOURCES   = ui_modules/drawingoptions.cpp \
             ui_modules/editor.cpp \
             ui_modules/mathmod.cpp \
             ui_modules/selectoptions.cpp \
-            fparser/fparser.cc \
             fparser3/fp3_parse.cc \
             fparser3/fp3_vm.cc \
             pariso/parametric/Model3D.cpp \

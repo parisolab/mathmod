@@ -20,7 +20,6 @@
 #ifndef COMMUN_H
 #define COMMUN_H
 
-#include "../fparser/fparser.hh"
 #include "../fparser3/fp3_bridge.h"
 #include <qthread.h>
 #include <tgmath.h>
@@ -68,7 +67,7 @@ double Mandelbulb(const double*);
 struct InternalFuncDefinition
 {
     std::string name;
-    FunctionParser::FunctionPtr ptr;
+    fp3::Parser<double>::FunctionPtr ptr;
     uint param;
 };
 
@@ -218,8 +217,8 @@ struct ErrorMessage
     std::string ErrorType;
 };
 
-// Any modification to this enum must be translated to the same enum in
-// fparser.hh
+// Any modification to this enum must be translated to the matching
+// enums in fparser3/fp3.h (fp3::ParseErrorType / fp3::EvalErrorType)
 enum EvalErrorType
 {
     EVAL_ERROR = 0,
