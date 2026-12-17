@@ -2686,7 +2686,6 @@
       "Iso3D": {
         "Name": ["CheckerTexture"],
         "Component": ["Sphere","Cube","Schwarz","Sinus"],
-        "Funct": ["Radius=sqrt(x*x+y*y+z*z)","Theta=atan(y/x)","Phi=acos(z/sqrt(x*x+y*y+z*z))"],
         "Fxyz": ["x*x+y*y+z*z-36","(x+14)^100+y^100+z^100-6*10^77","cos(2*x/3)+cos((y+16)*2/3)+cos(2*z/3)","sin(2*pi*(((x+14)/4)^2+((y+14)/4)^2))/8+z/4"],
         "Xmax": ["6","-8","6","-9"],
         "Xmin": ["-6","-20","-6","-19"],

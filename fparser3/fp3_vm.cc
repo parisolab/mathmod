@@ -1288,13 +1288,14 @@ int Parser<T>::Parse(const char* function, const std::string& vars,
         static const char* opNames[] = { "?","LIT","VAR","INL","LET","NEG","NOT",
             "ADD","SUB","MUL","DIV","MOD","POW","POWT","DUP","SQR","INV","EQ","NE",
             "LT","LE","GT","GE","AND","OR","JZ","JMP","UN","BIN","PSH","GET",
-            "EVAL","PCALL","RAW" };
+            "EVAL","PCALL","RAW","DERIV","ADDL","SUBL","MULL","DIVL","GADD",
+            "GSUB","GMUL","GDIV","VADD","VSUB","VMUL","VDIV" };
         fprintf(stderr, "[PROG depth=%u]\n", m->program.maxDepth);
         for (size_t k = 0; k < m->program.code.size(); ++k)
         {
             const Fp3Instr& in = m->program.code[k];
             unsigned op = in.op;
-            const char* nm = (op <= 33) ? opNames[op] : "?";
+            const char* nm = (op <= 46) ? opNames[op] : "?";
             if (op == I_UN || op == I_BIN)
                 fprintf(stderr, "  %zu: %s(%u)\n", k, nm, in.arg);
             else if (op == I_LIT)

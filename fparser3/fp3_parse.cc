@@ -315,9 +315,10 @@ bool ExprParser<T>::parseAddition()
         else return true;
         ++p;
         skipSpace(p);
+        const size_t rhsStart = prog.code.size();
         if (!parseMult()) return false;
         emit(op);
-        tryFuseBin(op);
+        tryFuseBin(op, rhsStart);
     }
 }
 
@@ -334,9 +335,10 @@ bool ExprParser<T>::parseMult()
         else return true;
         ++p;
         skipSpace(p);
+        const size_t rhsStart = prog.code.size();
         if (!parseUnary()) return false;
         emit(op);
-        tryFuseBin(op);
+        tryFuseBin(op, rhsStart);
     }
 }
 
@@ -352,13 +354,23 @@ bool ExprParser<T>::parseMult()
 // performs the identical per-lane arithmetic on the same operands.
 // ---------------------------------------------------------------------------
 template<typename T>
-bool ExprParser<T>::tryFuseBin(Fp3Op op)
+bool ExprParser<T>::tryFuseBin(Fp3Op op, size_t rhsStart)
 {
     if (op != I_ADD && op != I_SUB && op != I_MUL && op != I_DIV)
         return false;
     std::vector<Fp3Instr>& code = prog.code;
     const size_t sz = code.size();
     if (sz < 2) return false;
+
+    // Guard: never fuse across CONTROL FLOW emitted while parsing the
+    // right operand. When the RHS is an if(), the tail instruction the
+    // patterns below inspect belongs to the else-branch (or a jump
+    // target) — fusing would destroy the branch and strand the binop
+    // inside it (observed: "A(u,v+if(...),t)" losing the addition).
+    // rhsStart = program length before the RHS was parsed.
+    for (size_t k = rhsStart; k + 1 < sz; ++k)
+        if (code[k].op == I_JZ || code[k].op == I_JMP)
+            return false;
 
     const Fp3Op fused = (op == I_ADD) ? I_ADDL : (op == I_SUB) ? I_SUBL
                       : (op == I_MUL) ? I_MULL : I_DIVL;

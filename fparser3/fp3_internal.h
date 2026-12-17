@@ -321,7 +321,7 @@ private:
     // at the instruction tail and collapse common single-operand-right
     // patterns into one fused opcode (fewer dispatches, fewer stack
     // round-trips; identical arithmetic per lane).
-    bool tryFuseBin(Fp3Op op);
+    bool tryFuseBin(Fp3Op op, size_t rhsStart);
     // Back-patching label: record the instruction index to patch.
     unsigned mark() { return (unsigned)prog.code.size(); }
     void patch(unsigned at) { prog.code[at].arg = (uint32_t)prog.code.size(); }
