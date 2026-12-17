@@ -1290,6 +1290,35 @@ static void runPartD()
            pc.GetParseErrorType() == fp3::UNKNOWN_IDENTIFIER);
     }
 
+    // --- regression: binop fusion must never cross if() control flow ---
+    // (the fused-binop tail inspection used to eat the else-branch LIT of
+    // "v + if(...)" and strand the addition inside the branch — the
+    // Apples_on_Moebius star-shape bug)
+    {
+        double pt[3] = {1.0, 2.0, 3.0};
+        fp3::Parser<double> p1;
+        p1.Parse("u + if((0%4)=0,1,0)", "u,v,t");
+        ok("u + if() true path", p1.Eval(pt) == 2.0);
+
+        fp3::Parser<double> p3;
+        p3.Parse("u + if((0%4)=3,5,v)", "u,v,t");
+        ok("u + if() false path", p3.Eval(pt) == 3.0);
+
+        fp3::Parser<double> a, p2;
+        a.Parse("u+v+t", "u,v,t");
+        p2.AddFunction("A", a);
+        p2.Parse("A(u,v+if((0%4)=0,1,0),t)", "u,v,t");
+        ok("if inside PCALL argument", p2.Eval(pt) == 7.0);
+
+        // the fusions themselves must still work on plain operands
+        fp3::Parser<double> p4;
+        p4.Parse("u*10 + v", "u,v,t");            // I_VADD fusion
+        ok("VADD fusion intact", p4.Eval(pt) == 12.0);
+        fp3::Parser<double> p5;
+        p5.Parse("u + 2", "u,v,t");               // I_ADDL fusion
+        ok("ADDL fusion intact", p5.Eval(pt) == 3.0);
+    }
+
     printf("Part D: pass=%ld fail=%ld\n", pass, fail);
 }
 

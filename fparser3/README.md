@@ -164,19 +164,25 @@ Fxyz expression for part bisection).
 * Part A2 (complex): diff=0 (scalar vs Eval4).
 * Part R (raw functions): 640/640 exact (scalar reference, batched
   Eval4 + Eval2, two consecutive calls with different data).
-* Part D (df + short arity): 22/22 — sub-parser and raw-function
+* Part D (df + short arity + fusion guard): 27/27 — sub-parser and raw-function
   derivatives vs analytic values (quadratics exact; trig within the
   central-difference error; raw constants within FD cancellation ~1e-8),
   explicit step, df inside bigger expressions, fewer-param subs, Eval4
   bit-exact vs scalar, parse errors, complex gating; short-arity calls
-  bit-exact vs the expanded reference (scalar + Eval4).
+  bit-exact vs the expanded reference (scalar + Eval4); binop-fusion
+  control-flow guard regressions (u+if() true/false paths, if inside a
+  PCALL argument, VADD/ADDL fusions still intact).
 * Part M (187 Iso3D models): **batched Eval4 bit-identical to fp3
   scalar on every model** (0 bad points; 3 models abort the whole batch
   on legitimately-erroring grids — abortOK). The Lattice models (linked
   `df` functions) parse and build as before (built-in yields to the
   linked name).
 * Golden gate: GV checked=266, mismatch=0, missing=0 — the new features
-  are purely additive; existing script results are bit-unchanged.
+  are purely additive; no collection model uses the corrupted fusion
+  pattern, so the guard fix changed no collection value either. (The
+  Apples_on_Moebius script now evaluates bit-identically to the
+  pre-fusion MathMod-13.0 rendering: X[0.4867, 0.7138]
+  Y[-0.1195, 0.1185] Z[-0.127, 0.1255].)
 
 ## App integration (fp3-only)
 
@@ -298,6 +304,15 @@ The fused ops update the left (top) row in place with NO SP change
 max-depth pass already models via its net-0 default group). Semantics
 are lane-identical (same operands, same per-lane arithmetic, same
 zero/bounds checks).
+
+**Control-flow guard (bug fix 2026-12-17):** the tail inspection must
+never fuse across an `if()` emitted while parsing the right operand —
+the tail then belongs to the else-branch, and fusing destroyed the
+branch and stranded the binop inside it (`"A(u,v+if(...),t)"` silently
+lost the addition — the Apples_on_Moebius star-shape rendering bug).
+`tryFuseBin` now receives the program length from before the RHS was
+parsed and refuses to fuse when any `I_JZ`/`I_JMP` appears in that
+range.
 
 Measured cumulative effect vs the pre-optimization baseline
 (Q mode, 64³ grids):
