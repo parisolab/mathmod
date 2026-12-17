@@ -16,7 +16,7 @@ namespace fp3 {
 
 // Identifier characters (shared by the parser TU and the facade TU):
 // [A-Za-z_], digits after the first position, and any byte >= 0x80
-// (legacy UTF-8 identifier support).
+// (UTF-8 identifier support).
 inline bool fp3IdentStart(unsigned char c)
 {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
@@ -27,8 +27,8 @@ inline bool fp3IdentChar(unsigned char c)
     return fp3IdentStart(c) || (c >= '0' && c <= '9');
 }
 
-// Legacy containsOnlyValidIdentifierChars(): the whole string must be one
-// identifier (used by AddConstant/AddUnit/AddFunction name checks).
+// The whole string must be exactly one identifier (used by
+// AddConstant/AddUnit/AddFunction name checks).
 bool fp3NameIsIdent(const std::string& name);
 
 // ---------------------------------------------------------------------------
@@ -62,8 +62,8 @@ enum BuiltinFlags
     BF_REAL_ONLY   = 0x20  // only registered for real Value_t (df)
 };
 
-// The table is defined in fp3_parse.cc (order mirrors the legacy
-// FUNCTIONPARSERTYPES::Functions[] array).
+// The table is defined in fp3_parse.cc (its order is part of the stable
+// BuiltinId numbering).
 extern const BuiltinDef kBuiltin3[];
 
 // Index of a builtin name for value type T, or BUILTIN_AMOUNT if absent.
@@ -73,10 +73,10 @@ template<typename T> unsigned builtinIndexOf(const char* name, unsigned len);
 // Flat bytecode program.
 //
 // The parser compiles the expression directly into this stream (no AST).
-// Literal-exponent powers are expanded at COMPILE time into the legacy
-// DUP/SQR/MUL(+INV) powi chain or the exp(n*log(x)) tail, exactly like the
-// legacy bytecode, so results stay bit-identical and the VM has no special
-// pow paths.
+// Literal-exponent powers are expanded at COMPILE time into a
+// DUP/SQR/MUL(+INV) powi chain or an exp(n*log(x)) tail, so results stay
+// bit-identical to the repeated-multiplication definition and the VM has
+// no special pow paths.
 // ---------------------------------------------------------------------------
 enum Fp3Op : uint16_t
 {
@@ -135,7 +135,7 @@ struct Fp3Program
     void reset() { code.clear(); lits.clear(); maxDepth = 1; valid = false; }
 };
 
-// Legacy raw-C-function registration entry.
+// Raw-C-function registration entry.
 struct RawEntry
 {
     std::string name;
@@ -152,7 +152,7 @@ struct ParserData
 {
     // --- state ---
     int         parseErrorType;   // ParseErrorType
-    int         evalErrorType;    // EvalErrorType (legacy starts at 0)
+    int         evalErrorType;    // EvalErrorType (starts at 0 = no error)
     bool        useDegrees;
     const char* errorLocation;
 
@@ -211,8 +211,8 @@ struct ParserData
             if (subFuncs[i].name == n) return (int)i;
         return -1;
     }
-    // Reverse scan: the LAST definition of a name wins (legacy cFetch
-    // semantics — verified empirically: 'a:=1;a:=2;a*x' uses a=2).
+    // Reverse scan: the LAST definition of a name wins (verified
+    // empirically: 'a:=1;a:=2;a*x' uses a=2).
     int findInlineVar(const std::string& n) const
     {
         for (size_t i = inlineVarNames.size(); i-- > 0;)
@@ -221,8 +221,8 @@ struct ParserData
     }
 };
 
-// Legacy IsNeverNegativeValueOpcode (real pow-tail gate), by (op, builtin):
-// logical/comparison results and the never-negative value producers.
+// The real pow-tail gate, by (op, builtin): logical/comparison results
+// and the never-negative value producers.
 inline bool fp3NeverNegOp(uint16_t op, uint32_t arg)
 {
     switch (op)
@@ -267,7 +267,7 @@ inline int fp3PowiFactor(long n)
     return kTable[n];
 }
 
-// Legacy cPow domain error: 0^negative.
+// Pow domain error: 0^negative.
 template<typename T>
 static bool fp3PowDomainError(const T& x, const T& y)
 {
@@ -283,10 +283,10 @@ static bool fp3PowDomainError(const T& x, const T& y)
 }
 
 // ---------------------------------------------------------------------------
-// The parser/compiler. Recursive descent directly into bytecode, mirroring
-// the legacy Compile* chain exactly (precedence, the chained-comparison
-// structure, unit suffixes, inline variables, degree-mode angle wrapping,
-// error types/positions).
+// The parser/compiler. Recursive descent directly into bytecode with the
+// MathMod grammar (precedence, the chained-comparison structure, unit
+// suffixes, inline variables, degree-mode angle wrapping, error
+// types/positions).
 // ---------------------------------------------------------------------------
 template<typename T>
 class ExprParser
@@ -329,7 +329,7 @@ private:
     // --- grammar chain (lowest to highest precedence) ---
     bool parseExpression();   // '|' chain
     bool parseAnd();          // '&' chain
-    bool parseComparison();   // legacy chained-comparison loop
+    bool parseComparison();   // chained-comparison loop
     bool parseAddition();
     bool parseMult();         // '*' '/' '%'
     bool parseUnary();        // '-' '!'
@@ -364,14 +364,14 @@ private:
     // True if the last emitted instruction is a literal push of value v
     // (from I_LIT); used for the e^x / 2^x folding and literal exponents.
     bool lastIsLit(T& v) const;
-    // Emits the legacy powi chain for |n| (see legacy CompilePowi).
+    // Emits the powi chain for |n| (repeated-multiplication expansion).
     void emitPowiChain(long n);
     // Completes a pow: the base's code ends at `baseEnd`; the exponent
     // rows are [expStart, code.size()). If the exponent is a (possibly
-    // sign-flipped) literal, the legacy compile-time expansion applies
-    // (powi chain / exp(n*log) tail / plain checked pow); otherwise the
-    // plain checked pow is emitted. Shared by the '^' operator and the
-    // pow() function form (the legacy compiler expands both).
+    // sign-flipped) literal, the compile-time expansion applies (powi
+    // chain / exp(n*log) tail / plain checked pow); otherwise the plain
+    // checked pow is emitted. Shared by the '^' operator and the pow()
+    // function form (both are expanded identically).
     bool emitPowExpansion(size_t baseEnd, size_t expStart);
 
     // Inline-variable scope: (name index -> register index) resolved at
@@ -381,7 +381,7 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// Legacy ParseVariables (shared by the facade).
+// Variable-list parsing (shared by the facade).
 // ---------------------------------------------------------------------------
 template<typename T>
 bool fp3ParseVariables(ParserData<T>& d, const std::string& vars);

@@ -3,7 +3,7 @@
 MathMod MCP server.
 
 Exposes the MathMod model collections (mathmodcollection.js / advancedmodels.js)
-plus a faithful mini-implementation of the fparser expression engine, so an AI
+plus a faithful mini-implementation of the fparser3 expression engine, so an AI
 agent can list, inspect, validate, numerically evaluate, compare and update
 MathMod scripts without running the Qt application.
 
@@ -81,7 +81,7 @@ TEXTURE_CHANNELS = {"R", "G", "B", "T", "H", "S", "V"}
 # Pigment Vrgba channels (one entry per control point, 5 per Color).
 PIGMENT_CHANNELS = {"V", "R", "G", "B", "A"}
 
-# fparser built-ins (docs §5.2 + fork additions). Arity used for validation.
+# fparser3 built-ins (docs §5.2 + dialect additions). Arity used for validation.
 BUILTINS_1ARG = {
     "abs", "acos", "acosh", "asin", "asinh", "atan", "atanh", "cbrt", "ceil",
     "cos", "cosh", "cot", "coth", "csc", "csch", "exp", "exp2", "floor", "int",
@@ -116,7 +116,7 @@ def _safe(fn):
 
 
 def _round_half_away(x: float) -> float:
-    # std::round semantics (fparser int()/round())
+    # std::round semantics (fparser3 int()/round())
     if math.isnan(x):
         return x
     return math.copysign(math.floor(abs(x) + 0.5), x)
@@ -159,7 +159,8 @@ def _pow(a: float, b: float) -> float:
 BUILTIN_IMPL["pow"] = _pow
 
 # ---------------------------------------------------------------------------
-# Mini-fparser: tokenizer + parser (grammar mirrors fparser.cc Compile* chain:
+# Mini expression evaluator: tokenizer + parser (grammar mirrors the
+# fparser3 bytecode compiler, fp3_parse.cc:
 #   expr := or ; or := and ('|' and)* ; and := cmp ('&' cmp)* ;
 #   cmp  := add (('='|'!='|'<='|'>='|'<'|'>') add)* ;
 #   add  := mul (('+'|'-') mul)* ; mul := unary (('*'|'/'|'%') unary)* ;
@@ -183,7 +184,7 @@ def tokenize(s: str):
             if i + 1 < n and s[i + 1] == "=":
                 toks.append(("ne", "!=")); i += 2
             else:
-                raise ValueError("syntax error: standalone '!' (fparser requires '!=')")
+                raise ValueError("syntax error: standalone '!' (fparser3 requires '!=')")
         elif c == "<" and i + 1 < n and s[i + 1] == "=":
             toks.append(("le", "<=")); i += 2
         elif c == ">" and i + 1 < n and s[i + 1] == "=":
@@ -360,7 +361,7 @@ def count_ifs(node):
 
 
 # ---------------------------------------------------------------------------
-# Code generation (Python source mirroring fparser semantics)
+# Code generation (Python source mirroring fparser3 semantics)
 # ---------------------------------------------------------------------------
 
 def _emit(node, env_names: set[str], self_name: str | None):
@@ -505,7 +506,9 @@ class MathModel:
             self._resolve(ast, known - {nm}, f"Sliders Position {nm!r}")
             lines.append(f"{nm} = {_emit(ast, set(), None)}")  # overrides same-named const
 
-        # ---- call-arity guard (fparser cPCall consumes exactly len(vars)) --
+        # ---- call-arity guard (the mini evaluator requires full arity;
+        # fparser3 itself also accepts fewer args, trailing ones evaluate
+        # to 0) --
         def _arity_guard(ast, where):
             def f(n):
                 if n[0] == "call" and n[1] in funct_env \
@@ -617,7 +620,7 @@ class MathModel:
 
 
 def split_name_body(line: str) -> tuple[str, str]:
-    """fparser splits Funct/Const entries at the FIRST '='."""
+    """fparser3 splits Funct/Const entries at the FIRST '='."""
     i = line.find("=")
     if i < 0:
         raise ValueError(f"missing '=' in entry {line[:60]!r}")
@@ -801,7 +804,7 @@ def _validate_surface_block(stype: str, block: Any, md: dict, issues: list[dict]
         if unknown:
             err(f"Funct {name!r}",
                 f"unknown identifier(s): {sorted(unknown)} — callees must be defined "
-                f"BEFORE callers (fparser links only to earlier entries)")
+                f"BEFORE callers (fparser3 links only to earlier entries)")
         # eval arity + placement
         ev_ok = [True]
 
@@ -829,9 +832,10 @@ def _validate_surface_block(stype: str, block: Any, md: dict, issues: list[dict]
                 _ev(n[2], under_if); _ev(n[3], under_if)
 
         _ev(ast, False)
-        # call-arity: fparser cPCall consumes exactly len(vars) stack slots,
-        # so user-function calls must pass all surface variables; imported
-        # functions have fixed arities from the InternalFunctions registry.
+        # call-arity: the mini evaluator requires user-function calls to
+        # pass all surface variables (fparser3 itself also accepts fewer
+        # args, trailing ones evaluate to 0); imported functions have fixed
+        # arities from the InternalFunctions registry.
         def _ary(n):
             if n[0] != "call":
                 return
@@ -1354,7 +1358,7 @@ mcp = FastMCP(
     instructions=(
         "Tools for working with MathMod model collections (mathmodcollection.js / "
         "advancedmodels.js): list and inspect models, validate scripts against the "
-        "fparser engine rules, numerically evaluate and compare implicit surfaces, "
+        "fparser3 engine rules, numerically evaluate and compare implicit surfaces, "
         "estimate render cost, fetch the script reference doc, and safely add or "
         "update models in a collection file."
     ),
@@ -1476,8 +1480,8 @@ def evaluate_model(name_or_index: str, n_points: int = 200, t: float = 0.0,
                    collection: str = "main") -> str:
     """Numerically sample an Iso3D model's field F(x,y,z,t) over its bounding box.
 
-    Uses a faithful mini-fparser (app pi=314159265/1e8, 1e-12 comparison tolerance,
-    psh/get scratch slots per Vect). Models using app-internal imports (NoiseW etc.)
+    Uses a faithful mini implementation of the fparser3 engine (app pi=314159265/1e8,
+    1e-12 comparison tolerance, psh/get scratch slots per Vect). Models using app-internal imports (NoiseW etc.)
     cannot be evaluated outside the app and are reported as such.
 
     Args:
@@ -1625,7 +1629,7 @@ def compare_models(a: str, b: str, n_points: int = 400, t: float = 0.0,
 def estimate_cost(name_or_index: str, collection: str = "main") -> str:
     """Estimate per-point evaluation cost in 'trig units' (sin/cos=1, sqrt=0.5,
     floor/min/max=0.2, arithmetic=0.1, psh/get=0.1; user calls fully expanded —
-    fparser has no common-subexpression elimination). Also reports if() count and
+    fparser3 has no common-subexpression elimination). Also reports if() count and
     batch-mode risk."""
     _, data = load_collection(collection)
     models = data.get("MathModels", [])

@@ -2,10 +2,10 @@
 |*  fparser3 — a clean bytecode/VM rewrite of the MathMod fparser core.    *|
 |*                                                                         *|
 |*  Design goals:                                                          *|
-|*   1. Full language compatibility with the MathMod dialect of fparser    *|
+|*   1. Full language compatibility with the MathMod expression dialect    *|
 |*      (same grammar, same numeric semantics, same error codes/messages,  *|
-|*      including the legacy quirks: fp_truth = |x| >= 0.5, epsilon-       *|
-|*      tolerant comparisons, custom pow/int/cbrt/asinh/..., the chained   *|
+|*      including its quirks: fp_truth = |x| >= 0.5, epsilon-tolerant      *|
+|*      comparisons, custom pow/int/cbrt/asinh/..., the chained            *|
 |*      comparison structure, psh() returning 1.0, ...).                   *|
 |*   2. ONE program, ONE executor. Parse compiles directly to a flat       *|
 |*      bytecode stream (no AST layer); the SAME virtual machine evaluates  *|
@@ -15,11 +15,11 @@
 |*      not uniform across columns, the columns are PARTITIONED into the    *|
 |*      two branch groups; each group runs its branch to the end of the     *|
 |*      enclosing program scope as one vectorized sub-batch and the results *|
-|*      are merged back per column. One concept replaces the whole          *|
-|*      resume/snapshot/guard machinery of the previous engines.            *|
-|*   4. The compatibility facade (fp3::Parser) mirrors the subset of the    *|
-|*      legacy FunctionParserBase API that MathMod uses, so the application *|
-|*      can switch engines behind the MPParser bridge.                      *|
+|*      are merged back per column. One concept replaces resume/snapshot/   *|
+|*      guard machinery entirely.                                           *|
+|*   4. The compatibility facade (fp3::Parser) mirrors exactly the          *|
+|*      expression-parser API subset that MathMod uses, behind the MPParser *|
+|*      bridge.                                                             *|
 \***************************************************************************/
 
 #ifndef FP3_H
@@ -40,7 +40,7 @@ unsigned long long fp3InstrCount();
 #endif
 
 // ---------------------------------------------------------------------------
-// Error enums — identical names and values to the legacy fparser enums
+// Error enums — fixed names and numeric values (part of the stable protocol)
 // (the application translates ParseErrorType 1:1 in pariso/commun.h).
 // ---------------------------------------------------------------------------
 enum ParseErrorType
@@ -57,7 +57,7 @@ enum EvalErrorType
 {
     EVAL_ERROR=0,
     DIVISION_BY_ZERO,          // 1: x/0, x%0, reciprocal/pole functions
-    COTAN_FUNCT_ERROR,         // 2: (legacy name) sqrt of a negative real
+    COTAN_FUNCT_ERROR,         // 2: sqrt of a negative real (stable enum value)
     EXP_FUNCT_ERROR,           // 3: log domain, 0^(negative)
     ARC_TRIGONOMETRIC_FUNCT_ERROR, // 4: asin/acos/atanh domain
     IF_FUNCT_ERROR,            // 5: divergent if() in the aborting mode
@@ -65,7 +65,7 @@ enum EvalErrorType
     VAR_OVERFLOW               // 7: psh()/get() slot index out of range
 };
 
-// Exact legacy error message table (ErrorMsg()).
+// Error message table (ErrorMsg()).
 extern const char* const kParseErrorMessage[];
 
 // ---------------------------------------------------------------------------
@@ -96,13 +96,12 @@ public:
               bool useDegrees = false);
 
     T Eval(const T* vars);
-    // Complex evaluation. For complex parsers this is Eval(); for real
-    // parsers the legacy EvalC re-ran the expression over a complex stack —
-    // MathMod only calls EvalC on complex parsers, so for real parsers the
-    // evaluation runs over the real parts (best effort).
+    // Complex evaluation. For complex parsers this is Eval(). MathMod only
+    // calls EvalC on complex parsers; for real parsers the evaluation runs
+    // over the real parts (best effort).
     std::complex<double> EvalC(const std::complex<double>* vars);
 
-    // psh()/get() slot storage. Legacy layout rules:
+    // psh()/get() slot storage. Layout rules:
     //  - AllocateStackMemory(nbStack, nbvar) sizes the private storage to
     //    nbvar*nbStack elements.
     //  - SetSharedStackSave(points the slots at an external vector shared
@@ -129,10 +128,10 @@ public:
     // arity is this).
     unsigned variablesAmount() const;
 
-    // ---- batched evaluation (Eval2/Eval4 compatibility) --------------------
-    // Batch status protocol (legacy-verified): success returns T(6) and
-    // leaves EvalError()==6; EvalError()/status otherwise carry the legacy
-    // code (0 generic, 1 div/mod/reciprocal, 2 sqrt, 3 log/pow, 4 asin/
+    // ---- batched evaluation (Eval2/Eval4) ---------------------------------
+    // Batch status protocol: success returns T(6) and leaves EvalError()==6;
+    // EvalError()/status otherwise carries the error code
+    // (0 generic, 1 div/mod/reciprocal, 2 sqrt, 3 log/pow, 4 asin/
     // acos/atanh, 5 if-divergence [Eval2 only], 7 slot overflow).
     // Vars layout: vStride==1 → point-major (Vars[e*Nbvar + v]);
     // vStride>1 → column-major (Vars[v*vStride + e]).
@@ -156,7 +155,7 @@ private:
     void detach();
 };
 
-// Convenient aliases matching the legacy class names' roles.
+// Convenient aliases matching the class-name roles used by the app.
 typedef Parser<double>                  RealParser;
 typedef Parser<std::complex<double> >   ComplexParser;
 

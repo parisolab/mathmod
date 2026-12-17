@@ -38,7 +38,7 @@ unsigned long long fp3InstrCount() { return t_fp3Instr; }
 #endif
 
 // ---------------------------------------------------------------------------
-// Legacy parse-error message table (ErrorMsg()).
+// Parse-error message table (ErrorMsg()).
 // ---------------------------------------------------------------------------
 const char* const kParseErrorMessage[] =
 {
@@ -205,7 +205,7 @@ template<typename T>
 static size_t fp3SlotSubscript(const T& addr)
 {
     if constexpr (Fp3IsComplex<T>::value)
-        return (size_t)std::abs(addr);     // legacy: StackSave[abs(addr)]
+        return (size_t)std::abs(addr);     // slots addressed by |addr|
     else
         return (size_t)addr;               // bounds already ensure >= 0
 }
@@ -389,8 +389,8 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
             else                                  nv = (double)prog->lits[in.arg];
             if constexpr (Fp3IsComplex<T>::value)
             {
-                // The complex rewrite path runs the log UNCHECKED (legacy
-                // probe-verified: 0^0.5 evaluates to (0,0) with no error).
+                // The complex rewrite path runs the log UNCHECKED (the
+                // language semantics: 0^0.5 evaluates to (0,0), no error).
                 for (unsigned k = 0; k < n; ++k)
                     top[k] = ops::c_exp(ops::Cplx(nv, 0.0) * ops::c_log(top[k]));
             }
@@ -444,11 +444,11 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
                 for (unsigned k = 0; k < n; ++k)
                     a[k] = f3_le(a[k], b[k]) ? (T)1 : T();
                 break;
-            case I_GT:   // legacy fold: a > b  ==  b < a
+            case I_GT:   // fold: a > b  ==  b < a
                 for (unsigned k = 0; k < n; ++k)
                     a[k] = f3_lt(b[k], a[k]) ? (T)1 : T();
                 break;
-            case I_GE:   // legacy fold: a >= b ==  b <= a
+            case I_GE:   // fold: a >= b ==  b <= a
                 for (unsigned k = 0; k < n; ++k)
                     a[k] = f3_le(b[k], a[k]) ? (T)1 : T();
                 break;
@@ -569,7 +569,7 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
             const unsigned id = in.arg;
             switch (id)
             {
-            // --- domain-checked unary (legacy VM cases) ---
+            // --- domain-checked unary ---
             case B_SQRT:
                 if constexpr (!Fp3IsComplex<T>::value)
                 {
@@ -860,7 +860,7 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
             unsigned rsp = 0;
             T* res = fp3Execute(R, prog, args, n, idV, acols, regs2,
                                 0, -1, static_cast<T*>(nullptr), rsp, arena);
-            if (!res) goto done;      // legacy cEval: abort with the code
+            if (!res) goto done;      // abort with the propagated code
             // The N argument rows collapse into the call result; the
             // call's value is the TOP row of the nested run (an
             // expression may leave leftover rows, e.g. psh() chains).
@@ -900,8 +900,8 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
 
             if (sub.parseErrorType != FP_NO_ERROR)
             {
-                // Legacy: an unparsed/failed sub-parser evaluates to 0; a
-                // set sub error code is copied and the call aborts with 0.
+                // An unparsed/failed sub-parser evaluates to 0; a set
+                // sub error code is copied and the call aborts with 0.
                 if (sub.evalErrorType != 0)
                 { R.err = sub.evalErrorType; R.errRet = (T)0; goto done; }
                 top = stack + (size_t)SP * n;
@@ -1134,7 +1134,7 @@ T* fp3Execute(Fp3Run<T>& R, const Fp3Program<T>* prog,
 }
 
 // ---------------------------------------------------------------------------
-// Legacy ParseVariables.
+// ParseVariables: the variable-list parser.
 // ---------------------------------------------------------------------------
 template<typename T>
 bool fp3ParseVariables(ParserData<T>& d, const std::string& vars)
@@ -1165,7 +1165,7 @@ bool fp3ParseVariables(ParserData<T>& d, const std::string& vars)
     return true;
 }
 
-// Legacy CheckRecursiveLinking: does `from` transitively link to `target`?
+// Does `from` transitively link to `target`? (recursion guard)
 template<typename T>
 static bool fp3LinksBack(const ParserData<T>* from,
                          const ParserData<T>* target,
@@ -1210,7 +1210,7 @@ template<typename T> Parser<T>::Parser()
 
 template<typename T>
 Parser<T>::Parser(const Parser<T>& other)
-    : m(other.m)          // copy-on-write share, like the legacy Data refcount
+    : m(other.m)          // copy-on-write share of the program data
 {
 }
 
@@ -1259,7 +1259,6 @@ int Parser<T>::Parse(const char* function, const std::string& vars,
         return (int)std::strlen(function);
     }
 
-    // Legacy ParseFunction:
     m->useDegrees = useDegrees;
     m->parseErrorType = FP_NO_ERROR;
     m->evalErrorType = EVAL_ERROR;
@@ -1270,7 +1269,7 @@ int Parser<T>::Parse(const char* function, const std::string& vars,
     {
         if (m->parseErrorType != FP_NO_ERROR)
             return (int)(m->errorLocation - function);
-        return -1;   // legacy assert path (unreachable in practice)
+        return -1;   // defensive path (unreachable in practice)
     }
     m->program.maxDepth = fp3ComputeMaxDepth(m->program);
 #ifdef FP3_DEBUG
@@ -1371,10 +1370,10 @@ T Parser<T>::Eval(const T* vars)
         m->evalErrorType = R.err;
         return R.errRet;
     }
-    m->evalErrorType = 0;        // legacy: reset at the end of a successful Eval
+    m->evalErrorType = 0;        // reset at the end of a successful Eval
     // The result is the TOP row of the final stack (an expression may
-    // leave leftover rows, e.g. psh() chains — legacy returns the last
-    // computed value).
+    // leave leftover rows, e.g. psh() chains — the last computed value
+    // is returned).
     return res ? res[(size_t)rsp * 1] : T();
 }
 
@@ -1400,7 +1399,7 @@ std::complex<double> Parser<T>::EvalC(const std::complex<double>* vars)
 template<typename T>
 void Parser<T>::AllocateStackMemory(unsigned nbStack, int nbvar)
 {
-    // Legacy: mStackSave.resize(nbvar * nbStack).
+    // Private slots: nbvar * nbStack elements.
     m->ownSlots.resize((size_t)nbStack * (size_t)(nbvar < 0 ? 0 : nbvar));
 }
 
@@ -1467,7 +1466,7 @@ bool Parser<T>::AddFunction(const std::string& name, Parser<T>& subParser)
         || m->findRawFunc(name) >= 0) return false;
     typename ParserData<T>::SubEntry e;
     e.name = name;
-    e.params = subParser.m->varCount;    // captured at add time (legacy)
+    e.params = subParser.m->varCount;    // captured at add time
     e.data = subParser.m.get();
     int si = m->findSubFunc(name);
     if (si >= 0) { m->subFuncs[si] = e; return true; }
@@ -1554,7 +1553,7 @@ static T fp3RunBatch(ParserData<T>& d, const T* Vars, unsigned Nbvar,
         d.evalErrorType = R.err;
         return R.errRet;
     }
-    d.evalErrorType = EVAL_NO_ERROR;    // legacy batch tail: 6
+    d.evalErrorType = EVAL_NO_ERROR;    // batch success status: 6
     for (unsigned e = 0; e < NbStack; ++e)
         results[e] = res[(size_t)rsp * NbStack + e];
     return (T)6;
@@ -1565,7 +1564,7 @@ T Parser<T>::Eval2(const T* Vars, unsigned Nbvar, T* results, unsigned NbStack,
                    int position, unsigned vStride,
                    unsigned slotStride, unsigned slotOffset)
 {
-    (void)position;   // legacy SP entry point; -1 in all app usage
+    (void)position;   // SP entry point; -1 in all app usage
     return fp3RunBatch(*m, Vars, Nbvar, results, NbStack, vStride,
                        slotStride, slotOffset, false);
 }

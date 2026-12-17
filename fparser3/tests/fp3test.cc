@@ -1,8 +1,8 @@
 /***************************************************************************\
 |*  fparser3 test harness.                                                 *|
 |*                                                                         *|
-|*  fp3 is the engine; with the legacy oracle gone the parts check          *|
-|*  SELF-CONSISTENCY (scalar vs batched) plus the golden fingerprints:      *|
+|*  The parts check SELF-CONSISTENCY (scalar vs batched) plus the golden    *|
+|*  fingerprints of the engine over the model collection:                   *|
 |*   Part A  — expression suite: fp3 scalar vs fp3 Eval4 over samples.      *|
 |*   Part A2 — complex suite: same, complex parsers.                        *|
 |*   Part R  — raw C functions (the Import mechanism's built-ins).          *|
@@ -241,9 +241,9 @@ static void runPartA()
     add("hypot(1)"); add("hypot(1,2,3)");
 
     // ---------------- run: fp3 self-consistency ----------------
-    // The legacy oracle is gone: each parsed case is checked scalar-vs-
-    // batched — fp3 Eval4 over ALL sample points at once vs the scalar
-    // values (the batch path must reproduce the scalar path exactly).
+    // Each parsed case is checked scalar-vs-batched — fp3 Eval4 over
+    // ALL sample points at once vs the scalar values (the batch path
+    // must reproduce the scalar path exactly).
     CmpStats stats;
     for (auto& c : cases)
     {
@@ -1324,8 +1324,8 @@ static void runPartD()
 
 // ===========================================================================
 // Part GC/GV: golden fingerprints of the fp3 engine over the full
-// collection — the regression gate now that the differential legacy
-// oracle is gone. For every testable model component we hash the EXACT
+// collection — the end-to-end regression gate. For every testable
+// model component we hash the EXACT
 // bit patterns of (a) the scalar Eval over the whole grid and (b) the
 // Eval4 batched results (status included, so abort changes are caught).
 // GC writes the fingerprints to a golden file; GV recomputes and

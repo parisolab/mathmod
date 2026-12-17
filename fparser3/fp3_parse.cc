@@ -2,26 +2,26 @@
 |*  fparser3 — builtin table + recursive-descent parser compiled directly  *|
 |*  into flat bytecode.                                                    *|
 |*                                                                         *|
-|*  The grammar mirrors the legacy Compile* chain exactly:                 *|
+|*  The grammar (MathMod dialect, compiled directly to bytecode):         *|
 |*    expression  := and ( '|' and )*                                      *|
 |*    and         := comparison ( '&' comparison )*                        *|
-|*    comparison  := chained-comparison loop (legacy structure, quirks      *|
+|*    comparison  := chained-comparison loop (quirks included:            *|
 |*                   included: '1<x<2' folds as ((1<x)<2))                 *|
 |*    addition    := mult ( ('+'|'-') mult )*                              *|
 |*    mult        := unary ( ('*'|'/'|'%') unary )*                        *|
 |*    unary       := ('-'|'!') unary | pow                                 *|
 |*    pow         := element [unit] ( '^' unary )?   (right-assoc;         *|
 |*                   'e^x' folds to exp, '2^x' folds to exp2;              *|
-|*                   literal exponents expand to the legacy powi chain /   *|
+|*                   literal exponents expand to the powi chain /        *|
 |*                   exp(n*log(x)) tail at COMPILE time)                   *|
 |*    element     := literal | identifier | '(' expression ')'              *|
-|*  Top level additionally supports legacy inline variables:                *|
+|*  Top level additionally supports inline variables:                         *|
 |*    'name := expr ; ' sequences before the main expression.               *|
 |*                                                                         *|
 |*  Stack discipline: every parseX leaves EXACTLY one value on the operand  *|
 |*  stack. The chained-comparison fold emits each comparison as soon as     *|
 |*  its operator is seen (the previous operand is then the top of stack),   *|
-|*  which reproduces the legacy left-fold structure bit-for-bit.            *|
+|*  which gives the left-fold evaluation order bit-for-bit.               *|
 \***************************************************************************/
 
 #include "fp3_internal.h"
@@ -32,8 +32,8 @@
 namespace fp3 {
 
 // ---------------------------------------------------------------------------
-// Builtin function table (name, params, flags) — mirrors the legacy
-// FUNCTIONPARSERTYPES::Functions[] array one-for-one.
+// Builtin function table (name, params, flags) — one entry per builtin;
+// its order is part of the stable BuiltinId numbering.
 // ---------------------------------------------------------------------------
 const BuiltinDef kBuiltin3[BUILTIN_AMOUNT] =
 {
@@ -92,9 +92,8 @@ struct IsComplexTrait3 : std::false_type {};
 template<typename T>
 struct IsComplexTrait3<std::complex<T> > : std::true_type {};
 
-// A builtin name is visible for value type T unless it is complex-only
-// (legacy readIdentifier behaviour: the name then falls back to being a
-// plain identifier).
+// A builtin name is visible for value type T unless it is complex-only;
+// hidden names fall back to being plain identifiers.
 template<typename T>
 bool builtinVisible3(unsigned id)
 {
@@ -123,7 +122,7 @@ unsigned builtinIndexOf(const char* name, unsigned len)
 template unsigned builtinIndexOf<double>(const char*, unsigned);
 template unsigned builtinIndexOf<std::complex<double> >(const char*, unsigned);
 
-// Degree/radian factors for the current value type (exact legacy constants).
+// Degree/radian factors for the current value type (exact constants).
 template<typename T> T degFactor();
 template<> double degFactor<double>() { return ops::degToRad(); }
 template<> std::complex<double> degFactor<std::complex<double> >()
@@ -152,8 +151,8 @@ ExprParser<T>::ExprParser(ParserData<T>& data, const char* src)
 {
 }
 
-// Legacy SkipSpace: ASCII whitespace plus the Unicode space characters the
-// legacy tokenizer accepts (NBSP, U+2000..U+200A, U+202F, U+205F, U+3000).
+// SkipSpace: ASCII whitespace plus the Unicode space characters the
+// tokenizer accepts (NBSP, U+2000..U+200A, U+202F, U+205F, U+3000).
 template<typename T>
 void ExprParser<T>::skipSpace(const char*& s)
 {
@@ -197,9 +196,9 @@ const char* ExprParser<T>::fail(int type)
 
 // --- emitting helpers ------------------------------------------------------
 
-// Emits the legacy powi multiplication chain as DUP/SQR/MUL opcodes — an
-// exact mirror of the legacy CompilePowi stack dance (verified op by op
-// against the scalar reference).
+// Emits the powi multiplication chain as DUP/SQR/MUL opcodes (the
+// repeated-multiplication expansion, verified against the scalar
+// reference).
 template<typename T>
 void ExprParser<T>::emitPowiChain(long n)
 {
@@ -235,8 +234,8 @@ bool ExprParser<T>::lastIsLit(T& v) const
 template<typename T>
 bool ExprParser<T>::parseExpression()
 {
-    // Legacy CompileExpression skips spaces at the top of its loop — this
-    // is what makes 'if(1, psh(...))', 'f( x )' and 'a := 2 ; ...' parse.
+    // Spaces are skipped at the top of every expression — this is what
+    // makes 'if(1, psh(...))', 'f( x )' and 'a := 2 ; ...' parse.
     skipSpace(p);
     if (!parseAnd()) return false;
     while (*p == '|')
@@ -263,10 +262,10 @@ bool ExprParser<T>::parseAnd()
     return true;
 }
 
-// Legacy chained-comparison loop, reproduced structure-for-structure: each
-// comparison is emitted as soon as its operator is seen — the previous
-// operand is then the top of the operand stack — so '1<x<2' folds left as
-// ((1<x)<2), exactly like the legacy bytecode (quirk included).
+// The chained-comparison loop: each comparison is emitted as soon as its
+// operator is seen — the previous operand is then the top of the operand
+// stack — so '1<x<2' folds left as ((1<x)<2) (this quirk is part of the
+// language).
 template<typename T>
 bool ExprParser<T>::parseComparison()
 {
@@ -279,7 +278,7 @@ bool ExprParser<T>::parseComparison()
             emit((Fp3Op)op);        // pops (acc|prev, v), pushes the result
         }
 
-        // peek a comparison operator (legacy switch on the next char)
+        // peek a comparison operator (switch on the next char)
         switch (*p)
         {
         case '=':
@@ -441,8 +440,7 @@ bool ExprParser<T>::parsePow()
 {
     if (!parseElement()) return false;
 
-    // Legacy CompilePossibleUnit: a registered unit name directly after
-    // the element multiplies it in.
+    // A registered unit name directly after the element multiplies it in.
     {
         std::string name;
         const unsigned len = readIdent(p, name);
@@ -464,7 +462,7 @@ bool ExprParser<T>::parsePow()
         ++p;
         skipSpace(p);
 
-        // Legacy parse-time folding: e^x -> exp(x), 2^x -> exp2(x).
+        // Parse-time folding: e^x -> exp(x), 2^x -> exp2(x).
         T bv;
         if (lastIsLit(bv) && bv == (T)ops::kE)
         {
@@ -485,7 +483,7 @@ bool ExprParser<T>::parsePow()
         const size_t expStart = prog.code.size();
         if (!parseUnary()) return false;
 
-        // Legacy literal-exponent expansions (CompilePowi / pow-tail):
+        // Literal-exponent expansions (powi chain / exp(n*log) tail):
         // shared with the pow() function form (see emitPowExpansion).
         return emitPowExpansion(expStart, expStart);
     }
@@ -504,8 +502,8 @@ bool ExprParser<T>::emitPowExpansion(size_t baseEnd, size_t expStart)
         && prog.code[before-2].op == I_LIT
         && prog.code[before-1].op == I_NEG)
     {
-        // '-literal': the legacy compiler folds the sign into the
-        // immediate (the NEG opcode follows its operand).
+        // '-literal': the sign is folded into the immediate (the NEG
+        // opcode follows its operand).
         neg = true;
         isLit = true;
         ev = prog.lits[prog.code[before-2].arg];
@@ -569,9 +567,9 @@ ExprParser<T>::resolveName(const std::string& name)
     Resolved r;
     r.kind = R_NONE; r.index = 0; r.cval = nullptr;
 
-    // Legacy order: builtin names are flagged by the identifier reader
-    // first (type-gated), then the name table {variable, constant, unit,
-    // raw function, sub-parser}, then inline variables, then unknown.
+    // Resolution order: builtin names first (type-gated), then the name
+    // table {variable, constant, unit, raw function, sub-parser}, then
+    // inline variables, then unknown.
 
     // 1) builtins (type-gated). The df built-in yields to a linked
     // sub-parser or raw function of the same name — collection scripts
@@ -591,7 +589,7 @@ ExprParser<T>::resolveName(const std::string& name)
     const T* cv = d.findConst(name);
     if (cv) { r.kind = R_CONST; r.cval = cv; return r; }
 
-    // 4) units (a bare unit as an operand is a syntax error, legacy)
+    // 4) units (a bare unit as an operand is a syntax error)
     if (d.findUnit(name)) { r.kind = R_UNIT; return r; }
 
     // 5) raw C functions
@@ -622,7 +620,7 @@ bool ExprParser<T>::parseCallArgs(unsigned required)
     {
         if (!parseExpression())
         {
-            // Legacy: if the failure was caused by "()" right after '(',
+            // If the failure was caused by "()" right after '(',
             // report ILL_PARAMS_AMOUNT instead.
             const char* save = p;
             skipSpace(save);
@@ -711,7 +709,7 @@ bool ExprParser<T>::parseLiteral()
 
     emit(I_LIT, litIndex((T)val));
     p = end;
-    skipSpace(p);          // legacy CompileLiteral skips trailing space
+    skipSpace(p);          // trailing space after the literal is skipped
     return true;
 }
 
@@ -743,7 +741,7 @@ bool ExprParser<T>::parseElement()
         return fail(SYNTAX_ERROR), false;
     }
     p += len;
-    skipSpace(p);          // legacy: SkipSpace(endPtr) before resolution
+    skipSpace(p);          // skip trailing space before resolution
 
     const Resolved r = resolveName(name);
     switch (r.kind)
@@ -761,7 +759,7 @@ bool ExprParser<T>::parseElement()
         return true;
 
     case R_UNIT:
-        fail(SYNTAX_ERROR);                                   // legacy: unit operand
+        fail(SYNTAX_ERROR);                            // unit used as operand
         return false;
 
     case R_BUILTIN:
@@ -780,9 +778,9 @@ bool ExprParser<T>::parseElement()
             return parseDeriv();
         if (id == B_POW)
         {
-            // pow(a, b): the legacy compiler expands a literal exponent
-            // exactly like the '^' operator (chain/tail in place on the
-            // base). Parse the two arguments with the standard parameter
+            // pow(a, b): a literal exponent is expanded exactly like the
+            // '^' operator (chain/tail in place on the base). Parse the
+            // two arguments with the standard parameter
             // error behaviour, then run the shared expansion.
             if (*p != '(') return fail(EXPECT_PARENTH_FUNC), false;
             ++p;
@@ -806,9 +804,9 @@ bool ExprParser<T>::parseElement()
         }
         if (!parseCallArgs(kBuiltin3[id].params)) return false;
 
-        // Degree-mode angle wrapping (legacy cRad/cDeg around the call):
-        // AngleIn converts the LAST argument (BEFORE the call opcode),
-        // AngleOut converts the result (AFTER the call opcode).
+        // Degree-mode angle wrapping around the call: AngleIn converts
+        // the LAST argument (BEFORE the call opcode), AngleOut converts
+        // the result (AFTER the call opcode).
         const BuiltinDef& bd = kBuiltin3[id];
         if (d.useDegrees
             && (bd.flags & BF_ANGLE_IN) && kBuiltin3[id].params > 0)
@@ -839,8 +837,8 @@ bool ExprParser<T>::parseElement()
         // Linked sub-parser calls accept FEWER arguments than the sub's
         // parameter list: the k arguments bind positionally to the first
         // k parameters and the remaining parameters evaluate to 0 (the
-        // I_PCALL zero-fills them at run time). Full-arity calls keep the
-        // legacy behaviour; more than params arguments is still
+        // I_PCALL zero-fills them at run time). Full-arity calls are
+        // unchanged; more than params arguments is still
         // ILL_PARAMS_AMOUNT.
         const unsigned maxP = d.subFuncs[r.index].params;
         if (*p != '(') return fail(EXPECT_PARENTH_FUNC), false;
@@ -944,10 +942,10 @@ bool ExprParser<T>::run()
 {
     prog.reset();
 
-    // Legacy Compile(): leading 'name := expr ;' inline-variable
-    // definitions. Only for names that are neither builtins nor known in
-    // the name table (previously defined inline variables may be
-    // redefined — the reverse-order lookup then picks the newest).
+    // Leading 'name := expr ;' inline-variable definitions. Only for
+    // names that are neither builtins nor known in the name table
+    // (previously defined inline variables may be redefined — the
+    // reverse-order lookup then picks the newest).
     for (;;)
     {
         skipSpace(p);
@@ -978,8 +976,8 @@ bool ExprParser<T>::run()
 
     if (!parseExpression()) return false;
 
-    // Legacy ParseFunction tail: any trailing character is an error
-    // (EXPECT_OPERATOR; the legacy delimiter mechanism is not supported —
+    // Any trailing character after the expression is an error
+    // (EXPECT_OPERATOR; the delimiter mechanism is not supported —
     // MathMod never uses setDelimiterChar).
     if (*p != 0)
     {

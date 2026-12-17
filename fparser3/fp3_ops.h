@@ -1,13 +1,12 @@
 /***************************************************************************\
 |*  fparser3 — numeric operations layer.                                   *|
 |*                                                                         *|
-|*  Every operation below mirrors the legacy FUNCTIONPARSERTYPES::fp_*     *|
-|*  semantics EXACTLY (including the custom algorithms used because        *|
-|*  FP_SUPPORT_CPLUSPLUS11_MATH_FUNCS is off: pow, exp2, log2, log10,      *|
-|*  cbrt, asinh, acosh, atanh, hypot, int; the complex erf hybrid; and     *|
-|*  the signed-norm "scalarize" comparison rules for complex values).      *|
-|*  Bit-exactness matters: the differential test harness compares outputs  *|
-|*  of the legacy parser and this library operation by operation.          *|
+|*  Every operation below implements the MathMod numeric semantics EXACTLY  *|
+|*  (including the custom algorithms for pow, exp2, log2, log10, cbrt,     *|
+|*  asinh, acosh, atanh, hypot, int; the complex erf hybrid; and the       *|
+|*  signed-norm "scalarize" comparison rules for complex values).          *|
+|*  Bit-exactness matters: MathMod scripts depend on these exact values,   *|
+|*  so the operations are reproduced branch for branch.                    *|
 \***************************************************************************/
 
 #ifndef FP3_OPS_H
@@ -23,7 +22,7 @@ namespace ops {
 typedef std::complex<double> Cplx;
 
 // ---------------------------------------------------------------------------
-// Exact legacy constants (same literals as fp_const_*()).
+// MathMod constants (the exact literals scripts were calibrated against).
 // ---------------------------------------------------------------------------
 constexpr double kPi      = 3.1415926535897932384626433832795028841971693993751;
 constexpr double kE       = 2.7182818284590452353602874713526624977572;
@@ -31,17 +30,16 @@ constexpr double kLog2    = 0.69314718055994530941723212145817656807550013436025
 constexpr double kLog2Inv = 1.442695040888963407359924681001892137426645954;
 constexpr double kLog10Inv= 0.434294481903251827651128918916605082294397;
 
-// Degree-conversion factors, computed exactly like the legacy constants
-// (pi/180 and 180/pi; for complex, via complex division as fp_const_* does).
+// Degree-conversion factors (pi/180 and 180/pi; for complex, computed via
+// complex division).
 inline double degToRad() { return kPi / 180.0; }
 inline double radToDeg() { return 180.0 / kPi; }
 inline Cplx   degToRadC(){ return Cplx(kPi) / Cplx(180.0); }
 inline Cplx   radToDegC(){ return Cplx(180.0) / Cplx(kPi); }
 
 // ---------------------------------------------------------------------------
-// Epsilon (global per type, settable — mirrors Epsilon<T>::value).
-// Legacy defaults: double 1e-12, float 1e-5, long double 1e-14,
-// complex: 0 (generic defaultValue).
+// Epsilon (global per type, settable).
+// Defaults: double 1e-12, float 1e-5, long double 1e-14, complex: 0.
 // ---------------------------------------------------------------------------
 double& epsilonD();
 Cplx&   epsilonC();
@@ -69,7 +67,7 @@ inline double r_trunc(double x) { return std::trunc(x); }
 inline double r_round(double x) { return std::round(x); }
 inline double r_erf (double x) { return std::erf(x); }
 
-// Legacy custom implementations (FP_SUPPORT_CPLUSPLUS11_MATH_FUNCS off):
+// Custom implementations (libm shortcuts disabled — see f3_* below):
 inline double r_log2 (double x) { return std::log(x) * kLog2Inv; }
 inline double r_log10(double x) { return std::log(x) * kLog10Inv; }
 inline double r_hypot(double x, double y) { return std::sqrt(x*x + y*y); }
@@ -99,7 +97,7 @@ inline double r_min(double a, double b) { return a < b ? a : b; }
 inline double r_max(double a, double b) { return a > b ? a : b; }
 inline double r_mod(double x, double y) { return std::fmod(x, y); }
 
-// Legacy fp_powi: exponentiation by squaring (unsigned exponent).
+// powi: exponentiation by squaring (unsigned exponent).
 inline double r_powi(double x, unsigned long y)
 {
     double result = 1.0;
@@ -111,19 +109,19 @@ inline double r_powi(double x, unsigned long y)
     return result;
 }
 
-// Legacy isInteger(v): fp_equal(v, fp_floor(v)) — epsilon-tolerant.
+// isInteger(v): epsilon-tolerant equality against floor(v).
 inline bool r_isInteger(double v)
 {
     double d = v - std::floor(v);
     return std::fabs(d) <= epsilonD();
 }
-// Legacy isLongInteger(v): v == (long)fp_int(v)
+// isLongInteger(v): v == (long)int(v)
 inline bool r_isLongInteger(double v)
 {
     return v == (double)(long)r_int(v);
 }
 
-// Legacy fp_pow — the custom algorithm, reproduced branch for branch.
+// pow — the custom MathMod algorithm, reproduced branch for branch.
 inline double r_pow(double x, double y)
 {
     if (x == 1.0) return 1.0;
@@ -157,10 +155,10 @@ inline double r_exp2(double x) { return r_pow(2.0, x); }
 
 // ---------------------------------------------------------------------------
 // Complex operations (std::complex<double>).
-// std:: functions are used where the legacy library used them
-// (FP_ProbablyHasFastLibcComplex<double> is true under __GNUC__).
+// std:: functions back these operations (libm-complex semantics under
+// __GNUC__).
 // ---------------------------------------------------------------------------
-inline Cplx c_abs (const Cplx& x) { return std::abs(x); }   // legacy: double -> Cplx
+inline Cplx c_abs (const Cplx& x) { return std::abs(x); }   // double -> Cplx
 inline Cplx c_sqrt(const Cplx& x) { return std::sqrt(x); }
 inline Cplx c_exp (const Cplx& x) { return std::exp(x); }
 inline Cplx c_log (const Cplx& x) { return std::log(x); }
@@ -182,12 +180,12 @@ inline Cplx c_imag (const Cplx& x){ return x.imag(); }
 inline Cplx c_real (const Cplx& x){ return x.real(); }
 inline Cplx c_hypot(const Cplx& x, const Cplx& y) { return c_sqrt(x*x + y*y); }
 
-// Legacy fp_polar<T,true>(r, theta) = (r*cos(theta), r*sin(theta)).
+// polar(r, theta) = (r*cos(theta), r*sin(theta)) — real radius form.
 inline Cplx c_polarR(double r, double theta)
 {
     return Cplx(r * std::cos(theta), r * std::sin(theta));
 }
-// Legacy fp_polar(complex x, complex y): arguments are supposed to be REAL.
+// polar(complex x, complex y): arguments are supposed to be REAL.
 inline Cplx c_polar(const Cplx& x, const Cplx& y)
 {
     return c_polarR(x.real(), y.real());
@@ -222,7 +220,7 @@ inline Cplx c_atan2(const Cplx& y, const Cplx& x)
     return res + res;
 }
 
-// Legacy fp_pow (complex): exp(y*log(x)) expanded with real/imag shortcuts.
+// pow (complex): exp(y*log(x)) expanded with real/imag shortcuts.
 inline Cplx c_pow(const Cplx& x, const Cplx& y)
 {
     const Cplx t = (x.imag() != 0.0)
@@ -250,7 +248,7 @@ inline Cplx c_mod(const Cplx& x, const Cplx& y)
 }
 
 // ---------------------------------------------------------------------------
-// Complex erf — legacy hybrid algorithm (Taylor / erfi series / near-axis
+// Complex erf — hybrid algorithm (Taylor / erfi series / near-axis
 // expansion / Stieltjes continued fraction), reproduced faithfully.
 // ---------------------------------------------------------------------------
 inline double erfi_positive(double t)
@@ -362,8 +360,8 @@ inline Cplx c_erf(const Cplx& z0)
 }
 
 // ---------------------------------------------------------------------------
-// Complex comparison rules: legacy "scalarize" — signed squared norm
-// (sign taken from the real part), plus epsilon handling.
+// Complex comparison rules: "scalarize" — signed squared norm (sign taken
+// from the real part), plus epsilon handling.
 // ---------------------------------------------------------------------------
 inline double scalarizeC(const Cplx& z)
 {
@@ -372,8 +370,8 @@ inline double scalarizeC(const Cplx& z)
     return res;
 }
 
-// Legacy fp_min/fp_max use the RAW scalarized '<' / '>' (no epsilon),
-// unlike the epsilon-tolerant comparison opcodes below.
+// min/max use the RAW scalarized '<' / '>' (no epsilon), unlike the
+// epsilon-tolerant comparison opcodes below.
 inline Cplx c_min(const Cplx& a, const Cplx& b)
 { return scalarizeC(a) <  scalarizeC(b) ? a : b; }
 inline Cplx c_max(const Cplx& a, const Cplx& b)
@@ -381,7 +379,7 @@ inline Cplx c_max(const Cplx& a, const Cplx& b)
 
 inline bool cEqual(const Cplx& x, const Cplx& y)
 {
-    // legacy: fp_abs(x-y) <= Epsilon<Cplx>::value, compared via scalarize
+    // |x-y| <= Epsilon<Cplx>::value, compared via scalarize
     const Cplx d = std::abs(x - y);
     return scalarizeC(d) <= scalarizeC(epsilonC());
 }
@@ -402,13 +400,13 @@ inline bool cLessOrEq(const Cplx& x, const Cplx& y)
 }
 inline bool cTruth(const Cplx& d)
 {
-    // legacy: fp_abs(d) >= 0.5, compared via scalarize
+    // |d| >= 0.5, compared via scalarize
     const Cplx a = std::abs(d);
     return scalarizeC(a) >= scalarizeC(Cplx(0.5));
 }
 
 // ---------------------------------------------------------------------------
-// Real comparison rules (epsilon-tolerant, legacy fp_equal/fp_less/...).
+// Real comparison rules (epsilon-tolerant equality/less-than/...).
 // ---------------------------------------------------------------------------
 inline bool rEqual(double x, double y)
 {
@@ -429,17 +427,15 @@ template<typename T> struct Fp3IsComplex : std::false_type {};
 template<typename T> struct Fp3IsComplex<std::complex<T> > : std::true_type {};
 
 namespace ops {
-// Legacy Epsilon<T>::value: global per type, settable via setEpsilon.
-// Defaults (fpaux.hh Epsilon specializations): double 1e-12;
-// complex<double> 1e-12 (as Cplx(1e-12, 0)).
+// Epsilon: global per type, settable via setEpsilon.
+// Defaults: double 1e-12; complex<double> 1e-12 (as Cplx(1e-12, 0)).
 inline double& epsilonD() { static double v = 1e-12; return v; }
 inline Cplx&   epsilonC() { static Cplx v(1e-12, 0.0); return v; }
 } // namespace ops
 
 // ---------------------------------------------------------------------------
-// Type-dispatched operations (double / complex<double>), mirroring the
-// legacy fp_* dispatch (FP_ProbablyHasFastLibcComplex is true for double
-// under __GNUC__, so the std:: complex paths are the legacy ones).
+// Type-dispatched operations (double / complex<double>) — the std::
+// complex paths apply for double under __GNUC__.
 // ---------------------------------------------------------------------------
 template<typename T> T f3_abs (const T& x)
 { if constexpr (Fp3IsComplex<T>::value) return ops::c_abs(x); else return ops::r_abs(x); }
@@ -512,10 +508,10 @@ template<typename T> T f3_pow  (const T& a, const T& b)
 template<typename T> T f3_polar(const T& a, const T& b)
 { if constexpr (Fp3IsComplex<T>::value) return ops::c_polar(a, b); else return ops::r_polar(a, b); }
 
-// Legacy: log2/log10 are log(x) * constant for both real and complex.
+// log2/log10 are log(x) * constant for both real and complex.
 template<typename T> T f3_log2 (const T& x) { return f3_log(x) * (T)ops::kLog2Inv; }
 template<typename T> T f3_log10(const T& x) { return f3_log(x) * (T)ops::kLog10Inv; }
-// Legacy: exp2 = fp_pow(2, x) for reals; polar form for complex.
+// exp2 = pow(2, x) for reals; polar form for complex.
 template<typename T> T f3_exp2(const T& x)
 { if constexpr (Fp3IsComplex<T>::value) return ops::c_exp2(x); else return ops::r_exp2(x); }
 

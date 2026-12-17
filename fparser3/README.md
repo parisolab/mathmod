@@ -2,9 +2,8 @@
 
 `fparser3` is **the** MathMod expression engine: a **single
 bytecode/VM engine** — one program format, one executor, one divergence
-concept. It replaced the legacy `fparser`, which has since been
-**removed from the codebase** (2026-12-16); every calculation — viewer
-and ray tracer — runs on fp3. It exists to be maintainable and
+concept. Every calculation — viewer and ray tracer — runs on fp3.
+It exists to be maintainable and
 debuggable.
 
 ## Files
@@ -13,7 +12,7 @@ debuggable.
 |------------------|------------------------------------------------------------|
 | `fp3.h`          | public API: `fp3::Parser<T>` facade + error enums          |
 | `fp3_internal.h` | `ParserData`, `Fp3Program`, instruction set, parser class  |
-| `fp3_ops.h`      | numeric operations (exact legacy semantics) |
+| `fp3_ops.h`      | numeric operations (exact MathMod semantics) |
 | `fp3_parse.cc`   | recursive-descent parser compiled DIRECTLY into bytecode   |
 | `fp3_vm.cc`      | the virtual machine + the compatibility facade             |
 | `fp3_bridge.h`   | `MPParser` / `MPParserC` — the app wrapper + batch-mode key |
@@ -39,8 +38,8 @@ its branch — from the branch target, on its copied operand-stack rows —
 the groups are disjoint, the total work of a divergent region stays
 linear in (columns × program depth); there are no resume points,
 snapshots, guards, frozen sets or exclusion sets to reason about.
-`Eval2` keeps the legacy semantics: a divergent `if()` aborts the batch
-with status 5.
+`Eval2` keeps the abort semantics: a divergent `if()` aborts the
+batch with status 5.
 
 ### Column bookkeeping
 
@@ -60,14 +59,14 @@ caller's exact shared-slot entries.
 
 * `eval(...)` — `I_EVAL`: the N argument rows collapse into the result;
   the nested run starts a fresh empty stack and fresh inline registers
-  (LET prefixes re-bind per recursion level, matching the legacy
-  inline-environment semantics). The call's value is the **top row** of
+  (LET prefixes re-bind per recursion level — inline-environment
+  semantics). The call's value is the **top row** of
   the nested run (an expression may leave leftover rows — psh() chains).
 * linked sub-parsers — `I_PCALL`: same structure, running the sub's own
   program with the sub's own slot storage; an unparsed sub evaluates to
-  0, a set sub error code is copied and the call aborts with 0 (legacy).
+  0, a set sub error code is copied and the call aborts with 0.
 * raw C functions — `I_RAW`: called per column with a dense argument
-  array (legacy).
+  array.
 
 ### Built-in derivative: `df(f, k[, h])`
 
@@ -100,11 +99,10 @@ parameter rows.
 
 ### Compile-time numeric compatibility
 
-Literal exponents expand at compile time exactly like the legacy
-bytecode: eligible integer exponents become the DUP/SQR/MUL(+INV) powi
+Literal exponents expand at compile time: eligible integer exponents become the DUP/SQR/MUL(+INV) powi
 chain, complex/never-negative bases become the `exp(n*log(x))` tail,
 everything else the checked pow. `e^x`/`2^x` fold to exp/exp2. The
-chained-comparison quirk (`1<x<2` → `((1<x)<2)`), the legacy GT/GE
+chained-comparison quirk (`1<x<2` → `((1<x)<2)`), the GT/GE
 operand fold, epsilon-tolerant comparisons, `fp_truth = |x| >= 0.5`,
 `psh()` returning 1, the psh-row collapsing and the batch status
 protocol (6 success / 5 divergence / 7 overflow / 0-3 domain errors)
@@ -151,8 +149,7 @@ the exact bit patterns of (a) the scalar grid evaluation (value + error
 code per point) and (b) the Eval4 batched results (per-batch status +
 result bits), stored tab-separated in `tests/fp3_golden.txt`. GC
 rewrites it, GV verifies (`mismatch=0 missing=0` is the acceptance
-gate). This replaced the differential-vs-legacy oracle when the legacy
-parser was removed.
+gate).
 
 Harness env hooks: `FP3_MAXD` (override the MAXD const/slider for
 recursion-depth bisection), `FP3_FXYZ_SUBST` (replace every component's
@@ -196,35 +193,11 @@ per-script key is:
 
 The key is read where scripts are ingested (`ui_modules/
 drawingoptions.cpp`) and where the ray-tracer scene is built
-(`ui_modules/raytracerbridge.cpp`). The former `"LEGACY"` / `"FP3"`
-engine keys were removed together with the legacy parser.
-
-## Legacy removal + golden gate (2026-12-16)
-
-The legacy `fparser/` directory was removed along with every reference
-(`MathMod.pro` entries, the `fparser.hh` includes in
-`pariso/commun.h`, `raytracer/raytracer.cpp`,
-`ui_modules/raytracerbridge.cpp`, `ui_modules/parametersoptions.cpp`,
-the `FunctionParser::*` type/status uses, and the LEGACY engine keys).
-The app's own status-code enum in `pariso/commun.h` is independent and
-stays (its comment now points at `fp3.h`).
-
-Removal was gated by golden fingerprints captured **before** the
-surgery: 266 component hashes over the whole collection. A controlled
-variant experiment (current harness + only the const-evaluator reverted
-to legacy) reproduced the pre-removal hashes bit-for-bit, proving the
-engine and pipeline wiring were untouched. The 44 components whose
-harness values shifted ULP-level between the two captures were traced
-to the harness's own const-evaluator switch (legacy → fp3) — the
-application always evaluated consts through the bridge (fp3), so app
-behavior is unchanged; the committed golden is the post-removal,
-app-faithful baseline.
+(`ui_modules/raytracerbridge.cpp`).
 
 ## Performance reference (Apple Silicon, -O2)
 
-Historical comparison numbers vs the legacy parser are no longer
-reproducible (legacy removed); the fp3 figures below stand as the
-reference. Grid capped at 64 per axis (262,144 pts/component).
+Grid capped at 64 per axis (262,144 pts/component).
 
 ### Eval4 — the application's heavy path
 
@@ -250,8 +223,8 @@ reference. Grid capped at 64 per axis (262,144 pts/component).
 | Indra ×2   | ~2.3 s          |
 | Mandelbulb | ~98 ms          |
 
-The first measurement of fp3 scalar showed a 2.5–2.7× gap vs the (then
-existing) legacy engine. Diagnosis: (a) per-instruction column-loop
+Early measurements of the fp3 scalar path showed a 2.5–2.7×
+performance gap. Diagnosis: (a) per-instruction column-loop
 overhead (the runtime column count prevented constant folding even for
 one column) and (b) per-call / per-recursion heap traffic (variable
 normalization copy, per-eval identity-map vectors, per-call
