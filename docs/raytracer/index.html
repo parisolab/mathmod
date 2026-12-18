@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MathMod Ray Tracer — Documentation v1.0</title>
+<style>
+  :root { --accent:#1a6fb5; --bg:#ffffff; --panel:#f5f7fa; --border:#d8dee6; --code:#2d3748; }
+  * { box-sizing:border-box; }
+  body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
+         margin:0; background:var(--bg); color:#222; line-height:1.55; }
+  header { background:linear-gradient(135deg,#123a5c,#1a6fb5); color:#fff; padding:34px 8%; }
+  header h1 { margin:0 0 6px; font-size:1.9em; }
+  header .meta { opacity:.92; font-size:.95em; }
+  main { padding:26px 8% 60px; max-width:1100px; }
+  h2 { color:var(--accent); border-bottom:2px solid var(--border); padding-bottom:6px; margin-top:2.2em; }
+  h3 { color:#123a5c; margin-top:1.6em; }
+  code { background:var(--panel); color:var(--code); padding:1px 5px; border-radius:4px;
+         font-family:"SF Mono",Menlo,Consolas,monospace; font-size:.9em; }
+  pre { background:#0f1720; color:#dbe4ee; padding:14px 16px; border-radius:8px; overflow-x:auto;
+        font-family:"SF Mono",Menlo,Consolas,monospace; font-size:.85em; line-height:1.45; }
+  pre code { background:none; color:inherit; padding:0; }
+  table { border-collapse:collapse; width:100%; margin:14px 0; font-size:.93em; }
+  th, td { border:1px solid var(--border); padding:7px 10px; text-align:left; vertical-align:top; }
+  th { background:var(--panel); }
+  nav.toc { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:14px 22px; }
+  nav.toc ol { margin:6px 0; }
+  .note { background:#fff8e6; border-left:4px solid #e6b400; padding:10px 14px; border-radius:0 6px 6px 0; margin:14px 0; }
+  footer { border-top:1px solid var(--border); margin-top:40px; padding-top:14px; font-size:.85em; color:#666; }
+</style>
+</head>
+<body>
+<header>
+  <h1>MathMod Ray Tracer</h1>
+  <div class="meta">Version 1.0 &nbsp;·&nbsp; Author: Abderrahman Taha &nbsp;·&nbsp; December 2026<br>
+  A standalone, expression-based CPU ray tracer for MathMod's implicit and parametric surfaces.</div>
+</header>
+<main>
+
+<nav class="toc">
+<b>Contents</b>
+<ol>
+  <li><a href="#overview">Overview</a></li>
+  <li><a href="#features">Feature summary</a></li>
+  <li><a href="#keys">Script options (MathMod integration)</a></li>
+  <li><a href="#api">API reference</a></li>
+  <li><a href="#deploy">Deploying in other projects</a></li>
+  <li><a href="#build">Building</a></li>
+  <li><a href="#perf">Performance notes</a></li>
+  <li><a href="#license">License</a></li>
+</ol>
+</nav>
+
+<h2 id="overview">1. Overview</h2>
+<p>The MathMod Ray Tracer renders <b>Param3D</b> (parametric) and <b>Iso3D</b>
+(implicit level-set) surfaces <b>directly from their mathematical
+expressions</b> — it never touches the triangle mesh produced by the viewer's
+mesher. Every field evaluation goes through <b>MathModParser</b>
+(<code>mathmodparser/</code>), MathMod's bytecode/VM expression engine, so the
+rendered surfaces are exactly the scripts you write in MathMod, including
+recursive <code>eval()</code> fractals, <code>psh()</code>/<code>get()</code>
+scratch slots, CND region conditions, user functions and constants.</p>
+<p>Rendering is CPU-only and fully multithreaded: worker threads pull image rows
+from a shared atomic counter (costs vary wildly across a fractal image), and
+each thread compiles its own private copy of the scene parsers. Field values
+for the live ray group are computed in <b>batches</b> through
+<code>Eval4()</code> — a divergence-tolerant batched evaluator that keeps
+non-uniform <code>if()</code> branches (the normal case in escape-time and
+recursive fields) vectorized instead of falling back to scalar evaluation.</p>
+<p>Triggered from MathMod with <b>Ctrl+Alt+T</b> or the <b>Ray Trace</b>
+button; the render window shows a percent-done progress bar, an info line
+(model name, resolution, thread count, render time), a <b>Save…</b> action
+(PNG/JPEG), and <b>closing the window cancels the render</b> through an atomic
+flag checked between rows.</p>
+
+<h2 id="features">2. Feature summary</h2>
+<h3>Surfaces</h3>
+<ul>
+  <li><b>Implicit</b> level sets <code>F(x,y,z,t) = 0</code> — fixed-step scan
+      marcher with exact sign-change bisection, or opt-in <b>DE-aware sphere
+      tracing</b> (<code>"RTSphereTrace"</code>) for genuine distance estimators.</li>
+  <li><b>Parametric</b> patches <code>S(u,v,t)</code> over the script's
+      (u,v) domain, with configurable grid resolution.</li>
+  <li><b>CND clipping</b> (<code>"Cnd"</code>): the surface exists only where
+      the condition evaluates &gt; 0.5 (forward coarse-march skips clipped hits).</li>
+  <li><b>Bounding spheres</b> and optional <b>domain boxes</b> clip the march
+      (implicit surfaces are otherwise traced analytically everywhere).</li>
+  <li>Per-surface visibility and component index (shading expressions see
+      <code>cmpId</code>, mirroring MathMod's per-component colors).</li>
+</ul>
+<h3>Shading &amp; materials</h3>
+<ul>
+  <li><b>Flat colors</b> with separate front/back-face colors (mirrors the
+      viewer's frontcols/backcols).</li>
+  <li><b>Procedural textures</b>: R,G,B[,A] expressions in x,y,z,u,v,t,cmpId.</li>
+  <li><b>Pigment ramps</b>: MathMod-style five-group stops
+      (threshold,R,G,B,A) with linear interpolation.</li>
+  <li><b>Image-as-texture</b> with FLAT or SPHERICAL projection.</li>
+  <li><b>Noise</b> coordinate warping (MathMod's NoiseParser semantics).</li>
+  <li><b>Material presets</b> (POV-Ray <code>material{}</code>-style JSON,
+      loaded from <code>MaterialList</code> — gold, glass, plastic, emerald,
+      mirror, …): pigment + finish (ambient/diffuse/specular/roughness/
+      brilliance/metallic) + reflection block.</li>
+  <li><b>POV-Ray-style mirror reflection</b>: <code>amountMin/amountMax</code>
+      blend between face-on and grazing angles, <code>fresnel</code> (Schlick
+      with <code>ior</code>) or <code>falloff</code>, <code>metallic</code>
+      albedo tinting, <code>exponent</code> contrast, recursion
+      <code>maxDepth</code>.</li>
+  <li><b>Checker floor</b> (optional, emissive studio-floor trick for dark
+      materials), white/gray squares.</li>
+</ul>
+<h3>Lighting &amp; camera</h3>
+<ul>
+  <li>Blinn-Phong model identical to MathMod's fragment shader
+      (ambient + diffuse + specular, shininess, POV-Ray <code>brilliance</code>
+      falloff sharpening, specular tinting for metals vs dielectrics).</li>
+  <li>One primary light + any number of extra lights.</li>
+  <li>Look-at perspective camera (position/target/up, vertical FOV).</li>
+  <li>Gamma correction (default 2.2) and configurable miss/background color.</li>
+</ul>
+<h3>Rendering</h3>
+<ul>
+  <li>Supersampling anti-aliasing (samples per pixel; sub-pixel grid).</li>
+  <li>Multithreaded with dynamic row scheduling
+      (<code>std::thread::hardware_concurrency()</code> workers).</li>
+  <li>Progress counter (<code>shared_ptr&lt;atomic&lt;int&gt;&gt;</code>,
+      percent done) and cancellation flag (returns a null image on cancel).</li>
+  <li>Output: <code>QImage</code> (RGB32).</li>
+</ul>
+
+<h2 id="keys">3. Script options (MathMod integration)</h2>
+<p>Three optional script keys tune the ray-traced rendering. The MathMod
+bridge reads them where the scene is built
+(<code>ui_modules/raytracerbridge.cpp</code>).</p>
+<table>
+<tr><th>Key</th><th>Type</th><th>Default</th><th>Effect</th></tr>
+<tr><td><code>"Eval2"</code></td><td>bool</td><td><code>false</code></td>
+    <td><code>true</code> selects the abort-on-divergence batch evaluator
+    (<code>Eval2()</code>: a divergent <code>if()</code> aborts the batch and
+    the tracer falls back to scalar). Default is the divergence-tolerant
+    <code>Eval4()</code>. Read from Iso3D / Param3D / Param3D_C / Param4D /
+    Param4D_C. Affects the viewer mesh too.</td></tr>
+<tr><td><code>"RTSphereTrace"</code></td><td>bool or per-component array</td><td><code>false</code></td>
+    <td>DE-aware sphere tracing for <b>implicit</b> surfaces. Requires
+    <code>|F|</code> to be a genuine distance estimate; wrong geometry on
+    escape-time / level-set fields (leave off for Mandelbulb-style fields).</td></tr>
+<tr><td><code>"RTBatch"</code></td><td>integer</td><td><code>128</code></td>
+    <td>Rays per batched evaluation, clamped to [1, 1024]. Pixel tiling
+    follows automatically (<code>pixelsPerTile = RTBatch / samples²</code>).
+    Purely a performance knob — images are bit-identical at every width.</td></tr>
+</table>
+<pre><code>{
+  "Iso3D": {
+    "Name": ["Mandelbulb_eval"],
+    "RTSphereTrace": true,
+    "RTBatch": 256
+  }
+}</code></pre>
+<div class="note">The model's <code>Const</code>, <code>Funct</code>,
+<code>Fxyz</code>/<code>Fx,Fy,Fz</code>, <code>Cnd</code>, <code>Vect</code>
+(psh/get slots), <code>Import</code> list and <code>Texture</code>/<code>Pigment</code>
+blocks are consumed by the bridge automatically — no extra keys needed.</div>
+
+<h2 id="api">4. API reference</h2>
+<h3><code>raytracer::RayTracer</code></h3>
+<table>
+<tr><th>Method</th><th>Description</th></tr>
+<tr><td><code>addConstant(name, value)</code></td><td>global constant (like a script <code>Const</code>); <code>"pi"</code> is provided automatically.</td></tr>
+<tr><td><code>addInternalFunction(name, vars, expr)</code></td><td>register a user function (script <code>Funct</code> entry); definition order matters (callers come later).</td></tr>
+<tr><td><code>addInternalFunctionPtr(name, fn, paramCount)</code></td><td>register a C++ entry point (script <code>Import</code> list, e.g. NoiseW → TurbulenceWorley).</td></tr>
+<tr><td><code>addSurface(Surface)</code></td><td>add an implicit or parametric surface.</td></tr>
+<tr><td><code>setCamera(Camera)</code> / <code>setLight(Light)</code> / <code>addLight(Light)</code></td><td>camera and lighting.</td></tr>
+<tr><td><code>setColorOverride(Rgba)</code> / <code>clearColorOverride()</code></td><td>flat albedo override for every surface (material presets).</td></tr>
+<tr><td><code>setGamma(double)</code></td><td>output gamma (default 2.2).</td></tr>
+<tr><td><code>setBackground(Rgba)</code></td><td>miss color (default near-black).</td></tr>
+<tr><td><code>setAntiAliasing(int)</code></td><td>supersampling samples per pixel (default 1).</td></tr>
+<tr><td><code>setBatchSize(unsigned)</code> / <code>batchSize()</code></td><td>rays per batch, clamped [1, 1024], default 128 (script key <code>"RTBatch"</code>).</td></tr>
+<tr><td><code>setImplicitQuality(maxSteps, hitThreshold)</code></td><td>implicit marcher budget/precision.</td></tr>
+<tr><td><code>setParametricQuality(maxSteps, hitThreshold, gridRes)</code></td><td>parametric marcher budget/precision + (u,v) grid resolution.</td></tr>
+<tr><td><code>setTime(double)</code></td><td>animation time <code>t</code> (default 0).</td></tr>
+<tr><td><code>setReflection(Reflection)</code> / <code>reflection()</code></td><td>POV-Ray-style mirror reflection (off by default).</td></tr>
+<tr><td><code>setProgressCounter(shared_ptr&lt;atomic&lt;int&gt;&gt;)</code></td><td>percent-done reporting during <code>render()</code>.</td></tr>
+<tr><td><code>setCancelFlag(shared_ptr&lt;atomic&lt;bool&gt;&gt;)</code></td><td>cancellation from another thread (null image returned).</td></tr>
+<tr><td><code>render(width, height)</code></td><td>render and return the <code>QImage</code> (null on error/cancel).</td></tr>
+<tr><td><code>threadCount()</code></td><td>workers used by the last render.</td></tr>
+</table>
+<h3>Scene structs</h3>
+<table>
+<tr><th>Struct</th><th>Key fields</th></tr>
+<tr><td><code>Surface</code></td><td><code>kind</code> (Implicit/Parametric), <code>implicitExpr</code> or <code>fx,fy,fz</code>, parametric domain <code>uMin..vMax</code>, <code>condition</code> (CND), <code>hasBound/boundCenter/boundRadius</code>, <code>hasBox/boxMin/boxMax</code>, <code>sphereTrace</code>, <code>shading</code>, <code>visible</code>, <code>colorComponent</code>, <code>emissive</code>, <code>noReflection</code>, <code>ignoreColorOverride</code></td></tr>
+<tr><td><code>Shading</code></td><td><code>mode</code> (Flat/Texture/Pigment/Image), <code>flatColor</code>/<code>backColor</code>, <code>texture</code> (R,G,B[,A]), <code>gradient</code>+<code>stops</code> (pigment ramp), <code>noise</code>, <code>image</code>+<code>imageProjection</code> (0 FLAT / 1 SPHERICAL)</td></tr>
+<tr><td><code>Camera</code></td><td><code>position</code>, <code>target</code>, <code>up</code>, <code>fovDegrees</code></td></tr>
+<tr><td><code>Light</code></td><td><code>position</code>, ambient/diffuse/specular colors, <code>shininess</code>, <code>brilliance</code>, <code>specularTinted</code></td></tr>
+<tr><td><code>Reflection</code></td><td><code>amountMin</code>, <code>amountMax</code>, <code>fresnel</code>, <code>ior</code>, <code>falloff</code>, <code>metallic</code>, <code>exponent</code>, <code>maxDepth</code></td></tr>
+</table>
+
+<h2 id="deploy">5. Deploying in other projects</h2>
+<p>The tracer is a <b>self-contained component</b>: two files,
+<code>raytracer/raytracer.h</code> and <code>raytracer/raytracer.cpp</code>
+(namespace <code>raytracer</code>). Its only external dependencies are:</p>
+<ul>
+  <li><b>Qt Gui/Core</b> for <code>QImage</code>/<code>QVector3D</code>
+      (replace these two types if you prefer not to ship Qt — they appear
+      only in the public structs and the render output);</li>
+  <li><b>an expression parser</b> with MathMod semantics — ship
+      <b>MathModParser</b> (<code>mathmodparser/</code>) for exact parity,
+      or adapt the parser usage in <code>raytracer.cpp</code> to your own
+      evaluator;</li>
+  <li>C++17 and <code>&lt;thread&gt;</code>.</li>
+</ul>
+<p>The MathMod-specific glue (JSON script ingestion, viewer colors/materials)
+lives in <code>ui_modules/raytracerbridge.cpp</code> and is <b>not needed</b>
+when embedding: it is a reference implementation of how a MathMod script maps
+onto the API.</p>
+<h3>Minimal example</h3>
+<pre><code>#include "raytracer.h"
+
+int main()
+{
+    raytracer::RayTracer rt;
+    rt.addConstant("a", 1.0);
+    rt.addInternalFunction("G1", "u,v,t", "-(1/2)*u*u + v");   // optional helpers
+
+    raytracer::Surface s;                                       // a sphere
+    s.kind = raytracer::Surface::Implicit;
+    s.implicitExpr = "x*x + y*y + z*z - 1";
+    s.shading.mode = raytracer::Shading::Flat;
+    rt.addSurface(s);
+
+    raytracer::Camera cam;
+    cam.position = QVector3D(0.0f, 0.0f, 3.0f);
+    cam.target   = QVector3D(0, 0, 0);
+    rt.setCamera(cam);
+    rt.setAntiAliasing(4);
+    rt.setBatchSize(128);                                       // optional
+
+    QImage img = rt.render(800, 600);
+    img.save("out.png");
+}</code></pre>
+<h3>Recipe for a MathMod-script-driven app</h3>
+<ol>
+  <li>Parse the model JSON (any JSON library).</li>
+  <li>For each <code>Const</code> entry (split at the first <code>=</code>,
+      evaluate the RHS) call <code>addConstant</code>.</li>
+  <li>For each <code>Funct</code> entry in order call
+      <code>addInternalFunction</code> (name, variables, expression after the
+      first <code>=</code>).</li>
+  <li>Build one <code>Surface</code> per component: <code>Fxyz</code> →
+      <code>implicitExpr</code> (or Fx/Fy/Fz → parametric), <code>Cnd</code> →
+      <code>condition</code>, bounding box → <code>hasBox</code>, and map the
+      script's <code>Texture</code>/<code>Pigment</code> blocks onto
+      <code>Shading</code>.</li>
+  <li>Allocate <code>psh</code>/<code>get</code> slots when the script sets
+      <code>Vect</code> (via <code>AllocateStackMemory</code>).</li>
+  <li>Call <code>render(w,h)</code> — add a progress counter and cancel flag
+      for long renders.</li>
+</ol>
+
+<h2 id="build">6. Building</h2>
+<pre><code># standalone (Qt frameworks); from the repository root
+Q=~/Qt/6.12.0/macos
+clang++ -std=c++17 -O2 -I$Q/include -I$Q/include/QtCore -I$Q/include/QtGui \
+        -F$Q/lib -c raytracer/raytracer.cpp
+# link with your app plus the mathmodparser objects (mmp_parse, mmp_vm)</code></pre>
+<p>In MathMod itself the files are listed in <code>MathMod.pro</code> and
+compiled as part of the application.</p>
+
+<h2 id="perf">7. Performance notes</h2>
+<ul>
+  <li><b>Batch width</b>: per-call evaluation overhead (~4 µs) is amortized by
+      wider batches; measured ~6–8% faster renders going 64 → 128 on a
+      Mandelbulb DE scene, no further gain at 256. Images are bit-identical at
+      every width (<code>RTBatch</code> is purely a speed knob).</li>
+  <li><b>Sphere tracing</b> on a genuine DE cuts field evaluations dramatically
+      (Mandelbulb DE ~35× faster, identical image) — but produces wrong
+      geometry on non-DE fields; the fixed-step scan is the correct default.</li>
+  <li><b>Threading</b>: rows are pulled dynamically, so unevenly expensive
+      regions (fractal edges) balance automatically; closing the render window
+      stops all workers promptly via the cancel flag.</li>
+</ul>
+
+<h2 id="license">8. License</h2>
+<p>Copyright (C) 2027 by Abderrahman Taha. This program is free software; you
+can redistribute it and/or modify it under the terms of the GNU General
+Public License as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version. It is distributed in
+the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.</p>
+
+<footer>MathMod Ray Tracer — documentation v1.0 · Author: Abderrahman Taha ·
+Component documentation: <a href="../mathmodparser/index.html">MathModParser</a> ·
+Script language: <a href="../mathmod-scripts-reference.md">MathMod Scripts Reference</a></footer>
+</main>
+</body>
+</html>
