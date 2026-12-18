@@ -101,6 +101,14 @@ struct PtrFuncDef
     unsigned param;
 };
 
+// Default rays per batch (overridable per script via setBatchSize, the
+// "RTBatch" script key). AllocateStackMemory(batch, 64) sizes the
+// psh()/get() slot storage for batches of at most `batch` elements (slot
+// stride NbStack); larger batches would silently drop slot writes.
+static const unsigned kDefaultBatch = 128;
+static const unsigned kBatchMin = 1;
+static const unsigned kBatchMax = 1024;
+
 // Builds a MPParser: registers the global constants ("pi" included),
 // links every internal function, parses the expression and sizes the psh/get
 // stack. Returns nullptr (and reports to stderr) on a parse error.
@@ -552,14 +560,6 @@ struct CompiledSurface
  ** soon as they hit or miss. The algorithms mirror the former per-ray       **
  ** marchers exactly, so renders stay bit-identical.                         **
  *****************************************************************************/
-
-// Default rays per batch (overridable per script via setBatchSize, the
-// "RTBatch" script key). AllocateStackMemory(batch, 64) sizes the
-// psh()/get() slot storage for batches of at most `batch` elements (slot
-// stride NbStack); larger batches would silently drop slot writes.
-static const unsigned kDefaultBatch = 128;
-static const unsigned kBatchMin = 1;
-static const unsigned kBatchMax = 1024;
 
 // March phases.
 enum { PH_MARCH = 0, PH_FNOW = 1, PH_BISECT = 2, PH_VALIDATE = 3, PH_HIT = 4, PH_MISS = 5 };
@@ -1898,7 +1898,7 @@ public:
                 delete p;
                 continue;
             }
-            p->AllocateStackMemory(128, 64);
+            p->AllocateStackMemory(batch, 64);
             p->SetSharedStackSave(&sharedSlots);
             ownership.push_back(std::unique_ptr<MPParser>(p));
             funcLinks.push_back(std::make_pair(name, p));
@@ -1928,16 +1928,16 @@ public:
             if (s.kind == Surface::Implicit)
             {
                 cs->implicitSurf.reset(new ImplicitSurface());
-                cs->implicitSurf->F = buildParser(s.implicitExpr, "x,y,z,t", constants, funcLinks, ptrFuncs, &sharedSlots);
+                cs->implicitSurf->F = buildParser(s.implicitExpr, "x,y,z,t", constants, funcLinks, ptrFuncs, batch, &sharedSlots);
                 if (!cs->implicitSurf->F)
                     continue;
             }
             else
             {
                 cs->paramSurf.reset(new ParametricSurface());
-                cs->paramSurf->fx = buildParser(s.fx, "u,v,t", constants, funcLinks, ptrFuncs, &sharedSlots);
-                cs->paramSurf->fy = buildParser(s.fy, "u,v,t", constants, funcLinks, ptrFuncs, &sharedSlots);
-                cs->paramSurf->fz = buildParser(s.fz, "u,v,t", constants, funcLinks, ptrFuncs, &sharedSlots);
+                cs->paramSurf->fx = buildParser(s.fx, "u,v,t", constants, funcLinks, ptrFuncs, batch, &sharedSlots);
+                cs->paramSurf->fy = buildParser(s.fy, "u,v,t", constants, funcLinks, ptrFuncs, batch, &sharedSlots);
+                cs->paramSurf->fz = buildParser(s.fz, "u,v,t", constants, funcLinks, ptrFuncs, batch, &sharedSlots);
                 if (!cs->paramSurf->fx || !cs->paramSurf->fy || !cs->paramSurf->fz)
                     continue;
                 cs->paramSurf->u0 = evalNumeric(s.uMin, constants, funcLinks);
@@ -1974,27 +1974,27 @@ public:
                 shadeConst.push_back(std::make_pair(std::string("cmpId"), double(s.colorComponent)));
             for (size_t c = 0; c < s.shading.texture.size(); ++c)
             {
-                MPParser* p = buildParser(s.shading.texture[c], shVars, shadeConst, funcLinks, ptrFuncs, &sharedSlots);
+                MPParser* p = buildParser(s.shading.texture[c], shVars, shadeConst, funcLinks, ptrFuncs, batch, &sharedSlots);
                 if (p) { ownership.push_back(std::unique_ptr<MPParser>(p)); cs->shading.texture.push_back(p); }
             }
             if (!s.shading.gradient.empty())
             {
-                MPParser* p = buildParser(s.shading.gradient, shVars, shadeConst, funcLinks, ptrFuncs, &sharedSlots);
+                MPParser* p = buildParser(s.shading.gradient, shVars, shadeConst, funcLinks, ptrFuncs, batch, &sharedSlots);
                 if (p) { ownership.push_back(std::unique_ptr<MPParser>(p)); cs->shading.gradient = p; }
             }
             for (size_t c = 0; c < s.shading.stops.size(); ++c)
             {
-                MPParser* p = buildParser(s.shading.stops[c], shVars, shadeConst, funcLinks, ptrFuncs, &sharedSlots);
+                MPParser* p = buildParser(s.shading.stops[c], shVars, shadeConst, funcLinks, ptrFuncs, batch, &sharedSlots);
                 if (p) { ownership.push_back(std::unique_ptr<MPParser>(p)); cs->shading.stops.push_back(p); }
             }
             if (!s.shading.noise.empty())
             {
-                MPParser* p = buildParser(s.shading.noise, shVars, shadeConst, funcLinks, ptrFuncs, &sharedSlots);
+                MPParser* p = buildParser(s.shading.noise, shVars, shadeConst, funcLinks, ptrFuncs, batch, &sharedSlots);
                 if (p) { ownership.push_back(std::unique_ptr<MPParser>(p)); cs->shading.noise = p; }
             }
             if (!s.condition.empty())
             {
-                MPParser* p = buildParser(s.condition, shVars, constants, funcLinks, ptrFuncs, &sharedSlots);
+                MPParser* p = buildParser(s.condition, shVars, constants, funcLinks, ptrFuncs, batch, &sharedSlots);
                 if (p) { ownership.push_back(std::unique_ptr<MPParser>(p)); cs->condition = p; }
             }
             compiled.push_back(std::move(cs));
@@ -2178,6 +2178,13 @@ void RayTracer::clearColorOverride() { d->hasColorOverride = false; }
 void RayTracer::setGamma(double gamma) { d->gamma = gamma; }
 void RayTracer::setBackground(const Rgba& color) { d->background = color; }
 void RayTracer::setAntiAliasing(int samplesPerPixel) { d->antiAliasing = samplesPerPixel; }
+
+void RayTracer::setBatchSize(unsigned n)
+{
+    d->batch = n < kBatchMin ? kBatchMin : (n > kBatchMax ? kBatchMax : n);
+}
+
+unsigned RayTracer::batchSize() const { return d->batch; }
 
 void RayTracer::setImplicitQuality(int maxSteps, double hitThreshold)
 {

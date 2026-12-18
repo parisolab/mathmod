@@ -286,6 +286,19 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             mmpswitch::setBatchMode(ev2 ? mmpswitch::BATCH_EVAL2
                                         : mmpswitch::BATCH_EVAL4);
         }
+        // Batch size ("RTBatch": rays per Eval4 batch; default 128,
+        // clamped to [1, 1024] inside setBatchSize).
+        {
+            QJsonValue bv = modelJson["Iso3D"].toObject()["RTBatch"];
+            if (!bv.isDouble()) bv = modelJson["Param3D"].toObject()["RTBatch"];
+            if (!bv.isDouble()) bv = modelJson["Param3D_C"].toObject()["RTBatch"];
+            if (!bv.isDouble()) bv = modelJson["Param4D"].toObject()["RTBatch"];
+            if (!bv.isDouble()) bv = modelJson["Param4D_C"].toObject()["RTBatch"];
+            if (bv.isDouble())
+                rt.setBatchSize(unsigned(bv.toDouble() < 1 ? 1
+                                         : (bv.toDouble() > 1024 ? 1024
+                                            : llround(bv.toDouble()))));
+        }
         for (uint i = 0; i < n && i < imt->ImplicitStructs.size(); ++i)
         {
             const ImplicitStructure& is = imt->ImplicitStructs[i];

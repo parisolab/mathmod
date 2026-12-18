@@ -333,6 +333,13 @@ public:
     void setGamma(double gamma);                    // output gamma (default 2.2)
     void setBackground(const Rgba& color);          // miss color (default near-black)
     void setAntiAliasing(int samplesPerPixel);      // supersampling (default 1)
+    // Rays per Eval4 batch. Script key "RTBatch" (integer, in the Iso3D /
+    // Param3D / ... block) sets it per model; values are clamped to
+    // [1, 1024], default 128. Wider batches amortize the per-call
+    // evaluation overhead further; the psh()/get() slot storage scales
+    // with it automatically.
+    void setBatchSize(unsigned n);
+    unsigned batchSize() const;
     void setImplicitQuality(int maxSteps, double hitThreshold);
     void setParametricQuality(int maxSteps, double hitThreshold, int gridRes);
     // Time parameter t used when evaluating the surfaces (default 0).
