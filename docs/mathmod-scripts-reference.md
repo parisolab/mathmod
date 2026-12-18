@@ -487,6 +487,16 @@ companions; `Pariso_02` = `Param3D` "Blobby_Torus" + `Iso3D`
   binary; nest them: `min(min(f,g),h)`. (The collection's own
   `CSG`/`CSG_Spheres` models use these idioms correctly.)
 
+- **HSV textures (`H=`/`S=`/`V=` channels) are converted to RGB per-vertex
+  on the CPU** (`HsvChannelsToRgb`, same formula as the old shader-side
+  `hsv2rgb`). This matters for domain coloring: `H=arg(...)` has branch
+  cuts where the hue VALUE jumps a full turn — interpolating the raw hue
+  between vertices tears the mesh into crack-like seam bands, while the
+  converted colors stay continuous. Hue is still a fraction of the color
+  wheel: `arg()` returns radians, so normalize with `H=arg(...)*k/(2*pi)`
+  (any integer `k` — e.g. `k=1` for the classic one-cycle-per-winding
+  domain coloring, `k=6` ≈ raw-radians density).
+
 ## 9. App-level rendering features
 
 These features live in the application (the Appearance tab and the 3D

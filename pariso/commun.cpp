@@ -56,6 +56,25 @@ static int permutation[256] =
         180
 };
 
+void HsvChannelsToRgb(float* ch)
+{
+    // Same formula as the GLSL hsv2rgb:
+    //   p = abs(fract(c + (1, 2/3, 1/3)) * 6 - 3)
+    //   rgb = v * mix(1, clamp(p - 1, 0, 1), s)
+    auto fract = [](double x) { return x - std::floor(x); };
+    const double h = double(ch[0]);
+    const double s = double(ch[1]);
+    const double v = double(ch[2]);
+    const double cc[3] = { h + 1.0, h + 2.0 / 3.0, h + 1.0 / 3.0 };
+    for (int i = 0; i < 3; ++i)
+    {
+        double p = std::fabs(fract(cc[i]) * 6.0 - 3.0) - 1.0;
+        p = p < 0.0 ? 0.0 : (p > 1.0 ? 1.0 : p);
+        double r = v * (1.0 + (p - 1.0) * s);
+        ch[i] = float(r < 0.0 ? 0.0 : (r > 1.0 ? 1.0 : r));
+    }
+}
+
 double CurrentComponentId(const double* p)
 {
     if((int)p[0] == 0)

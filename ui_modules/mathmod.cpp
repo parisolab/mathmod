@@ -421,6 +421,12 @@ void MathMod::CalculateTexturePoints(int type)
             ? LocalScene.componentsinfos.NoiseParam[0].NoiseShape = 0
                     : LocalScene.componentsinfos.NoiseParam[0].NoiseShape = 1;
         }
+        // Same detection as DrawingOptions::LoadTexture ("H=" in the texture).
+        const bool hsvTexture =
+            (type == 1 && IsoObjet != nullptr && IsoObjet->masterthread != nullptr &&
+             IsoObjet->masterthread->RGBT_STR.find("H=") != std::string::npos) ||
+            (type == 0 && ParObjet != nullptr && ParObjet->masterthread != nullptr &&
+             ParObjet->masterthread->RGBT_STR.find("H=") != std::string::npos);
         for (uint i = 0; i < LocalScene.VertxNumber; i++)
         {
             val[0] = difMaximum *
@@ -467,6 +473,10 @@ void MathMod::CalculateTexturePoints(int type)
                 float(LocalScene.componentsinfos.NoiseParam[0].RgbtParser[2].Eval(val));
             LocalScene.ArrayNorVer_localPt[i * 10 + 3] =
                 float(LocalScene.componentsinfos.NoiseParam[0].RgbtParser[3].Eval(val));
+            // HSV textures: convert to RGB per-vertex (the shader-side
+            // per-fragment hsv2rgb is disabled — see MathMod::draw).
+            if (hsvTexture)
+                HsvChannelsToRgb(&LocalScene.ArrayNorVer_localPt[i * 10]);
         }
     }
     ApplyComponentTextureSlots(this, type, false);
@@ -1233,8 +1243,12 @@ void MathMod::DrawPariso(ObjectProperties *scene, uint ParisoTypeIndex,
     }
     else
     {
-        if(scene->componentsinfos.hsv.size()>0)
-            glUniform1i(uniformHSVactive, scene->componentsinfos.hsv[ParisoTypeIndex]?1:0);
+        // HSV textures are converted to RGB per-vertex on the CPU (see
+        // HsvChannelsToRgb): interpolating the raw hue across an arg()
+        // branch cut tears the surface, the converted color does not.
+        // All vertex-color producers now emit RGB, so the shader-side
+        // per-fragment hsv2rgb stays disabled.
+        glUniform1i(uniformHSVactive, 0);
         glUniform1i(uniformThereisRGBA, 0);
     }
 

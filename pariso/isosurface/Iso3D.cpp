@@ -958,6 +958,11 @@ ErrorMessage IsoMasterThread::ParserIso()
             {
                 RgbtParser[i].AddConstant(SliderNames[k], SliderValues[k]);
             }
+            // Link the user-defined functions into the color parser so
+            // texture color expressions can call them (e.g. a recursive
+            // orbit helper).
+            for(uint j=0; j<FunctSize; j++)
+                RgbtParser[i].AddFunction(FunctNames[j], Fct[j]);
         }
     }
     else
@@ -1868,6 +1873,8 @@ void Iso3D::CalculateColorsPoints(struct ComponentInfos* comp, uint index)
     }
     else if(comp->ThereisRGBA[index] == true &&  comp->NoiseParam[comp->ParisoCurrentComponentIndex].NoiseType == 1)
     {
+        // Same detection as DrawingOptions::LoadTexture ("H=" in the texture).
+        const bool hsvTexture = masterthread->RGBT_STR.find("H=") != std::string::npos;
         uint idx=0;
         for(uint i=0; i < comp->NbComponentsType.size()-1; i++)
             idx+=comp->NbComponentsType[i];
@@ -1925,6 +1932,11 @@ void Iso3D::CalculateColorsPoints(struct ComponentInfos* comp, uint index)
             NormVertexTabVector[i*10+1] = float(masterthread->RgbtParser[1].Eval(val));
             NormVertexTabVector[i*10+2] = float(masterthread->RgbtParser[2].Eval(val));
             NormVertexTabVector[i*10+3] = float(masterthread->RgbtParser[3].Eval(val));
+            // HSV textures: convert to RGB per-vertex so hue interpolation
+            // cannot tear along arg() branch cuts (the shader's per-fragment
+            // hsv2rgb is disabled — see MathMod::draw).
+            if(hsvTexture)
+                HsvChannelsToRgb(&NormVertexTabVector[i*10]);
         }
     }
     delete[] ValCol;

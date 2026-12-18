@@ -49,6 +49,13 @@ float ManhattanDistanceFunc(float, float, float, float, float, float);
 float ChebyshevDistanceFunc(float, float, float, float, float, float);
 int probLookup(uint);
 void insert(float *, float);
+
+// Convert the three first channels of a vertex color from HSV to RGB, using
+// exactly the shader's hsv2rgb formula. HSV textures are converted per-vertex
+// on the CPU: interpolating the raw hue across an arg() branch cut tears the
+// surface (the hue VALUE jumps a full turn while the converted color stays
+// continuous). Channel 3 (alpha) is left untouched.
+void HsvChannelsToRgb(float* ch);
 int lcgRandom(int);
 int hash(int, int, int);
 float tinyrnd();

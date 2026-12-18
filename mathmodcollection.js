@@ -540,21 +540,155 @@
     },
     {
         "Param3D_C": {
-            "Description": ["Domain coloring for the complex function: f(z)=((Z^2-1)*(Z-2-i)^2)/(Z^2+2+3i)  by Abderrahman Taha 28/05/2021"],
-            "Name": ["Complex_Domain_Coloring"],
+            "Description": ["3D Lifted Domain Coloring of f(z)=((Z^2-1)*(Z-2-i)^2)/(Z^2+2+3i): height=1.5*tanh(0.7*log|f|) (wells at zeros, spikes at poles), hue=arg(f), white contour lines on log10|f| integers and arg multiples of pi/6.  by Abderrahman Taha 18/12/2026"],
+            "Name": ["Lifted_Domain_Coloring"],
             "Component": ["complex"],
             "Fx": ["u"],
             "Fy": ["v"],
-            "Fz": ["0"],
+            "Fz": ["1.5*tanh(0.7*log(abs(((Z^2-1)*(Z-2-1i)^2)/(Z*Z+2+3*1i))+1e-12))"],
             "Umax": ["3"],
             "Umin": ["-3"],
             "Vmax": ["3"],
             "Vmin": ["-3"]
         },
         "Texture": {
-            "Colors": ["H= arg(((Z^2-1)*(Z-2-1i)^2)/(Z*Z+2+3*1i))",
-                "S=(2/pi)*atan(abs(((Z^2-1)*(Z-2-1i)^2)/(Z*Z+2+3*1i)))",
-                "B= 51/100",
+            "Colors": ["H= arg(((Z^2-1)*(Z-2-1i)^2)/(Z*Z+2+3*1i))*6/(2*pi)",
+                "S=if(((min((log10(abs(((Z^2-1)*(Z-2-1i)^2)/(Z*Z+2+3*1i))+1e-12)-floor(log10(abs(((Z^2-1)*(Z-2-1i)^2)/(Z*Z+2+3*1i))+1e-12))),1-(log10(abs(((Z^2-1)*(Z-2-1i)^2)/(Z*Z+2+3*1i))+1e-12)-floor(log10(abs(((Z^2-1)*(Z-2-1i)^2)/(Z*Z+2+3*1i))+1e-12))))<0.08)+(min(((arg(((Z^2-1)*(Z-2-1i)^2)/(Z*Z+2+3*1i))*6/pi)-floor((arg(((Z^2-1)*(Z-2-1i)^2)/(Z*Z+2+3*1i))*6/pi))),1-((arg(((Z^2-1)*(Z-2-1i)^2)/(Z*Z+2+3*1i))*6/pi)-floor((arg(((Z^2-1)*(Z-2-1i)^2)/(Z*Z+2+3*1i))*6/pi))))<0.05)),0.12,0.8)",
+                "B=if(((min((log10(abs(((Z^2-1)*(Z-2-1i)^2)/(Z*Z+2+3*1i))+1e-12)-floor(log10(abs(((Z^2-1)*(Z-2-1i)^2)/(Z*Z+2+3*1i))+1e-12))),1-(log10(abs(((Z^2-1)*(Z-2-1i)^2)/(Z*Z+2+3*1i))+1e-12)-floor(log10(abs(((Z^2-1)*(Z-2-1i)^2)/(Z*Z+2+3*1i))+1e-12))))<0.08)+(min(((arg(((Z^2-1)*(Z-2-1i)^2)/(Z*Z+2+3*1i))*6/pi)-floor((arg(((Z^2-1)*(Z-2-1i)^2)/(Z*Z+2+3*1i))*6/pi))),1-((arg(((Z^2-1)*(Z-2-1i)^2)/(Z*Z+2+3*1i))*6/pi)-floor((arg(((Z^2-1)*(Z-2-1i)^2)/(Z*Z+2+3*1i))*6/pi))))<0.05)),1.0,0.85)",
+                "T=1"],
+            "Name": "Dream",
+            "Noise": ""
+        }
+    },
+    {
+        "Param3D_C": {
+            "Description": ["3D Lifted Domain Coloring of f(z)=(z^4-1)/(z^2+4): four wells at z=+-1,+-i and two spikes at z=+-2i: height=1.5*tanh(0.7*log|f|) (wells at zeros, spikes at poles), hue=arg(f), white contour lines on log10|f| integers and arg multiples of pi/6.  by Abderrahman Taha 18/12/2026"],
+            "Name": ["LiftedDC_Rational"],
+            "Component": ["complex"],
+            "Fx": ["u"],
+            "Fy": ["v"],
+            "Fz": ["1.5*tanh(0.7*log(abs(((Z^4-1)/(Z^2+4)))+1e-12))"],
+            "Umax": ["3"],
+            "Umin": ["-3"],
+            "Vmax": ["3"],
+            "Vmin": ["-3"]
+        },
+        "Texture": {
+            "Colors": ["H= arg(((Z^4-1)/(Z^2+4)))*6/(2*pi)",
+                "S=if(((min((log10(abs(((Z^4-1)/(Z^2+4)))+1e-12)-floor(log10(abs(((Z^4-1)/(Z^2+4)))+1e-12))),1-(log10(abs(((Z^4-1)/(Z^2+4)))+1e-12)-floor(log10(abs(((Z^4-1)/(Z^2+4)))+1e-12))))<0.08)+(min(((arg(((Z^4-1)/(Z^2+4)))*6/pi)-floor((arg(((Z^4-1)/(Z^2+4)))*6/pi))),1-((arg(((Z^4-1)/(Z^2+4)))*6/pi)-floor((arg(((Z^4-1)/(Z^2+4)))*6/pi))))<0.05)),0.12,0.8)",
+                "B=if(((min((log10(abs(((Z^4-1)/(Z^2+4)))+1e-12)-floor(log10(abs(((Z^4-1)/(Z^2+4)))+1e-12))),1-(log10(abs(((Z^4-1)/(Z^2+4)))+1e-12)-floor(log10(abs(((Z^4-1)/(Z^2+4)))+1e-12))))<0.08)+(min(((arg(((Z^4-1)/(Z^2+4)))*6/pi)-floor((arg(((Z^4-1)/(Z^2+4)))*6/pi))),1-((arg(((Z^4-1)/(Z^2+4)))*6/pi)-floor((arg(((Z^4-1)/(Z^2+4)))*6/pi))))<0.05)),1.0,0.85)",
+                "T=1"],
+            "Name": "Dream",
+            "Noise": ""
+        }
+    },
+    {
+        "Param3D_C": {
+            "Description": ["3D Lifted Domain Coloring of f(z)=z+1/z (Joukowski): wells at z=+-i and a spike at z=0: height=1.5*tanh(0.7*log|f|) (wells at zeros, spikes at poles), hue=arg(f), white contour lines on log10|f| integers and arg multiples of pi/6.  by Abderrahman Taha 18/12/2026"],
+            "Name": ["LiftedDC_Joukowski"],
+            "Component": ["complex"],
+            "Fx": ["u"],
+            "Fy": ["v"],
+            "Fz": ["1.5*tanh(0.7*log(abs((Z+1/Z))+1e-12))"],
+            "Umax": ["3"],
+            "Umin": ["-3"],
+            "Vmax": ["3"],
+            "Vmin": ["-3"]
+        },
+        "Texture": {
+            "Colors": ["H= arg((Z+1/Z))*6/(2*pi)",
+                "S=if(((min((log10(abs((Z+1/Z))+1e-12)-floor(log10(abs((Z+1/Z))+1e-12))),1-(log10(abs((Z+1/Z))+1e-12)-floor(log10(abs((Z+1/Z))+1e-12))))<0.08)+(min(((arg((Z+1/Z))*6/pi)-floor((arg((Z+1/Z))*6/pi))),1-((arg((Z+1/Z))*6/pi)-floor((arg((Z+1/Z))*6/pi))))<0.05)),0.12,0.8)",
+                "B=if(((min((log10(abs((Z+1/Z))+1e-12)-floor(log10(abs((Z+1/Z))+1e-12))),1-(log10(abs((Z+1/Z))+1e-12)-floor(log10(abs((Z+1/Z))+1e-12))))<0.08)+(min(((arg((Z+1/Z))*6/pi)-floor((arg((Z+1/Z))*6/pi))),1-((arg((Z+1/Z))*6/pi)-floor((arg((Z+1/Z))*6/pi))))<0.05)),1.0,0.85)",
+                "T=1"],
+            "Name": "Dream",
+            "Noise": ""
+        }
+    },
+    {
+        "Param3D_C": {
+            "Description": ["3D Lifted Domain Coloring of f(z)=sin(z): wells along the real axis at z=0,+-pi (entire, no poles): height=1.5*tanh(0.7*log|f|) (wells at zeros, spikes at poles), hue=arg(f), white contour lines on log10|f| integers and arg multiples of pi/6.  by Abderrahman Taha 18/12/2026"],
+            "Name": ["LiftedDC_Sine"],
+            "Component": ["complex"],
+            "Fx": ["u"],
+            "Fy": ["v"],
+            "Fz": ["1.5*tanh(0.7*log(abs(sin(Z))+1e-12))"],
+            "Umax": ["3.5"],
+            "Umin": ["-3.5"],
+            "Vmax": ["2.5"],
+            "Vmin": ["-2.5"]
+        },
+        "Texture": {
+            "Colors": ["H= arg(sin(Z))*6/(2*pi)",
+                "S=if(((min((log10(abs(sin(Z))+1e-12)-floor(log10(abs(sin(Z))+1e-12))),1-(log10(abs(sin(Z))+1e-12)-floor(log10(abs(sin(Z))+1e-12))))<0.08)+(min(((arg(sin(Z))*6/pi)-floor((arg(sin(Z))*6/pi))),1-((arg(sin(Z))*6/pi)-floor((arg(sin(Z))*6/pi))))<0.05)),0.12,0.8)",
+                "B=if(((min((log10(abs(sin(Z))+1e-12)-floor(log10(abs(sin(Z))+1e-12))),1-(log10(abs(sin(Z))+1e-12)-floor(log10(abs(sin(Z))+1e-12))))<0.08)+(min(((arg(sin(Z))*6/pi)-floor((arg(sin(Z))*6/pi))),1-((arg(sin(Z))*6/pi)-floor((arg(sin(Z))*6/pi))))<0.05)),1.0,0.85)",
+                "T=1"],
+            "Name": "Dream",
+            "Noise": ""
+        }
+    },
+    {
+        "Param3D_C": {
+            "Description": ["3D Lifted Domain Coloring of f(z)=tan(z): wells at z=0,+-pi and spikes at z=+-pi/2: height=1.5*tanh(0.7*log|f|) (wells at zeros, spikes at poles), hue=arg(f), white contour lines on log10|f| integers and arg multiples of pi/6.  by Abderrahman Taha 18/12/2026"],
+            "Name": ["LiftedDC_Tangent"],
+            "Component": ["complex"],
+            "Fx": ["u"],
+            "Fy": ["v"],
+            "Fz": ["1.5*tanh(0.7*log(abs(tan(Z))+1e-12))"],
+            "Umax": ["3.5"],
+            "Umin": ["-3.5"],
+            "Vmax": ["2.5"],
+            "Vmin": ["-2.5"]
+        },
+        "Texture": {
+            "Colors": ["H= arg(tan(Z))*6/(2*pi)",
+                "S=if(((min((log10(abs(tan(Z))+1e-12)-floor(log10(abs(tan(Z))+1e-12))),1-(log10(abs(tan(Z))+1e-12)-floor(log10(abs(tan(Z))+1e-12))))<0.08)+(min(((arg(tan(Z))*6/pi)-floor((arg(tan(Z))*6/pi))),1-((arg(tan(Z))*6/pi)-floor((arg(tan(Z))*6/pi))))<0.05)),0.12,0.8)",
+                "B=if(((min((log10(abs(tan(Z))+1e-12)-floor(log10(abs(tan(Z))+1e-12))),1-(log10(abs(tan(Z))+1e-12)-floor(log10(abs(tan(Z))+1e-12))))<0.08)+(min(((arg(tan(Z))*6/pi)-floor((arg(tan(Z))*6/pi))),1-((arg(tan(Z))*6/pi)-floor((arg(tan(Z))*6/pi))))<0.05)),1.0,0.85)",
+                "T=1"],
+            "Name": "Dream",
+            "Noise": ""
+        }
+    },
+    {
+        "Param3D_C": {
+            "Description": ["3D Lifted Domain Coloring of the Mandelbrot iteration z->z^2+c (recursive eval() orbit helper ZN): the set rises as a plateau (bounded orbits, hue=arg(z_N), rings on log10|z_N|), escaped points drop to the floor, the fractal boundary carries the needles. Use a dense grid (600+).  by Abderrahman Taha 18/12/2026"],
+            "Name": ["Mandelbrot_LDC"],
+            "Component": ["MandelZ"],
+            "Const": [ "MAXD=24", "R=100" ],
+            "Funct": [ "ZN=if((t>=MAXD)+(abs(Z)>R), Z, eval(u, v, t+1, Z*Z+(u+1i*v)))" ],
+            "Fx": ["u"],
+            "Fy": ["v"],
+            "Fz": ["if(abs(ZN(u,v,0,0))>50, -2.5, 0.5+0.5*tanh(0.8*log10(abs(ZN(u,v,0,0))+1e-9)))"],
+            "Umax": ["0.9"],
+            "Umin": ["-2.3"],
+            "Vmax": ["1.6"],
+            "Vmin": ["-1.6"]
+        },
+        "Texture": {
+            "Colors": ["H= arg(ZN(u,v,0,0))*6/(2*pi)",
+                "S=if(((min((log10(abs(ZN(u,v,0,0))+1e-9)-floor(log10(abs(ZN(u,v,0,0))+1e-9))),1-(log10(abs(ZN(u,v,0,0))+1e-9)-floor(log10(abs(ZN(u,v,0,0))+1e-9))))<0.10)+(min(((arg(ZN(u,v,0,0))*6/pi)-floor((arg(ZN(u,v,0,0))*6/pi))),1-((arg(ZN(u,v,0,0))*6/pi)-floor((arg(ZN(u,v,0,0))*6/pi))))<0.05)),0.12,0.8)",
+                "B=if(((min((log10(abs(ZN(u,v,0,0))+1e-9)-floor(log10(abs(ZN(u,v,0,0))+1e-9))),1-(log10(abs(ZN(u,v,0,0))+1e-9)-floor(log10(abs(ZN(u,v,0,0))+1e-9))))<0.10)+(min(((arg(ZN(u,v,0,0))*6/pi)-floor((arg(ZN(u,v,0,0))*6/pi))),1-((arg(ZN(u,v,0,0))*6/pi)-floor((arg(ZN(u,v,0,0))*6/pi))))<0.05)),1.0,0.85)",
+                "T=1"],
+            "Name": "Dream",
+            "Noise": ""
+        }
+    },
+    {
+        "Param3D_C": {
+            "Description": ["3D Lifted Domain Coloring of f(z)=(z^3-8)/(z^2+1): wells at the cube roots of 8 and spikes at z=+-i: height=1.5*tanh(0.7*log|f|) (wells at zeros, spikes at poles), hue=arg(f), white contour lines on log10|f| integers and arg multiples of pi/6.  by Abderrahman Taha 18/12/2026"],
+            "Name": ["LiftedDC_CubicRatio"],
+            "Component": ["complex"],
+            "Fx": ["u"],
+            "Fy": ["v"],
+            "Fz": ["1.5*tanh(0.7*log(abs(((Z^3-8)/(Z^2+1)))+1e-12))"],
+            "Umax": ["3"],
+            "Umin": ["-3"],
+            "Vmax": ["3"],
+            "Vmin": ["-3"]
+        },
+        "Texture": {
+            "Colors": ["H= arg(((Z^3-8)/(Z^2+1)))*6/(2*pi)",
+                "S=if(((min((log10(abs(((Z^3-8)/(Z^2+1)))+1e-12)-floor(log10(abs(((Z^3-8)/(Z^2+1)))+1e-12))),1-(log10(abs(((Z^3-8)/(Z^2+1)))+1e-12)-floor(log10(abs(((Z^3-8)/(Z^2+1)))+1e-12))))<0.08)+(min(((arg(((Z^3-8)/(Z^2+1)))*6/pi)-floor((arg(((Z^3-8)/(Z^2+1)))*6/pi))),1-((arg(((Z^3-8)/(Z^2+1)))*6/pi)-floor((arg(((Z^3-8)/(Z^2+1)))*6/pi))))<0.05)),0.12,0.8)",
+                "B=if(((min((log10(abs(((Z^3-8)/(Z^2+1)))+1e-12)-floor(log10(abs(((Z^3-8)/(Z^2+1)))+1e-12))),1-(log10(abs(((Z^3-8)/(Z^2+1)))+1e-12)-floor(log10(abs(((Z^3-8)/(Z^2+1)))+1e-12))))<0.08)+(min(((arg(((Z^3-8)/(Z^2+1)))*6/pi)-floor((arg(((Z^3-8)/(Z^2+1)))*6/pi))),1-((arg(((Z^3-8)/(Z^2+1)))*6/pi)-floor((arg(((Z^3-8)/(Z^2+1)))*6/pi))))<0.05)),1.0,0.85)",
                 "T=1"],
             "Name": "Dream",
             "Noise": ""

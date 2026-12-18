@@ -819,6 +819,15 @@ ErrorMessage  ParMasterThread::parse_expression()
             }
         }
     }
+    // Link the user-defined functions into the color parsers so texture
+    // color expressions can call them (e.g. a recursive orbit helper in a
+    // Mandelbrot lifted-domain-coloring script).
+    for(uint i=0; i<RgbtSize; i++)
+        for(uint j=0; j<FunctSize; j++)
+        {
+            RgbtParser[i].AddFunction(FunctNames[j], Fct[j]);
+            RgbtParser_C[i].AddFunction(FunctNames[j], Fct_C[j]);
+        }
     // Parse
     //rgbtnotnull_C = false;
     if((RGBT_STR != "") && (!param3d_C && !param4d_C))
@@ -1641,6 +1650,8 @@ void Par3D::CalculateColorsPoints(struct ComponentInfos *comp, uint index)
     }
     else if(comp->ThereisRGBA[index] == true &&  comp->NoiseParam[comp->ParisoCurrentComponentIndex].NoiseType == 1)
     {
+        // Same detection as DrawingOptions::LoadTexture ("H=" in the texture).
+        const bool hsvTexture = masterthread->RGBT_STR.find("H=") != std::string::npos;
         uint idx=0;
         for(uint i=0; i < comp->NbComponentsType.size()-1; i++)
             idx+=comp->NbComponentsType[i];
@@ -1713,6 +1724,11 @@ void Par3D::CalculateColorsPoints(struct ComponentInfos *comp, uint index)
                 NormVertexTabVector[i*10+2] = (masterthread->RgbtParser_C[2].EvalC(val_C)).real();
                 NormVertexTabVector[i*10+3] = (masterthread->RgbtParser_C[3].EvalC(val_C)).real();
             }
+            // HSV textures: convert to RGB per-vertex so hue interpolation
+            // cannot tear along arg() branch cuts (the shader's per-fragment
+            // hsv2rgb is disabled — see MathMod::draw).
+            if(hsvTexture)
+                HsvChannelsToRgb(&NormVertexTabVector[i*10]);
         }
     }
     // ValCol is freed by its destructor
