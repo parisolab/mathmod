@@ -565,7 +565,7 @@ int MathMod::memoryallocation(uint nbthreads, uint initparGrid, uint initisoGrid
     }
     catch (const std::bad_alloc&)
     {
-        message.setText("Not enough memory available to complete this operation");
+        message.setText(tr("Not enough memory available to complete this operation"));
         message.adjustSize();
         message.exec();
         return -1;
@@ -1752,7 +1752,7 @@ void MathMod::CreateShaderProgram()
        vertexInfoLog = (char *)malloc(maxLength);
        glGetShaderInfoLog(vertexshader, maxLength, &maxLength, vertexInfoLog);
        std::string vertexInfoLogString = std::string(vertexInfoLog);
-       msgBox.setText("Error : " +QString::fromStdString(std::string(vertexInfoLog)));
+       msgBox.setText(tr("Error : ") + QString::fromStdString(std::string(vertexInfoLog)));
        msgBox.adjustSize();
        msgBox.exec();
     }
@@ -2054,7 +2054,7 @@ void MathMod::CreateShaderProgram()
        fragmentInfoLog = (char *)malloc(maxLength);
        glGetShaderInfoLog(fragmentshader, maxLength, &maxLength, fragmentInfoLog);
        std::string vertexInfoLogString = std::string(fragmentInfoLog);
-       msgBox.setText("Error : " +QString::fromStdString(std::string(fragmentInfoLog)));
+       msgBox.setText(tr("Error : ") + QString::fromStdString(std::string(fragmentInfoLog)));
        msgBox.adjustSize();
        msgBox.exec();
     }
@@ -4565,9 +4565,9 @@ void MathMod::ShowErrormessage()
     sortie.replace("\t", " ");
     sortie.replace("\n", " ");
     sortie.insert(before, " <font color=#FF3300> -> </font>");
-    message.setText(" <font color=#FF6600> Error Type: </font>"+QString::fromStdString(stError.ErrorType)
-                    +"<br><font color=#FF6600> Error position: </font>" + QString::number(stError.iErrorIndex)
-                    +"<br><font color=#FF6600> Error Localization: </font>..."+ sortie +"...");
+    message.setText(tr(" <font color=#FF6600> Error Type: </font>")+QString::fromStdString(stError.ErrorType)
+                    +"<br>" + tr("<font color=#FF6600> Error position: </font>") + QString::number(stError.iErrorIndex)
+                    + "<br>" + tr("<font color=#FF6600> Error Localization: </font>") + "..." + sortie + "...");
     message.adjustSize();
     message.exec();
     return;

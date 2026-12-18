@@ -27,6 +27,8 @@ editor::editor(QWidget *parent) : QMainWindow(parent), ui(new Ui::editor)
 {
     this->setWindowFlags(Qt::WindowStaysOnTopHint);
     ui->setupUi(this);
+    // Mathematical/script text always stays left-to-right, even in an RTL UI.
+    ui->textEdit->setLayoutDirection(Qt::LeftToRight);
 }
 editor::~editor()
 {

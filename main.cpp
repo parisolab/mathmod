@@ -19,6 +19,7 @@
  ***************************************************************************/
 
 #include "json_parser/parisodef.h"
+#include "ui_modules/appi18n.h"
 #include "ui_modules/drawingoptions.h"
 #include "ui_modules/mathmod.h"
 #include "ui_modules/parametersoptions.h"
@@ -35,6 +36,10 @@
 int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
+    // UI language: install the stored translation and the layout direction
+    // (RTL for Arabic etc.) BEFORE any widget is built, so setupUi()
+    // translates at creation time.
+    appi18n::loadAtStartup(app);
     QSurfaceFormat format;
     format.setDepthBufferSize(24);
     QSurfaceFormat::setDefaultFormat(format);

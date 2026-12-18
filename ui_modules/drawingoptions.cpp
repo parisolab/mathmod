@@ -19,8 +19,11 @@
  ***************************************************************************/
 #include "drawingoptions.h"
 #include "pariso/commun.h"
+#include "appi18n.h"
 #include <qmessagebox.h>
 #include <QFile>
+#include <QMenu>
+#include <QActionGroup>
 
 // Layout of the shared Colors/Textures Component combo (comboBoxColorComponent):
 // index 0 = "All", index 1 = "Selected", index >= 2 = component (index - 2).
@@ -73,6 +76,37 @@ DrawingOptions::~DrawingOptions()
 DrawingOptions::DrawingOptions(QWidget *parent) : QMainWindow(parent)
 {
     ui.setupUi(this);
+
+    // ---- Language submenu (Options menu) ---------------------------------
+    // Installs the compiled translation at runtime and retranslates the
+    // built UI. Choice persists (QSettings) and is re-applied at startup.
+    QMenu* langMenu = ui.menu_Options->addMenu(tr("Language"));
+    QActionGroup* langGroup = new QActionGroup(this);
+    langGroup->setExclusive(true);
+    struct LangEntry { const char* code; QString label; };
+    const LangEntry kLangs[] = {
+        {"en", QString("System default (English)")},
+        {"fr", QString::fromUtf8("Fran\u00e7ais")},
+        {"ar", QString::fromUtf8("\u0639\u0631\u0628\u064a\u0629")}};
+    const QString curLang = appi18n::storedCode();
+    for (unsigned li = 0; li < sizeof(kLangs)/sizeof(kLangs[0]); ++li)
+    {
+        QAction* act = langMenu->addAction(kLangs[li].label);
+        act->setCheckable(true);
+        act->setChecked(curLang == QString(kLangs[li].code));
+        langGroup->addAction(act);
+        const QString code(kLangs[li].code);
+        connect(act, &QAction::triggered, this, [this, langMenu, code]() {
+            appi18n::apply(*qApp, code);
+            langMenu->setTitle(tr("Language"));
+            ui.retranslateUi(this);
+        });
+    }
+    // Model lists show data (model names/expressions): always left-to-right,
+    // even in RTL mode.
+    ui.ObjectClasse->setLayoutDirection(Qt::LeftToRight);
+    ui.ObjectClasseCurrent->setLayoutDirection(Qt::LeftToRight);
+
     // Give the GL viewer (last child of the top-level horizontal splitter) a
     // non-zero stretch factor so it fills the space next to the controls column.
     // The viewer's sizeHint is empty (QOpenGLWidget has no content), so with all
@@ -80,8 +114,8 @@ DrawingOptions::DrawingOptions(QWidget *parent) : QMainWindow(parent)
     if (ui.splitter_9 != nullptr && ui.splitter_9->count() >= 2)
         ui.splitter_9->setStretchFactor(ui.splitter_9->count() - 1, 1);
     // Populate the image-texture projection combo once (Flat = current behavior).
-    ui.comboBoxImageProjection->addItem("Flat");
-    ui.comboBoxImageProjection->addItem("Spherical");
+    ui.comboBoxImageProjection->addItem(tr("Flat"));
+    ui.comboBoxImageProjection->addItem(tr("Spherical"));
     // Ray tracer settings (Appearance -> Ray Tracer): resolution and AA grid.
     // The .ui defaults match MathMod's rayTracer* members; changes write
     // through (MathmodRef is assigned right after construction in main).
@@ -496,7 +530,7 @@ void DrawingOptions::UpdatePar3DModelDetailsPage(TreeStruct &currentstruct)
     ui.ParamComponent->insertItems(0, currentstruct.Component);
     ui.stackedProperties->setCurrentIndex(2);
     ui.ShowParComp->setChecked(true);
-    ui.ShowParComp->setText("Show");
+    ui.ShowParComp->setText(tr("Show"));
     UpdateDescription(0, PAR_TYPE, currentstruct);
     UpdateComponentCombo();
 }
@@ -509,7 +543,7 @@ void DrawingOptions::UpdateIsoModelDetailsPage(TreeStruct &currentstruct)
     ui.IsoComponent->clear();
     ui.IsoComponent->insertItems(0, currentstruct.Component);
     ui.ShowIsoComp->setChecked(true);
-    ui.ShowIsoComp->setText("Show");
+    ui.ShowIsoComp->setText(tr("Show"));
     UpdateDescription(0, ISO_TYPE, currentstruct);
     UpdateComponentCombo();
 }
@@ -577,11 +611,11 @@ void DrawingOptions::HideSliders()
     ui.groupBox_27->hide();
     ui.groupBox_28->hide();
     ui.PredefinedSets->clear();
-    ui.PredefinedSets->addItem("Predefined Sets");
+    ui.PredefinedSets->addItem(tr("Predefined Sets"));
     ui.ParametersList->clear();
-    ui.ParametersList->addItem("Parameters List");
+    ui.ParametersList->addItem(tr("Parameters List"));
     sliderconf.ui.ParametersComboBox->clear();
-    sliderconf.ui.ParametersComboBox->addItem("Parameters List");
+    sliderconf.ui.ParametersComboBox->addItem(tr("Parameters List"));
 }
 void DrawingOptions::ObjArrayToString(QJsonArray &lst, QString &str)
 {
@@ -675,7 +709,7 @@ void DrawingOptions::ShowSliders(const QJsonObject &Jobj)
         MathmodRef->ParObjet->masterthread->Nb_Sliders =
             uint(qlstnames.size());
         ui.ParametersList->clear();
-        ui.ParametersList->addItem("Parameters List  (" +
+        ui.ParametersList->addItem(tr("Parameters List") + "  (" +
                                    QString::number(qlstnames.size()) + ")");
         ui.ParametersList->addItems(qlstnames);
         sliderconf.ui.ParametersComboBox->clear();
@@ -4043,12 +4077,12 @@ void DrawingOptions::updateShowParComp(int index)
     if(MathmodRef->LocalScene.componentsinfos.ShowParIsoCmp[index])
     {
         ui.ShowParComp->setChecked(true);
-        ui.ShowParComp->setText("Hide");
+        ui.ShowParComp->setText(tr("Hide"));
     }
     else
     {
         ui.ShowParComp->setChecked(false);
-        ui.ShowParComp->setText("Show");
+        ui.ShowParComp->setText(tr("Show"));
     }
 }
 void DrawingOptions::updateShowIsoCmp(int index)
@@ -4061,12 +4095,12 @@ void DrawingOptions::updateShowIsoCmp(int index)
     if(MathmodRef->LocalScene.componentsinfos.ShowParIsoCmp[idx])
     {
         ui.ShowIsoComp->setChecked(true);
-        ui.ShowIsoComp->setText("Hide");
+        ui.ShowIsoComp->setText(tr("Hide"));
     }
     else
     {
         ui.ShowIsoComp->setChecked(false);
-        ui.ShowIsoComp->setText("Show");
+        ui.ShowIsoComp->setText(tr("Show"));
     }
 }
 void DrawingOptions::on_ParamComponent_activated(int index)
@@ -4548,7 +4582,7 @@ void DrawingOptions::on_cut_clicked()
     else
     {
         QMessageBox msgBox;
-        msgBox.setText("There is only one component");
+        msgBox.setText(tr("There is only one component"));
         msgBox.exec();
     }
 }
@@ -4788,7 +4822,7 @@ void DrawingOptions::ShowErrorMessage(QJsonParseError &err, QString &script)
 {
     QString sortie;
     QMessageBox message;
-    message.setWindowTitle("Error at : ");
+    message.setWindowTitle(tr("Error at : "));
     sortie = (script);
     int before, after;
     if (sortie.length() > (err.offset + 30))
@@ -4804,7 +4838,7 @@ void DrawingOptions::ShowErrorMessage(QJsonParseError &err, QString &script)
     sortie.replace("\t", " ");
     sortie.replace("\n", " ");
     sortie.insert(before, " >>> Error <<< ");
-    message.setText("Error : " + err.errorString() +
+    message.setText(tr("Error : ") + err.errorString() +
                     " at position: " + QString::number(err.offset) +
                     "\n\n***********\n" + "..." + sortie + "...");
     message.adjustSize();
@@ -4836,7 +4870,7 @@ void DrawingOptions::ReadCollectionFile(QString JsonFileName,
         if (err.error)
         {
             QMessageBox message;
-            message.setWindowTitle("Error at : " + JsonFileName);
+            message.setWindowTitle(tr("Error at : ") + JsonFileName);
             file.close();
             if (file.open(QIODevice::ReadOnly | QIODevice::Text))
             {
@@ -4855,7 +4889,7 @@ void DrawingOptions::ReadCollectionFile(QString JsonFileName,
                 sortie.replace("\t", " ");
                 sortie.replace("\n", " ");
                 sortie.insert(before, " >>> Error <<< ");
-                message.setText("Error : " + err.errorString() +
+                message.setText(tr("Error : ") + err.errorString() +
                                 " at position: " + QString::number(err.offset) +
                                 "\n\n***********\n" + "..." + sortie + "...");
                 message.adjustSize();
@@ -6099,7 +6133,7 @@ void DrawingOptions::on_ShowIsoComp_clicked()
 {
     if(!ui.ShowIsoComp->isChecked())
     {
-        ui.ShowIsoComp->setText("Show");
+        ui.ShowIsoComp->setText(tr("Show"));
         if(!MathmodRef->LocalScene.componentsinfos.pariso)
             MathmodRef->LocalScene.componentsinfos.ShowParIsoCmp[IndexcurrentComponent]=false;
         else
@@ -6107,7 +6141,7 @@ void DrawingOptions::on_ShowIsoComp_clicked()
     }
     else
     {
-        ui.ShowIsoComp->setText("Hide");
+        ui.ShowIsoComp->setText(tr("Hide"));
         if(!MathmodRef->LocalScene.componentsinfos.pariso)
             MathmodRef->LocalScene.componentsinfos.ShowParIsoCmp[IndexcurrentComponent]=true;
         else
@@ -6119,12 +6153,12 @@ void DrawingOptions::on_ShowParComp_clicked()
 {
     if(!ui.ShowParComp->isChecked())
     {
-        ui.ShowParComp->setText("Show");
+        ui.ShowParComp->setText(tr("Show"));
         MathmodRef->LocalScene.componentsinfos.ShowParIsoCmp[IndexcurrentComponent]=false;
     }
     else
     {
-        ui.ShowParComp->setText("Hide");
+        ui.ShowParComp->setText(tr("Hide"));
         MathmodRef->LocalScene.componentsinfos.ShowParIsoCmp[IndexcurrentComponent]=true;
     }
     MathmodRef->update();

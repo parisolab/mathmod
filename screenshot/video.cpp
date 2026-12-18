@@ -27,7 +27,7 @@ screenimage::screenimage(QImage buffer) : QMainWindow(nullptr)
     l = new QLabel(this);
     l->resize(320, 320);
     resize(320, 343);
-    this->setWindowTitle("ScreenShot");
+    this->setWindowTitle(tr("ScreenShot"));
     QPixmap ScreenshotIcon = QPixmap::fromImage(buf.scaled(320, 320));
     l->setPixmap(ScreenshotIcon);
     about = new QPushButton(groupBox);

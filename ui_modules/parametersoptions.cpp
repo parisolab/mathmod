@@ -68,7 +68,7 @@ void Parametersoptions::ReadJsonFile(QString JsonFile, QJsonObject &js)
         if (err.error)
         {
             QMessageBox message;
-            message.setWindowTitle("Error at : " + JsonFile);
+            message.setWindowTitle(QObject::tr("Error at : ") + JsonFile);
             file.close();
             if (file.open(QIODevice::ReadOnly | QIODevice::Text))
             {
@@ -87,7 +87,7 @@ void Parametersoptions::ReadJsonFile(QString JsonFile, QJsonObject &js)
                 sortie.replace("\t", " ");
                 sortie.replace("\n", " ");
                 sortie.insert(before, " >>> Error <<< ");
-                message.setText("Error : " + err.errorString() +
+                message.setText(QObject::tr("Error : ") + err.errorString() +
                                 " at position: " + QString::number(err.offset) +
                                 "\n\n***********\n" + "..." + sortie + "...");
                 message.adjustSize();

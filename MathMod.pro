@@ -26,7 +26,8 @@ HEADERS   = ui_modules/drawingoptions.h \
             mathmodparser/mmp_internal.h \
             mathmodparser/mmp_bridge.h \
             raytracer/raytracer.h \
-            ui_modules/raytracerbridge.h
+            ui_modules/raytracerbridge.h \
+            ui_modules/appi18n.h
 SOURCES   = ui_modules/drawingoptions.cpp \
             ui_modules/about.cpp \
             ui_modules/ParisoMathObject.cpp \
@@ -53,7 +54,8 @@ SOURCES   = ui_modules/drawingoptions.cpp \
             ui_modules/addparam.cpp \
             ui_modules/uicontrolserver.cpp \
             raytracer/raytracer.cpp \
-            ui_modules/raytracerbridge.cpp
+            ui_modules/raytracerbridge.cpp \
+            ui_modules/appi18n.cpp
 
 FORMS     = ui_forms/drawingoptions.ui \
             ui_forms/about.ui \
@@ -68,6 +70,9 @@ QT              += opengl  widgets network
 greaterThan(QT_MAJOR_VERSION, 5) {
     QT += openglwidgets
 }
+TRANSLATIONS   += translations/mathmod_fr.ts \
+                 translations/mathmod_ar.ts
+
 OTHER_FILES     += \
                 mathmodcollection.js \
                 mathmodconfig.js

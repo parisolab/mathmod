@@ -77,4 +77,8 @@
         <file>images/mac/morph.png</file>
         <file>images/Add.png</file>
     </qresource>
+    <qresource prefix="/i18n">
+        <file>translations/mathmod_fr.qm</file>
+        <file>translations/mathmod_ar.qm</file>
+    </qresource>
 </RCC>
