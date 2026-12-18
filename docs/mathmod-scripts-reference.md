@@ -88,8 +88,9 @@ length 1; a two-surface model has length 2 in every parallel array.
 | `Cnd` | – | per-component boolean *region* condition in `x,y,z` (keep points where true); `""` = none |
 | `Grid` | – | grid resolutions, e.g. `["150"]` |
 | `Vect` | – | per-point scratch slots for `psh`/`get` (§5.2): `"N"` allocates N slots (0..N-1); **required** whenever the model uses `psh`/`get`, otherwise slot memory is empty and the calls fail with VAR_OVERFLOW (7) |
-| `RTEval4` | – | ray-tracer-only opt-in (`true` or per-component bool array): vectorized recursive `eval()` dispatch. See §9.8 |
+| `Eval2` | – | select the abort-on-divergence batch evaluator (`true`); the default is the divergence-tolerant `Eval4`. Affects the viewer mesh and the ray tracer. See §9.8 |
 | `RTSphereTrace` | – | ray-tracer-only opt-in (`true` or per-component bool array): DE-aware sphere tracing. See §9.8 |
+| `RTBatch` | – | ray-tracer-only (integer): rays per `Eval4` batch, clamped to [1, 1024], default 128. See §9.8 |
 
 ### Param3D (and Param3D_C)
 
@@ -662,38 +663,34 @@ separate bottom text panel:
   (`MathMod::infoText()`); `iso_message` / `par_message` remain the workers'
   raw progress strings.
 
-### 9.8 Ray-tracer opt-in keys (Iso3D only)
+### 9.8 Ray-tracer script keys
 
-The ray tracer (Ctrl+Alt+T) has two **opt-in** performance keys. Each accepts
-`true` (all components) or a per-component boolean array, and is **off by
-default**. They affect only ray-traced rendering — never the viewer mesh or the
-headless MCP evaluation.
+The ray tracer (**Ctrl+Alt+T** or the *Ray Trace* button) reads three optional
+keys. They affect ray-traced rendering only — never the viewer mesh — except
+`"Eval2"`, which selects the batch evaluator for **both** the viewer and the
+ray tracer.
 
-#### `RTEval4` — true recursion vectorization
+#### Default: `Eval4` (divergence-tolerant batching)
 
-By default the ray tracer evaluates the implicit field in batches (`Eval2`), but
-a non-uniform `if()` inside a tile aborts the batch and falls back to per-point
-scalar evaluation. `RTEval4` instead dispatches the recursive (false-branch)
-group as a **vectorized sub-batch** at every recursion level, keeping the whole
-`eval()` recursion vectorized (the dispatched results override the batch
-write-back; the terminate branch stays vectorized in the main run).
+The ray tracer evaluates the field for a whole batch of rays in one
+`Eval4()` call (see the mathmodparser documentation): a non-uniform `if()`
+inside the batch — the normal case for escape-time/recursive fields — is
+handled by partitioning the columns into branch groups, each run vectorized.
+No scalar fallback, no batch aborts; the recursion of `eval()` vectorizes
+naturally (this superseded the old `RTEval4` opt-in key, which was removed).
 
-- **Wins** on recursive fields whose `if()` guard comes *first* (little or no
-  computation before the branch): e.g. Indra's `SphereDE` → ~4× faster
-  (75 s vs 336 s), output byte-identical to the scalar path.
-- **Loses** on fields with a heavy prefix before the `if()`: each dispatched
-  sub-batch re-executes that prefix at every recursion level. E.g. Mandelbulb
-  (eight transcendental steps — `sqrt/acos/atan2/pow/sin/cos` — before the
-  escape `if()`) renders *slower* than the scalar path (>150 s vs 69 s).
-- Limitations: the true branch must not raise evaluation errors on the parked
-  inert columns (pure-arithmetic terminate branches are fine). See the `Eval4`
-  docs in `mathmodparser/mmp.h`.
+#### `"Eval2": true` — abort-on-divergence batching
 
-#### `RTSphereTrace` — DE-aware sphere tracing
+Opts into the legacy `Eval2()` contract: a divergent `if()` aborts the batch
+(status 5) and the ray tracer falls back to per-point scalar evaluation. Only
+useful for comparing behaviour; `Eval4` is faster and always correct. The key
+is read from `Iso3D` / `Param3D` / `Param3D_C` / `Param4D` / `Param4D_C`.
+
+#### `"RTSphereTrace": true` (or per-component array) — DE-aware sphere tracing
 
 The marcher advances each ray by `clamp(0.5·|F|, fixed-step, span/16)` instead
 of fixed steps, crossing empty space in a few large steps; sign changes are
-still bisected exactly.
+still bisected exactly. Off by default.
 
 - **Requires `|F|` to behave like a true distance estimate (a DE).**
 - **Fails on escape-time / level-set fields** where `|F|` is not a distance:
@@ -701,23 +698,30 @@ still bisected exactly.
     converges on the wrong surface — a smooth blob with the fractal detail
     lost — so the image is **incorrect**. Do not use.
   - Indra (`|F|` distorted by the `get(8)` scale product): overshoots the thin
-    layers and renders far slower (>300 s vs 75 s). Do not use.
+    layers and renders far slower. Do not use.
 - Enable only for fields that are genuine distance estimators. For escape-time
   / level-set fields the default fixed-step scan (with sign-change bisection)
   is the correct approach.
 
-#### Combining the two
+#### `"RTBatch": N` — rays per evaluation batch (Iso3D; integer, default 128)
 
-The keys are orthogonal — `RTSphereTrace` reduces the *number* of field
-evaluations, `RTEval4` reduces the *cost per* evaluation — so on a model that is
-both a true DE and recursive the wins can compound. In practice most MathMod
-implicit fields are level-set / escape-time (not DEs), so the reliable guidance
-is:
+How many rays one batched field evaluation covers (pixel tiling follows
+automatically: `pixelsPerTile = RTBatch / samples²`). Values are clamped to
+[1, 1024]. Wider batches amortize the per-call evaluation overhead further —
+measured ~6–8% faster renders going 64 → 128 on the Mandelbulb DE scene, with
+no further gain at 256 — and the `psh()`/`get()` slot storage scales with the
+setting automatically. Rendered images are bit-identical at every batch width
+(it is purely a performance knob).
 
-- **Recursive, `if()`-first field (Indra):** use `RTEval4` only.
-- **Escape-time / level-set field (Mandelbulb, most models):** use neither —
-  the default fixed-step scan is correct, `RTEval4`'s prefix re-execution can
-  make it slower, and `RTSphereTrace` produces wrong geometry.
+#### Guidance
+
+- **Recursive fields (Indra, Mandelbulb):** nothing to tune — the default
+  `Eval4` path already vectorizes them.
+- **True distance estimators:** add `"RTSphereTrace": true` — it reduces the
+  *number* of field evaluations (e.g. Mandelbulb ~35× faster with an identical
+  image when the field is a genuine DE).
+- **Batch width:** leave `"RTBatch"` at its default unless profiling suggests
+  otherwise.
 
 ## 10. How the app consumes the file (code map)
 

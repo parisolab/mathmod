@@ -450,11 +450,19 @@ You can give it another name (ie: "Infos" , ...) or delete it from the script (r
 </td>
 </tr>
 <tr>
-<td><code>"RTEval4"</code></td>
+<td><code>"Eval2"</code></td>
 <td>
-(Ray tracer only &mdash; <b>Ctrl+Alt+T</b> &mdash; experimental) Vectorizes the recursive <code>eval()</code> dispatch: the recursive branch runs as a vectorized sub-batch at every recursion level instead of aborting the batch to scalar evaluation. Accepts <code>true</code> (all components) or a per-component boolean array.
-<br><code>"RTEval4": true</code> &nbsp;or&nbsp; <code>"RTEval4": [true, false]</code>
-<br>Wins on recursive fields whose <code>if()</code> guard comes <i>first</i> (e.g. Indra &mdash; about 4&times; faster, identical output). On fields with heavy computation before the <code>if()</code> (e.g. Mandelbulb) it can be <i>slower</i>, because that prefix is re-executed at every recursion level. Off by default.
+Selects the abort-on-divergence batch evaluator (<code>true</code>); the default is the divergence-tolerant <code>Eval4</code>. Affects both the viewer mesh and the ray tracer. Read from <code>Iso3D</code> / <code>Param3D</code> / <code>Param3D_C</code> / <code>Param4D</code> / <code>Param4D_C</code>.
+<br><code>"Eval2": true</code>
+<br>Only useful for comparing behaviour &mdash; the default <code>Eval4</code> is faster and always correct.
+</td>
+</tr>
+<tr>
+<td><code>"RTBatch"</code></td>
+<td>
+(Ray tracer only &mdash; <b>Ctrl+Alt+T</b>) Number of rays per batched field evaluation (<code>Eval4</code>); pixel tiling follows automatically. Integer, clamped to [1, 1024], default <b>128</b>.
+<br><code>"RTBatch": 256</code>
+<br>Purely a performance knob: rendered images are bit-identical at every batch width. Wider batches amortize the per-call evaluation overhead (~6&ndash;8% faster renders going 64&nbsp;&rarr;&nbsp;128; no further gain at 256).
 </td>
 </tr>
 <tr>
@@ -1480,12 +1488,17 @@ See also some animated GIF made with MathMod on <a href="https://www.reddit.com/
 <p>A progress bar shows the percent done. When the render finishes, the window shows the image with an info line at the bottom &mdash; <b>model name &nbsp;|&nbsp; width x height &nbsp;|&nbsp; N threads &nbsp;|&nbsp; render time in seconds</b>. <b>Save&hellip;</b> writes the full-resolution image (PNG or JPEG); <b>Close</b> dismisses the window. <b>Closing the window during a render cancels it</b>, so the worker stops instead of continuing to use the CPU.</p>
 </li>
 <li>
-<h3>Per-script performance opt-ins</h3>
-<p>Two optional <b>Iso3D</b> script keys tune the ray tracer's evaluation of recursive fields (both off by default &mdash; see <a href="#Optional_Keys">Optional Keys</a>):</p>
+<h3>Per-script options</h3>
+<p>Optional script keys tune the ray tracer (see <a href="#Optional_Keys">Optional Keys</a>):</p>
 <ul>
-<li><code>"RTEval4": true</code> &mdash; vectorises the recursive <code>eval()</code> dispatch. A large win on recursive fields whose <code>if()</code> guard comes first (e.g. <b>Indra</b>, about 4&times; faster with an identical image); it is <i>slower</i> on fields that compute a lot before the <code>if()</code> (e.g. <b>Mandelbulb</b>).</li>
-<li><code>"RTSphereTrace": true</code> &mdash; DE-aware sphere tracing. It requires the field to be a <b>true distance estimate</b>; on escape-time / level-set fields (Mandelbulb, Indra) it produces incorrect or very slow results, so leave it off for those.</li>
+<li><b>Default <code>Eval4</code> batching</b> &mdash; recursive fields (<b>Indra</b>, <b>Mandelbulb</b>) are already vectorized at every <code>eval()</code> level; a divergent <code>if()</code> partitions the ray group instead of falling back to scalar evaluation. Nothing to enable.</li>
+<li><code>"RTSphereTrace": true</code> &mdash; DE-aware sphere tracing. It requires the field to be a <b>true distance estimate</b>; on escape-time / level-set fields (Mandelbulb escape-time form, Indra) it produces incorrect or very slow results, so leave it off for those.</li>
+<li><code>"RTBatch": N</code> &mdash; rays per batched evaluation (integer, [1, 1024], default 128). Purely a performance knob; images are bit-identical at every width.</li>
+<li><code>"Eval2": true</code> &mdash; opts into the abort-on-divergence batch evaluator (viewer + ray tracer); only for behaviour comparison.</li>
 </ul>
+<p>The ray tracer is also shipped as a <b>standalone component</b> &mdash; full documentation:
+<a href="../docs/raytracer/index.html">Ray Tracer documentation</a> and
+<a href="../docs/mathmodparser/index.html">MathModParser documentation</a>.</p>
 </li>
 </ol>
 
