@@ -726,6 +726,32 @@ bool ExprParser<T>::parseLiteral()
         return fail(SYNTAX_ERROR), false;
     }
 
+    // Imaginary literal (complex parsers): a number followed by 'i'/'I' and
+    // a NON-alphanumeric next character is the imaginary unit — "1i" is
+    // complex(0,1), "3*1i" works, "-2i" works via unary minus. When the
+    // character after 'i' IS alphanumeric ("1ix") the literal stays real
+    // and 'i' begins an identifier — the legacy complex parser's exact rule.
+    if (*end == 'i' || *end == 'I')
+    {
+        const unsigned char nx = (unsigned char)end[1];
+        const bool alnum = (nx >= '0' && nx <= '9') || (nx >= 'a' && nx <= 'z')
+                        || (nx >= 'A' && nx <= 'Z');
+        if constexpr (MmpIsComplex<T>::value)
+        {
+            if (!alnum)
+            {
+                const T im(0.0, val);
+                ++end;
+                emit(I_LIT, litIndex(im));
+                p = end;
+                skipSpace(p);
+                return true;
+            }
+        }
+        // real parsers (and the alnum case) fall through: the 'i' is left
+        // for the identifier parser, exactly like the legacy behavior.
+    }
+
     emit(I_LIT, litIndex((T)val));
     p = end;
     skipSpace(p);          // trailing space after the literal is skipped
