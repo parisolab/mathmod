@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MathModParser — Documentation v1.0</title>
+<style>
+  :root { --accent:#1e7d4f; --bg:#ffffff; --panel:#f5f7fa; --border:#d8dee6; --code:#2d3748; }
+  * { box-sizing:border-box; }
+  body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
+         margin:0; background:var(--bg); color:#222; line-height:1.55; }
+  header { background:linear-gradient(135deg,#0d3b26,#1e7d4f); color:#fff; padding:34px 8%; }
+  header h1 { margin:0 0 6px; font-size:1.9em; }
+  header .meta { opacity:.92; font-size:.95em; }
+  main { padding:26px 8% 60px; max-width:1100px; }
+  h2 { color:var(--accent); border-bottom:2px solid var(--border); padding-bottom:6px; margin-top:2.2em; }
+  h3 { color:#0d3b26; margin-top:1.6em; }
+  code { background:var(--panel); color:var(--code); padding:1px 5px; border-radius:4px;
+         font-family:"SF Mono",Menlo,Consolas,monospace; font-size:.9em; }
+  pre { background:#0f1720; color:#dbe4ee; padding:14px 16px; border-radius:8px; overflow-x:auto;
+        font-family:"SF Mono",Menlo,Consolas,monospace; font-size:.85em; line-height:1.45; }
+  pre code { background:none; color:inherit; padding:0; }
+  table { border-collapse:collapse; width:100%; margin:14px 0; font-size:.93em; }
+  th, td { border:1px solid var(--border); padding:7px 10px; text-align:left; vertical-align:top; }
+  th { background:var(--panel); }
+  nav.toc { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:14px 22px; }
+  nav.toc ol { margin:6px 0; }
+  .note { background:#fff8e6; border-left:4px solid #e6b400; padding:10px 14px; border-radius:0 6px 6px 0; margin:14px 0; }
+  footer { border-top:1px solid var(--border); margin-top:40px; padding-top:14px; font-size:.85em; color:#666; }
+</style>
+</head>
+<body>
+<header>
+  <h1>MathModParser</h1>
+  <div class="meta">Version 1.0 &nbsp;·&nbsp; Author: Abderrahman Taha &nbsp;·&nbsp; December 2026<br>
+  A clean bytecode/VM expression engine — the calculation core of MathMod (namespace <code>mmp</code>).</div>
+</header>
+<main>
+
+<nav class="toc">
+<b>Contents</b>
+<ol>
+  <li><a href="#overview">Overview</a></li>
+  <li><a href="#architecture">Architecture</a></li>
+  <li><a href="#language">Language support</a></li>
+  <li><a href="#api">API reference</a></li>
+  <li><a href="#batch">Batch evaluation: Eval2 vs Eval4</a></li>
+  <li><a href="#deploy">Deploying in other projects</a></li>
+  <li><a href="#testing">Testing</a></li>
+  <li><a href="#perf">Performance reference</a></li>
+  <li><a href="#license">License</a></li>
+</ol>
+</nav>
+
+<h2 id="overview">1. Overview</h2>
+<p><b>MathModParser</b> evaluates the mathematical expressions of MathMod
+scripts — the equation language of <code>Fxyz</code>, <code>Fx/Fy/Fz</code>,
+<code>Const</code>, <code>Funct</code>, <code>Cnd</code>, textures, pigments
+and sliders. It compiles an expression <b>directly into a flat bytecode
+stream</b> (no AST layer) and executes it with <b>one virtual machine</b> for
+both scalar and batched evaluation: there is no second evaluation path that
+could drift apart. Results are bit-exact between scalar and batched modes.</p>
+<p>It implements the full MathMod expression dialect, including its quirks
+(chained comparisons, epsilon-tolerant comparisons, custom
+<code>pow/int/cbrt</code>, <code>psh()</code> returning 1, the batch status
+protocol), the <code>eval()</code> recursive-call built-in used by escape-time
+fractals, <code>psh()</code>/<code>get()</code> scratch slots, degree/radian
+modes, unit suffixes, inline variables (<code>a := expr;</code>), complex
+numbers (<code>*_C</code> models), and the <code>df(f,k[,h])</code>
+derivative built-in.</p>
+
+<h2 id="architecture">2. Architecture</h2>
+<table>
+<tr><th>File</th><th>Role</th></tr>
+<tr><td><code>mmp.h</code></td><td>public API: <code>mmp::Parser&lt;T&gt;</code> facade, error enums, aliases (<code>RealParser</code>, <code>ComplexParser</code>)</td></tr>
+<tr><td><code>mmp_internal.h</code></td><td>bytecode format (<code>MmpOp</code> instruction set), <code>MmpProgram</code>, parser class</td></tr>
+<tr><td><code>mmp_ops.h</code></td><td>numeric operations layer — exact MathMod semantics (custom pow/exp2/log2/log10/cbrt/…, complex erf hybrid, scalarized complex comparisons, epsilon rules)</td></tr>
+<tr><td><code>mmp_parse.cc</code></td><td>recursive-descent parser compiled DIRECTLY into bytecode</td></tr>
+<tr><td><code>mmp_vm.cc</code></td><td>the virtual machine + the compatibility facade</td></tr>
+<tr><td><code>mmp_bridge.h</code></td><td>optional Qt-free wrapper (<code>MPParser</code>/<code>MPParserC</code>) + per-script batch-mode switch (<code>mmpswitch</code>)</td></tr>
+<tr><td><code>tests/mmptest.cc</code></td><td>standalone test harness (see §Testing)</td></tr>
+</table>
+<ul>
+  <li><b>One program, one executor.</b> <code>Parse()</code> emits a flat
+      opcode stream; the same VM evaluates a single point, a column batch or
+      a full grid. Scalar and batched results are bit-identical.</li>
+  <li><b>Compile-time optimizations</b>: literal-exponent powers expand to
+      powi chains; binop fusion (in-place ops for literal/variable/slot
+      operands, guarded against <code>if()</code> control flow); e<sup>x</sup>/2<sup>x</sup>
+      folding; constant folding of degrees.</li>
+  <li><b>Divergence handling without snapshots</b>: a batched
+      <code>if()</code> that is not uniform across columns <b>partitions</b>
+      the columns into the two branch groups; each group runs its branch
+      vectorized to the end of the enclosing scope and results merge per
+      column (<code>Eval4</code>). No resume points, snapshots, guards or
+      exclusion sets exist anywhere in the design.</li>
+  <li><b>Recursion</b>: <code>eval(args…, t+1)</code> re-runs the owning
+      program with a fresh stack and inline registers (MAXD-bounded);
+      vectorized natively by the batched executor.</li>
+  <li><b>Linked sub-parsers &amp; raw C functions</b>: script
+      <code>Funct</code> entries link as sub-parsers (redefinition chains —
+      <code>Fx=Fx(u,v+shift,t)</code> — work naturally); C++ entry points
+      (the <code>Import</code> list) register as raw functions.</li>
+</ul>
+
+<h2 id="language">3. Language support</h2>
+<table>
+<tr><th style="width:24%">Feature</th><th>Support</th></tr>
+<tr><td><b>Arithmetic operators</b></td>
+    <td><code>+ &nbsp;- &nbsp;* &nbsp;/ &nbsp;% &nbsp;^</code> — literal exponents expand at compile time (powi chains / exp(n·log) tails)</td></tr>
+<tr><td><b>Comparisons</b></td>
+    <td><code>= &nbsp;!= &nbsp;&lt; &nbsp;&lt;= &nbsp;&gt; &nbsp;&gt;=</code> — epsilon-tolerant (1e-12); chained comparisons fold left (<code>1&lt;x&lt;2</code> → <code>((1&lt;x)&lt;2)</code>)</td></tr>
+<tr><td><b>Booleans &amp; conditionals</b></td>
+    <td><code>&amp;</code>, <code>|</code>, <code>!</code> with truthiness <code>|x| ≥ 0.5</code>; lazy <code>if(c, a, b)</code></td></tr>
+<tr><td><b>Math built-ins</b></td>
+    <td>trig / hyperbolic / inverse trig, <code>atan2</code>, <code>min / max / floor / ceil / round / int</code>, <code>sqrt / cbrt / pow</code>, <code>log / log2 / log10 / exp / exp2</code>, complex-safe <code>erf</code> and friends — the full MathMod library</td></tr>
+<tr><td><b>Recursion</b></td>
+    <td><code>eval(args…, t+1)</code> — recursive re-run of the owning function (MAXD-bounded escape-time fractals), vectorized in batches</td></tr>
+<tr><td><b>Scratch slots</b></td>
+    <td><code>psh(index, value)</code> / <code>get(index)</code> — per-point storage (<code>Vect</code>), private or shared across the parsers of one model</td></tr>
+<tr><td><b>Derivatives</b></td>
+    <td><code>df(f, k[, h])</code> — built-in <b>central-difference derivative</b> of a linked function or raw C function w.r.t. its k-th parameter (default step 1e-6·max(1,&thinsp;|arg|)); replaces hand-written <code>(f(x+h)-f(x))/h</code> blocks, ~100× more accurate</td></tr>
+<tr><td><b>Short-arity calls</b></td>
+    <td>a linked function may be called with fewer arguments than its parameter list — trailing parameters evaluate to 0 (<code>f(x)</code> works on a 4-parameter function)</td></tr>
+<tr><td><b>Complex numbers</b></td>
+    <td><code>std::complex&lt;double&gt;</code> parsers for <code>*_C</code> models; real-only built-ins (like <code>df</code>) are automatically hidden</td></tr>
+<tr><td><b>Names &amp; environment</b></td>
+    <td>constants / units / sliders (<code>AddConstant</code>, <code>AddUnit</code>), inline variables (<code>a := expr;</code>), degree/radian mode, UTF-8 identifiers</td></tr>
+</table>
+<p>The complete verified list of built-ins, operators and idioms lives in the
+<a href="../mathmod-scripts-reference.md">MathMod Scripts Reference</a>.</p>
+
+<h2 id="api">4. API reference</h2>
+<h3><code>mmp::Parser&lt;T&gt;</code> (T = double or std::complex&lt;double&gt;)</h3>
+<table>
+<tr><th>Method</th><th>Description</th></tr>
+<tr><td><code>Parse(expr, vars[, useDegrees])</code></td><td>compile; returns <b>-1 on success</b>, the error offset on failure; then <code>GetParseErrorType()</code>/<code>ErrorMsg()</code>.</td></tr>
+<tr><td><code>Eval(vars)</code> / <code>EvalC(cvars)</code></td><td>scalar evaluation (EvalC: complex input; real parsers evaluate real parts).</td></tr>
+<tr><td><code>AddConstant(name, v)</code> / <code>AddUnit(name, v)</code></td><td>named constants / unit suffixes.</td></tr>
+<tr><td><code>AddFunction(name, fn, params)</code></td><td>raw C function (<code>T(*)(const T*)</code>) — the Import mechanism.</td></tr>
+<tr><td><code>AddFunction(name, subParser&amp;)</code></td><td>link a sub-parser (Funct entries; later links with the same name replace earlier ones — redefinition chains).</td></tr>
+<tr><td><code>AllocateStackMemory(nbStack, nbvar)</code> / <code>SetSharedStackSave(vec*)</code></td><td>psh/get slot storage (private or shared across parsers of one model).</td></tr>
+<tr><td><code>Eval2(Vars, Nbvar, results, NbStack, …)</code></td><td>batched evaluation, abort-on-divergence semantics.</td></tr>
+<tr><td><code>Eval4(Vars, Nbvar, results, NbStack, …)</code></td><td>batched evaluation, divergence-tolerant (partitioning).</td></tr>
+<tr><td><code>EvalError()</code>, <code>epsilon()</code>/<code>setEpsilon()</code>, <code>variablesAmount()</code>, copy semantics</td><td>status and utilities.</td></tr>
+</table>
+<h3>Batch status protocol</h3>
+<p>Success returns <code>T(6)</code> and leaves <code>EvalError()==6</code>;
+otherwise the status/error carries the code: <b>0</b> generic, <b>1</b>
+div/mod/reciprocal, <b>2</b> sqrt, <b>3</b> log/pow, <b>4</b> asin/acos/atanh,
+<b>5</b> if-divergence (Eval2 only), <b>7</b> slot overflow.
+<code>Vars</code> layout: point-major (<code>Vars[e*Nbvar+v]</code>) or
+column-major (<code>vStride&gt;1</code>).</p>
+
+<h2 id="batch">5. Batch evaluation: Eval2 vs Eval4</h2>
+<table>
+<tr><th></th><th><code>Eval2()</code></th><th><code>Eval4()</code></th></tr>
+<tr><td>Uniform <code>if()</code></td><td>vectorized</td><td>vectorized — identical results</td></tr>
+<tr><td>Divergent <code>if()</code></td><td>aborts the batch (status 5) → caller falls back to scalar</td><td>partitions columns into branch groups, each vectorized; merged per column</td></tr>
+<tr><td>Status 5</td><td>possible</td><td>never occurs</td></tr>
+<tr><td>Numerics</td><td colspan="2">bit-identical to each other and to scalar evaluation, always</td></tr>
+</table>
+<p>MathMod uses <b>Eval4 by default</b> everywhere (viewer meshes and the ray
+tracer); <code>"Eval2": true</code> in a script opts into the legacy
+abort-and-fallback contract.</p>
+
+<h2 id="deploy">6. Deploying in other projects</h2>
+<p>MathModParser is <b>dependency-free</b> (C++17 standard library only — no
+Qt, no third-party code). To deploy:</p>
+<ol>
+  <li>Copy the <code>mathmodparser/</code> directory into your project.</li>
+  <li>Add <code>mmp_parse.cc</code> and <code>mmp_vm.cc</code> to your build
+      (compile both TUs; the rest are headers).</li>
+  <li><code>#include "mmp.h"</code> and use
+      <code>mmp::Parser&lt;double&gt;</code>.</li>
+</ol>
+<pre><code>mmp::Parser&lt;double&gt; p;
+p.AddConstant("a", 1.0);
+p.Parse("a*x*x + sin(y) + if(x &gt; 1, 2, 0.5)", "x,y,z,t");   // -1 = success
+
+double pt[4] = {1.5, 0.0, 0.0, 0.0};
+double v = p.Eval(pt);                                        // 2.25 + 0 + 2 = 4.25
+
+// batched: 1024 grid points in one call
+double vars[4*1024], res[1024];                               // fill vars...
+double status = p.Eval4(vars, 4, res, 1024);                  // 6 = success</code></pre>
+<p>Qt-based applications can instead use the optional
+<code>mmp_bridge.h</code> wrappers (<code>MPParser</code>/<code>MPParserC</code>)
+plus the per-script batch-mode switch (<code>mmpswitch::setBatchMode</code>) —
+this is exactly how MathMod and its ray tracer consume the engine.</p>
+
+<h2 id="testing">7. Testing</h2>
+<pre><code>cd mathmodparser/tests
+clang++ -std=c++17 -O2 -I../.. -o /tmp/mmptest mmptest.cc ../mmp_parse.cc ../mmp_vm.cc
+/tmp/mmptest A       # expression suite: scalar vs Eval4 bit-exactness
+/tmp/mmptest A2      # complex suite
+/tmp/mmptest R       # raw C functions
+/tmp/mmptest D       # df() derivative + short-arity calls + fusion guard
+/tmp/mmptest M /path/to/mathmodcollection.js   # every Iso3D model through the app pipeline
+/tmp/mmptest GC /path/to/mathmodcollection.js  # capture golden fingerprints
+/tmp/mmptest GV /path/to/mathmodcollection.js  # verify (mismatch=0 is the gate)</code></pre>
+<p>Debug builds: <code>-DMMP_DEBUG</code> dumps the compiled program and
+traces calls; <code>-DMMP_BOUNDS</code> adds an operand-stack tripwire.
+Bisection hooks: <code>MMP_MAXD</code> and <code>MMP_FXYZ_SUBST</code>
+environment variables.</p>
+
+<h2 id="perf">8. Performance reference</h2>
+<p>Apple Silicon, -O2, grids capped at 64³ (262,144 pts/component):</p>
+<table>
+<tr><th>Model</th><th>Eval4 (batch)</th><th>Eval2 (batch)</th><th>Scalar</th></tr>
+<tr><td>AGSB</td><td>120.5 ms</td><td>15.2 ms</td><td>~337 ms</td></tr>
+<tr><td>Indra ×2</td><td>442.3 ms</td><td>64.2 ms</td><td>~2.3 s</td></tr>
+<tr><td>Mandelbulb</td><td>18.0 ms</td><td>2.6 ms</td><td>~98 ms</td></tr>
+</table>
+<p>Eval2's numbers look better only because divergent batches <b>abort</b>
+(status 5) and hand the work back to scalar evaluation — the divergence-tolerant
+Eval4 completes the work vectorized. The scalar path carries a
+single-column specialization (<code>MmpExecuteBody&lt;T, Single&gt;</code>)
+that folds the column loops into straight-line code.</p>
+
+<h2 id="license">9. License</h2>
+<p>Copyright (C) 2027 by Abderrahman Taha. This program is free software; you
+can redistribute it and/or modify it under the terms of the GNU General
+Public License as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version. It is distributed in
+the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.</p>
+
+<footer>MathModParser — documentation v1.0 · Author: Abderrahman Taha ·
+Component documentation: <a href="../raytracer/index.html">Ray Tracer</a> ·
+Script language: <a href="../mathmod-scripts-reference.md">MathMod Scripts Reference</a></footer>
+</main>
+</body>
+</html>
