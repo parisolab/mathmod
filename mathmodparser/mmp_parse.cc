@@ -1,5 +1,24 @@
+/***************************************************************************
+ *   Copyright (C) 2027 by Abderrahman Taha                                *
+ *                                                                         *
+ *                                                                         *
+ *   This program is free software; you can redistribute it and/or modify  *
+ *   it under the terms of the GNU General Public License as published by  *
+ *   the Free Software Foundation; either version 2 of the License, or     *
+ *   (at your option) any later version.                                   *
+ *                                                                         *
+ *   This program is distributed in the hope that it will be useful,       *
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
+ *   GNU General Public License for more details.                          *
+ *                                                                         *
+ *   You should have received a copy of the GNU General Public License     *
+ *   along with this program; if not, write to the                         *
+ *   Free Software Foundation, Inc.,                                       *
+ *   51 Franklin Street, Fifth Floor,Boston, MA 02110-1301 USA             *
+ ***************************************************************************/
 /***************************************************************************\
-|*  fparser3 — builtin table + recursive-descent parser compiled directly  *|
+|*  mathmodparser — builtin table + recursive-descent parser compiled directly  *|
 |*  into flat bytecode.                                                    *|
 |*                                                                         *|
 |*  The grammar (MathMod dialect, compiled directly to bytecode):         *|
@@ -24,18 +43,18 @@
 |*  which gives the left-fold evaluation order bit-for-bit.               *|
 \***************************************************************************/
 
-#include "fp3_internal.h"
+#include "mmp_internal.h"
 
 #include <cstdlib>
 #include <cstring>
 
-namespace fp3 {
+namespace mmp {
 
 // ---------------------------------------------------------------------------
 // Builtin function table (name, params, flags) — one entry per builtin;
 // its order is part of the stable BuiltinId numbering.
 // ---------------------------------------------------------------------------
-const BuiltinDef kBuiltin3[BUILTIN_AMOUNT] =
+const BuiltinDef kBuiltinMmp[BUILTIN_AMOUNT] =
 {
     /* B_ABS    */ { "abs",   1, 0 },
     /* B_ACOS   */ { "acos",  1, BF_ANGLE_OUT },
@@ -97,9 +116,9 @@ struct IsComplexTrait3<std::complex<T> > : std::true_type {};
 template<typename T>
 bool builtinVisible3(unsigned id)
 {
-    if (kBuiltin3[id].flags & BF_COMPLEX_ONLY)
+    if (kBuiltinMmp[id].flags & BF_COMPLEX_ONLY)
         return IsComplexTrait3<T>::value;
-    if (kBuiltin3[id].flags & BF_REAL_ONLY)
+    if (kBuiltinMmp[id].flags & BF_REAL_ONLY)
         return !IsComplexTrait3<T>::value;
     return true;
 }
@@ -109,7 +128,7 @@ unsigned builtinIndexOf(const char* name, unsigned len)
 {
     for (unsigned i = 0; i < BUILTIN_AMOUNT; ++i)
     {
-        const BuiltinDef& bd = kBuiltin3[i];
+        const BuiltinDef& bd = kBuiltinMmp[i];
         unsigned n = (unsigned)std::strlen(bd.name);
         if (n == len && std::memcmp(bd.name, name, n) == 0
             && builtinVisible3<T>(i))
@@ -132,13 +151,13 @@ template<> double radFactor<double>() { return ops::radToDeg(); }
 template<> std::complex<double> radFactor<std::complex<double> >()
 { return ops::radToDegC(); }
 
-bool fp3NameIsIdent(const std::string& name)
+bool mmpNameIsIdent(const std::string& name)
 {
     if (name.empty()) return false;
     const unsigned char* u = (const unsigned char*)name.c_str();
-    if (!fp3IdentStart(u[0])) return false;
+    if (!mmpIdentStart(u[0])) return false;
     unsigned i = 0;
-    while (u[i] && fp3IdentChar(u[i])) ++i;
+    while (u[i] && mmpIdentChar(u[i])) ++i;
     return i == name.size();
 }
 
@@ -179,9 +198,9 @@ void ExprParser<T>::skipSpace(const char*& s)
 template<typename T>
 unsigned ExprParser<T>::readIdent(const char* s, std::string& out)
 {
-    if (!fp3IdentStart((unsigned char)*s)) return 0;
+    if (!mmpIdentStart((unsigned char)*s)) return 0;
     unsigned n = 0;
-    while (fp3IdentChar((unsigned char)s[n])) ++n;
+    while (mmpIdentChar((unsigned char)s[n])) ++n;
     out.assign(s, n);
     return n;
 }
@@ -205,7 +224,7 @@ void ExprParser<T>::emitPowiChain(long n)
     long numMuls = 0;
     while (n > 1)
     {
-        int f = fp3PowiFactor(n);
+        int f = mmpPowiFactor(n);
         if (f)
         {
             emitPowiChain(f);   // recursion flushes its own muls
@@ -223,7 +242,7 @@ template<typename T>
 bool ExprParser<T>::lastIsLit(T& v) const
 {
     if (prog.code.empty()) return false;
-    const Fp3Instr& last = prog.code.back();
+    const MmpInstr& last = prog.code.back();
     if (last.op != I_LIT) return false;
     v = prog.lits[last.arg];
     return true;
@@ -275,7 +294,7 @@ bool ExprParser<T>::parseComparison()
         if (!parseAddition()) return false;
         if (op != 0xFF)
         {
-            emit((Fp3Op)op);        // pops (acc|prev, v), pushes the result
+            emit((MmpOp)op);        // pops (acc|prev, v), pushes the result
         }
 
         // peek a comparison operator (switch on the next char)
@@ -308,7 +327,7 @@ bool ExprParser<T>::parseAddition()
     if (!parseMult()) return false;
     for (;;)
     {
-        Fp3Op op;
+        MmpOp op;
         if (*p == '+')      op = I_ADD;
         else if (*p == '-') op = I_SUB;
         else return true;
@@ -327,7 +346,7 @@ bool ExprParser<T>::parseMult()
     if (!parseUnary()) return false;
     for (;;)
     {
-        Fp3Op op;
+        MmpOp op;
         if      (*p == '*') op = I_MUL;
         else if (*p == '/') op = I_DIV;
         else if (*p == '%') op = I_MOD;
@@ -353,11 +372,11 @@ bool ExprParser<T>::parseMult()
 // performs the identical per-lane arithmetic on the same operands.
 // ---------------------------------------------------------------------------
 template<typename T>
-bool ExprParser<T>::tryFuseBin(Fp3Op op, size_t rhsStart)
+bool ExprParser<T>::tryFuseBin(MmpOp op, size_t rhsStart)
 {
     if (op != I_ADD && op != I_SUB && op != I_MUL && op != I_DIV)
         return false;
-    std::vector<Fp3Instr>& code = prog.code;
+    std::vector<MmpInstr>& code = prog.code;
     const size_t sz = code.size();
     if (sz < 2) return false;
 
@@ -371,7 +390,7 @@ bool ExprParser<T>::tryFuseBin(Fp3Op op, size_t rhsStart)
         if (code[k].op == I_JZ || code[k].op == I_JMP)
             return false;
 
-    const Fp3Op fused = (op == I_ADD) ? I_ADDL : (op == I_SUB) ? I_SUBL
+    const MmpOp fused = (op == I_ADD) ? I_ADDL : (op == I_SUB) ? I_SUBL
                       : (op == I_MUL) ? I_MULL : I_DIVL;
 
     // [I_LIT i][BIN]
@@ -389,7 +408,7 @@ bool ExprParser<T>::tryFuseBin(Fp3Op op, size_t rhsStart)
         const uint32_t varIdx = code[sz-2].arg;
         code.pop_back();                   // drop the BIN
         code.pop_back();                   // drop the I_VAR push
-        emit((Fp3Op)(fused + (I_VADD - I_ADDL)), varIdx);
+        emit((MmpOp)(fused + (I_VADD - I_ADDL)), varIdx);
         return true;
     }
     // [I_LIT g][I_GET][BIN]  (g is a literal -> its VALUE is the slot
@@ -397,7 +416,7 @@ bool ExprParser<T>::tryFuseBin(Fp3Op op, size_t rhsStart)
     if (sz >= 3 && code[sz-3].op == I_LIT && code[sz-2].op == I_GET)
     {
         double g = 0.0;
-        if constexpr (Fp3IsComplex<T>::value)
+        if constexpr (MmpIsComplex<T>::value)
             g = prog.lits[code[sz-3].arg].real();
         else
             g = (double)prog.lits[code[sz-3].arg];
@@ -405,7 +424,7 @@ bool ExprParser<T>::tryFuseBin(Fp3Op op, size_t rhsStart)
         {
             code.pop_back();                   // drop the BIN
             code.pop_back();                   // drop the GET
-            code.back().op  = (Fp3Op)(fused + (I_GADD - I_ADDL));
+            code.back().op  = (MmpOp)(fused + (I_GADD - I_ADDL));
             code.back().arg = (uint32_t)(uint64_t)g;
             return true;
         }
@@ -527,12 +546,12 @@ bool ExprParser<T>::emitPowExpansion(size_t baseEnd, size_t expStart)
     prog.code.resize(before - (neg ? 2u : 1u));
 
     double nv;
-    if constexpr (Fp3IsComplex<T>::value) nv = ev.real();
+    if constexpr (MmpIsComplex<T>::value) nv = ev.real();
     else                                  nv = (double)ev;
     if (std::fabs(nv) <= 4096.0 && nv == std::floor(nv))
     {
         long nn = (long)nv;
-        if (fp3PowiEligible(nn))
+        if (mmpPowiEligible(nn))
         {
             emitPowiChain(nn < 0 ? -nn : nn);
             if (nn < 0) emit(I_INV);
@@ -544,10 +563,10 @@ bool ExprParser<T>::emitPowExpansion(size_t baseEnd, size_t expStart)
     bool neverNeg = false;
     if (baseEnd > 0 && baseEnd <= prog.code.size())
     {
-        const Fp3Instr& b = prog.code[baseEnd-1];
-        neverNeg = fp3NeverNegOp(b.op, b.arg);
+        const MmpInstr& b = prog.code[baseEnd-1];
+        neverNeg = mmpNeverNegOp(b.op, b.arg);
     }
-    if (Fp3IsComplex<T>::value || neverNeg)
+    if (MmpIsComplex<T>::value || neverNeg)
     {
         emit(I_POWT, litIndex(ev));
         return true;
@@ -802,14 +821,14 @@ bool ExprParser<T>::parseElement()
             skipSpace(p);
             return emitPowExpansion(baseEnd, baseEnd);
         }
-        if (!parseCallArgs(kBuiltin3[id].params)) return false;
+        if (!parseCallArgs(kBuiltinMmp[id].params)) return false;
 
         // Degree-mode angle wrapping around the call: AngleIn converts
         // the LAST argument (BEFORE the call opcode), AngleOut converts
         // the result (AFTER the call opcode).
-        const BuiltinDef& bd = kBuiltin3[id];
+        const BuiltinDef& bd = kBuiltinMmp[id];
         if (d.useDegrees
-            && (bd.flags & BF_ANGLE_IN) && kBuiltin3[id].params > 0)
+            && (bd.flags & BF_ANGLE_IN) && kBuiltinMmp[id].params > 0)
         {
             emit(I_LIT, litIndex(degFactor<T>()));
             emit(I_MUL);
@@ -817,7 +836,7 @@ bool ExprParser<T>::parseElement()
 
         if (id == B_PSH)      emit(I_PSH);
         else if (id == B_GET) emit(I_GET);
-        else if (kBuiltin3[id].params == 1) emit(I_UN, id);
+        else if (kBuiltinMmp[id].params == 1) emit(I_UN, id);
         else                                     emit(I_BIN, id);
 
         if (d.useDegrees && (bd.flags & BF_ANGLE_OUT))
@@ -993,4 +1012,4 @@ bool ExprParser<T>::run()
 template class ExprParser<double>;
 template class ExprParser<std::complex<double> >;
 
-} // namespace fp3
+} // namespace mmp

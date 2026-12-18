@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2025 by Abderrahman Taha                                *
+ *   Copyright (C) 2027 by Abderrahman Taha                                *
  *                                                                         *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
@@ -18,7 +18,7 @@
  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA            *
  ***************************************************************************/
 #include "parametersoptions.h"
-#include "../fparser3/fp3_bridge.h"
+#include "../mathmodparser/mmp_bridge.h"
 #include <QtGui>
 #include <math.h>
 #include <sstream>

@@ -1,35 +1,54 @@
+/***************************************************************************
+ *   Copyright (C) 2027 by Abderrahman Taha                                *
+ *                                                                         *
+ *                                                                         *
+ *   This program is free software; you can redistribute it and/or modify  *
+ *   it under the terms of the GNU General Public License as published by  *
+ *   the Free Software Foundation; either version 2 of the License, or     *
+ *   (at your option) any later version.                                   *
+ *                                                                         *
+ *   This program is distributed in the hope that it will be useful,       *
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
+ *   GNU General Public License for more details.                          *
+ *                                                                         *
+ *   You should have received a copy of the GNU General Public License     *
+ *   along with this program; if not, write to the                         *
+ *   Free Software Foundation, Inc.,                                       *
+ *   51 Franklin Street, Fifth Floor,Boston, MA 02110-1301 USA             *
+ ***************************************************************************/
 /***************************************************************************\
-|*  fparser3 — internal shared declarations (parser <-> VM <-> facade).    *|
+|*  mathmodparser — internal shared declarations (parser <-> VM <-> facade).    *|
 |*  Not part of the public API.                                            *|
 \***************************************************************************/
 
-#ifndef FP3_INTERNAL_H
-#define FP3_INTERNAL_H
+#ifndef MMP_INTERNAL_H
+#define MMP_INTERNAL_H
 
-#include "fp3.h"
-#include "fp3_ops.h"
+#include "mmp.h"
+#include "mmp_ops.h"
 #include <algorithm>
 #include <utility>
 #include <string>
 
-namespace fp3 {
+namespace mmp {
 
 // Identifier characters (shared by the parser TU and the facade TU):
 // [A-Za-z_], digits after the first position, and any byte >= 0x80
 // (UTF-8 identifier support).
-inline bool fp3IdentStart(unsigned char c)
+inline bool mmpIdentStart(unsigned char c)
 {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
         || c == '_' || c >= 0x80;
 }
-inline bool fp3IdentChar(unsigned char c)
+inline bool mmpIdentChar(unsigned char c)
 {
-    return fp3IdentStart(c) || (c >= '0' && c <= '9');
+    return mmpIdentStart(c) || (c >= '0' && c <= '9');
 }
 
 // The whole string must be exactly one identifier (used by
 // AddConstant/AddUnit/AddFunction name checks).
-bool fp3NameIsIdent(const std::string& name);
+bool mmpNameIsIdent(const std::string& name);
 
 // ---------------------------------------------------------------------------
 // Built-in function table.
@@ -62,9 +81,9 @@ enum BuiltinFlags
     BF_REAL_ONLY   = 0x20  // only registered for real Value_t (df)
 };
 
-// The table is defined in fp3_parse.cc (its order is part of the stable
+// The table is defined in mmp_parse.cc (its order is part of the stable
 // BuiltinId numbering).
-extern const BuiltinDef kBuiltin3[];
+extern const BuiltinDef kBuiltinMmp[];
 
 // Index of a builtin name for value type T, or BUILTIN_AMOUNT if absent.
 template<typename T> unsigned builtinIndexOf(const char* name, unsigned len);
@@ -78,7 +97,7 @@ template<typename T> unsigned builtinIndexOf(const char* name, unsigned len);
 // bit-identical to the repeated-multiplication definition and the VM has
 // no special pow paths.
 // ---------------------------------------------------------------------------
-enum Fp3Op : uint16_t
+enum MmpOp : uint16_t
 {
     I_LIT = 1,    // arg = literal index: push lits[arg]
     I_VAR,        // arg = variable index: push vars row
@@ -121,17 +140,17 @@ enum Fp3Op : uint16_t
     I_VSUB, I_VMUL, I_VDIV
 };
 
-struct Fp3Instr { uint16_t op; uint32_t arg; };
+struct MmpInstr { uint16_t op; uint32_t arg; };
 
 template<typename T>
-struct Fp3Program
+struct MmpProgram
 {
-    std::vector<Fp3Instr> code;
+    std::vector<MmpInstr> code;
     std::vector<T>        lits;      // literal values (exponents, tails)
     unsigned              maxDepth;  // max operand-stack depth (compile)
     bool                  valid;
 
-    Fp3Program() : maxDepth(1), valid(false) {}
+    MmpProgram() : maxDepth(1), valid(false) {}
     void reset() { code.clear(); lits.clear(); maxDepth = 1; valid = false; }
 };
 
@@ -167,7 +186,7 @@ struct ParserData
     unsigned                          varCount;
 
     // --- compiled program ---
-    Fp3Program<T> program;
+    MmpProgram<T> program;
 
     // --- psh()/get() slot storage ---
     std::vector<T>    ownSlots;
@@ -223,7 +242,7 @@ struct ParserData
 
 // The real pow-tail gate, by (op, builtin): logical/comparison results
 // and the never-negative value producers.
-inline bool fp3NeverNegOp(uint16_t op, uint32_t arg)
+inline bool mmpNeverNegOp(uint16_t op, uint32_t arg)
 {
     switch (op)
     {
@@ -243,14 +262,14 @@ inline bool fp3NeverNegOp(uint16_t op, uint32_t arg)
 }
 
 // powi eligibility + largest-odd-factor table (compile-time chain emission).
-inline bool fp3PowiEligible(long n)
+inline bool mmpPowiEligible(long n)
 {
     if (n == 0) return false;
     long a = n < 0 ? -n : n;
     return a >= 1 && (a <= 46 || (a <= 1024 && (a & (a - 1)) == 0));
 }
 
-inline int fp3PowiFactor(long n)
+inline int mmpPowiFactor(long n)
 {
     static const unsigned char kTable[128] =
     {
@@ -269,9 +288,9 @@ inline int fp3PowiFactor(long n)
 
 // Pow domain error: 0^negative.
 template<typename T>
-static bool fp3PowDomainError(const T& x, const T& y)
+static bool mmpPowDomainError(const T& x, const T& y)
 {
-    if constexpr (Fp3IsComplex<T>::value)
+    if constexpr (MmpIsComplex<T>::value)
     {
         const std::complex<double> z(0.0);
         return x == z && ops::scalarizeC(y) < ops::scalarizeC(z);
@@ -306,7 +325,7 @@ public:
 private:
     ParserData<T>& d;
     const char*    p;      // cursor
-    Fp3Program<T>& prog;   // output stream (d.program)
+    MmpProgram<T>& prog;   // output stream (d.program)
 
     // --- error helper ---
     const char* fail(int type);
@@ -314,14 +333,14 @@ private:
     // --- emitting helpers ---
     unsigned litIndex(const T& v) { prog.lits.push_back(v);
                                         return (unsigned)prog.lits.size()-1; }
-    void emit(Fp3Op op, uint32_t arg = 0)
-    { prog.code.push_back(Fp3Instr{op, arg}); }
+    void emit(MmpOp op, uint32_t arg = 0)
+    { prog.code.push_back(MmpInstr{op, arg}); }
 
     // Compile-time binop fusion: after emitting an arithmetic binop, look
     // at the instruction tail and collapse common single-operand-right
     // patterns into one fused opcode (fewer dispatches, fewer stack
     // round-trips; identical arithmetic per lane).
-    bool tryFuseBin(Fp3Op op, size_t rhsStart);
+    bool tryFuseBin(MmpOp op, size_t rhsStart);
     // Back-patching label: record the instruction index to patch.
     unsigned mark() { return (unsigned)prog.code.size(); }
     void patch(unsigned at) { prog.code[at].arg = (uint32_t)prog.code.size(); }
@@ -384,8 +403,8 @@ private:
 // Variable-list parsing (shared by the facade).
 // ---------------------------------------------------------------------------
 template<typename T>
-bool fp3ParseVariables(ParserData<T>& d, const std::string& vars);
+bool mmpParseVariables(ParserData<T>& d, const std::string& vars);
 
-} // namespace fp3
+} // namespace mmp
 
-#endif // FP3_INTERNAL_H
+#endif // MMP_INTERNAL_H

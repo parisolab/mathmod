@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2025 by Abderrahman Taha                                *
+ *   Copyright (C) 2027 by Abderrahman Taha                                *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
  *   it under the terms of the GNU General Public License as published by  *
@@ -18,7 +18,7 @@
  ***************************************************************************/
 
 #include "raytracer.h"
-#include "../fparser3/fp3_bridge.h"
+#include "../mathmodparser/mmp_bridge.h"
 
 #include <QVector3D>
 #include <cctype>
@@ -109,6 +109,7 @@ MPParser* buildParser(const std::string& expr,
                             const std::vector<std::pair<std::string, double> >& constants,
                             const std::vector<std::pair<std::string, MPParser*> >& funcs,
                             const std::vector<PtrFuncDef>& ptrFuncs,
+                            unsigned batchSize = kDefaultBatch,
                             std::vector<double>* sharedSlots = 0)
 {
     if (expr.empty())
@@ -123,7 +124,7 @@ MPParser* buildParser(const std::string& expr,
     for (size_t i = 0; i < ptrFuncs.size(); ++i)
         p->AddFunction(ptrFuncs[i].name, ptrFuncs[i].fn, ptrFuncs[i].param);
     p->Parse(expr, vars);
-    if (p->GetParseErrorType() != fp3::FP_NO_ERROR)
+    if (p->GetParseErrorType() != mmp::FP_NO_ERROR)
     {
         std::cerr << "[RayTracer] parse error in \"" << expr << "\" (" << vars
                   << "): " << p->ErrorMsg() << std::endl;
@@ -131,7 +132,9 @@ MPParser* buildParser(const std::string& expr,
         return nullptr;
     }
     // Size the evaluation / psh-get stacks (mirrors MathMod's setup).
-    p->AllocateStackMemory(64, 64);
+    // First arg = max batch width (batchSize): slot addresses are
+    // slot*NbStack+element, so the storage must cover batchSize columns.
+    p->AllocateStackMemory(batchSize, 64);
     // Model-wide psh()/get() slots shared with the other parsers of this
     // thread (mirrors MathMod's SharedSlots), so a function reads slots
     // written by its caller.
@@ -550,10 +553,13 @@ struct CompiledSurface
  ** marchers exactly, so renders stay bit-identical.                         **
  *****************************************************************************/
 
-// Rays per batch. AllocateStackMemory(64, 64) sizes the psh()/get()
-// slot storage for batches of at most 64 elements (slot stride NbStack);
-// larger batches would silently drop slot writes.
-static const unsigned kBatch = 64;
+// Default rays per batch (overridable per script via setBatchSize, the
+// "RTBatch" script key). AllocateStackMemory(batch, 64) sizes the
+// psh()/get() slot storage for batches of at most `batch` elements (slot
+// stride NbStack); larger batches would silently drop slot writes.
+static const unsigned kDefaultBatch = 128;
+static const unsigned kBatchMin = 1;
+static const unsigned kBatchMax = 1024;
 
 // March phases.
 enum { PH_MARCH = 0, PH_FNOW = 1, PH_BISECT = 2, PH_VALIDATE = 3, PH_HIT = 4, PH_MISS = 5 };
@@ -583,14 +589,14 @@ static void evalBatchRaw(MPParser* F, unsigned nbvar, const std::vector<double>&
         // EvalBatch: Eval4 by default; "Eval2": true scripts abort
         // divergent ray groups (status 5 -> the streak/scalar fallback).
         const double status = F->EvalBatch(&vars[0], nbvar, &res[0], nb);
-        if (status == double(fp3::EVAL_NO_ERROR))
+        if (status == double(mmp::EVAL_NO_ERROR))
         {
             streak = 0;
             for (unsigned e = 0; e < nb; ++e)
                 out[e] = res[e];
             return;
         }
-        if (double(status) == double(fp3::IF_FUNCT_ERROR))
+        if (double(status) == double(mmp::IF_FUNCT_ERROR))
         {
             if (++streak < 64)
             {
@@ -1418,6 +1424,8 @@ public:
     double gamma = 2.2;
     Rgba background{0.02, 0.02, 0.03, 1.0};
     int antiAliasing = 1;
+    // Rays per Eval4 batch (script key "RTBatch"; see setBatchSize).
+    unsigned batch = kDefaultBatch;
     int implicitMaxSteps = 512;
     double implicitThreshold = 1e-6;
     int paramMaxSteps = 160;
@@ -1513,7 +1521,7 @@ public:
         {
             QRgb* line = reinterpret_cast<QRgb*>(image.scanLine(py));
             const int nsamples = int(sub.size()) * int(sub.size());
-            const int pxPerTile = std::max(1, int(kBatch) / nsamples);
+            const int pxPerTile = std::max(1, int(batch) / nsamples);
             std::vector<Ray> rays;
             std::vector<Hit> best, hits;
             for (int px0 = 0; px0 < width; px0 += pxPerTile)
@@ -1863,10 +1871,10 @@ public:
         // Model-wide psh()/get() slot storage shared by every parser of this
         // thread (mirrors MathMod's SharedSlots): a function reads slots
         // written by its caller (e.g. InitPrep fills the slots that
-        // SphereDE/get() consume). Sized like AllocateStackMemory(64, 64)
-        // private storage (nbvar*NbStack = 4096).
+        // SphereDE/get() consume). Sized like AllocateStackMemory(batch, 64)
+        // private storage (nbvar*batch).
         if (sharedSlots.empty())
-            sharedSlots.assign(64 * 64, 0.0);
+            sharedSlots.assign(batch * 64, 0.0);
         for (size_t i = 0; i < internalFuncs.size(); ++i)
         {
             const std::string& name = internalFuncs[i].first;
@@ -1883,14 +1891,14 @@ public:
             for (size_t f = 0; f < ptrFuncs.size(); ++f)
                 p->AddFunction(ptrFuncs[f].name, ptrFuncs[f].fn, ptrFuncs[f].param);
             p->Parse(expr, vars);
-            if (p->GetParseErrorType() != fp3::FP_NO_ERROR)
+            if (p->GetParseErrorType() != mmp::FP_NO_ERROR)
             {
                 std::cerr << "[RayTracer] internal function \"" << name << "\" failed: "
                           << p->ErrorMsg() << std::endl;
                 delete p;
                 continue;
             }
-            p->AllocateStackMemory(64, 64);
+            p->AllocateStackMemory(128, 64);
             p->SetSharedStackSave(&sharedSlots);
             ownership.push_back(std::unique_ptr<MPParser>(p));
             funcLinks.push_back(std::make_pair(name, p));
@@ -2020,12 +2028,12 @@ private:
         for (size_t f = 0; f < funcs.size(); ++f)
             p->AddFunction(funcs[f].first, *funcs[f].second);
         p->Parse(expr, "pi");
-        if (p->GetParseErrorType() != fp3::FP_NO_ERROR)
+        if (p->GetParseErrorType() != mmp::FP_NO_ERROR)
         {
             delete p;
             return 0;
         }
-        p->AllocateStackMemory(64, 64);
+        p->AllocateStackMemory(128, 64);
         double vals[1] = {kPi};
         double v = p->Eval(vals);
         delete p;

@@ -4,7 +4,7 @@ Two [MCP](https://modelcontextprotocol.io) servers for AI agents:
 
 1. **`mathmod_mcp.py`** — works *headlessly* on your MathMod model collections
    (`mathmodcollection.js` / `advancedmodels.js`) without running the Qt app. It
-   ships a faithful mini-implementation of the fparser3 expression engine so
+   ships a faithful mini-implementation of the mathmodparser expression engine so
    scripts can be validated, evaluated and compared numerically outside the
    application.
 2. **`mathmod_ui_mcp.py`** — drives the *running* MathMod UI through the
@@ -36,9 +36,9 @@ Two [MCP](https://modelcontextprotocol.io) servers for AI agents:
 
 - top-level shape: exactly one surface block (`Iso3D` / `Param3D` / `Param4D` / `*_C` / `ParIso`)
 - required fields and parallel-array length consistency per component
-- expression syntax (full fparser3 grammar, including `&`, `|`, `%`, chained comparisons)
+- expression syntax (full mathmodparser grammar, including `&`, `|`, `%`, chained comparisons)
 - unknown identifiers/functions; **Funct ordering** — callees must be defined before callers
-  (fparser3 links only to earlier entries); `eval()` arity = number of surface variables and
+  (mathmodparser links only to earlier entries); `eval()` arity = number of surface variables and
   placement inside `if()` (batch-mode requirement)
 - **`psh`/`get` vs `Vect`**: using slots without `"Vect"` is an error — the engine allocates
   zero slots and aborts with VAR_OVERFLOW (7); literal slot indices are range-checked against
@@ -215,7 +215,7 @@ accordingly here.
 ## Caveats
 
 - **Modal dialogs stall in-flight action responses.** The app's error
-  reporting uses modal `QMessageBox.exec()` (fparser3 errors via
+  reporting uses modal `QMessageBox.exec()` (mathmodparser errors via
   `ShowErrormessage()`, JSON parse errors via `ShowErrorMessage()`, script
   validation errors via `MemoryErrorMsg()`). A request whose action *opens*
   such a dialog never gets its response — the GUI thread stays inside the
@@ -261,7 +261,7 @@ accordingly here.
 
 ## Fidelity notes (mini evaluator vs the real engine)
 
-- Same grammar and operator semantics as the fparser3 engine (`fparser3/fp3_parse.cc`): `^` right-assoc above unary minus,
+- Same grammar and operator semantics as the mathmodparser engine (`mathmodparser/mmp_parse.cc`): `^` right-assoc above unary minus,
   `%` = `fmod`, comparisons with the engine's 1e-12 tolerance returning 1/0, `&`/`|` via
   truthiness (|x| ≥ 0.5), lazy `if`.
 - The app's own constants: `pi = 314159265/1e8` (not full-precision π) and `ThreadId = 0`.

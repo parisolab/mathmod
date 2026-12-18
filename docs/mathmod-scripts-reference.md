@@ -4,12 +4,12 @@ Reference for the MathMod model/script format as used by
 `mathmodcollection.js` (~400 models) and `advancedmodels.js` in the repo
 root. This is the canonical description of what a "MathMod script" is:
 JSON blocks of surface definitions written in the MathMod expression
-language (compiled by the `fparser3` engine).
+language (compiled by the `mathmodparser` engine).
 
 > Sources: the collection files themselves, `json_parser/`,
 > `ui_modules/parametersoptions.cpp`, `ui_modules/drawingoptions.cpp`,
-> `pariso/commun.h`, and `fparser3/` (built-in name table in
-> `fparser3/fp3_parse.cc`).
+> `pariso/commun.h`, and `mathmodparser/` (built-in name table in
+> `mathmodparser/mmp_parse.cc`).
 
 ---
 
@@ -183,7 +183,7 @@ Each `Vrgba` entry is a control point: `V` = gradient value position,
 
 ## 5. The expression language
 
-Compiled by the fparser3 engine (`fparser3/fp3_parse.cc`, `Parse()`
+Compiled by the mathmodparser engine (`mathmodparser/mmp_parse.cc`, `Parse()`
 returns **-1 on success**, `>=0` = error position).
 
 ### 5.1 Variables
@@ -265,10 +265,10 @@ a real and a complex parser never share slots.
 the real one): `real`, `imag`, `conj`, `arg` (1-arg), `polar(r, phi)`
 (2-arg).
 
-Note: `pow(x,y)` is **not** libm `pow` — fparser3 uses repeated
+Note: `pow(x,y)` is **not** libm `pow` — mathmodparser uses repeated
 squaring for integer exponents and `exp(y*log(x))` for `x > 0`
-(`r_pow`/`c_pow` in `fparser3/fp3_ops.h`); it is bit-identical to
-`x^y`. See the `fparser3/tests/` harness.
+(`r_pow`/`c_pow` in `mathmodparser/mmp_ops.h`); it is bit-identical to
+`x^y`. See the `mathmodparser/tests/` harness.
 
 Newer additions to the MathMod dialect:
 
@@ -302,7 +302,7 @@ Newer additions to the MathMod dialect:
   (Eval2) the recursion succeeds only if every point of the batch
   recurses to the same depth; otherwise the batch aborts with error code
   5 (IF_FUNCT_ERROR) and the app falls back to scalar evaluation.
-  Verified by the `fparser3/tests/fp3test.cc` harness (scalar real,
+  Verified by the `mathmodparser/tests/mmptest.cc` harness (scalar real,
   complex and batch paths).
 
 ### 5.3 Importable app-internal functions
@@ -390,7 +390,7 @@ batch.
   copy* of the earlier `Fx` (the body calls the previous definition),
   and entries after it resolve `Fx` to the shifted version.
 - **No true self-recursion**: an entry cannot call its own name (the
-  link loop is `j < i`); the collection contains none (fparser3 also
+  link loop is `j < i`); the collection contains none (mathmodparser also
   rejects cyclic parser links).
 - `pi` and `ThreadId` (plus all `Const` and slider names) are added to
   every sub-parser before `Parse`.
@@ -464,10 +464,10 @@ companions; `Pariso_02` = `Param3D` "Blobby_Torus" + `Iso3D`
   (`"Name": ["Pariso_01"]`), not inside the surface block.
 - Do not "fix" `DOTSYMBOL` strings in `advancedmodels.js` by hand —
   they are placeholders, not typos.
-- The fparser3 `Eval2` batch interpreter returns: 6 = no error,
+- The mathmodparser `Eval2` batch interpreter returns: 6 = no error,
   5 = `IF_FUNCT_ERROR`, 7 = `VAR_OVERFLOW`, 1 = division by zero,
   0 = domain errors (2..4); `Vars` are point-major
-  (`Vars[e*NbVar+v]`). See `fparser3/tests/` for the verification
+  (`Vars[e*NbVar+v]`). See `mathmodparser/tests/` for the verification
   harness.
 - **`CmpId(0)` does not work in `Texture`/`Pigment` color expressions**
   (Iso3D models). The `CmpId` function reads the global `ComponentId`,
@@ -687,7 +687,7 @@ write-back; the terminate branch stays vectorized in the main run).
   escape `if()`) renders *slower* than the scalar path (>150 s vs 69 s).
 - Limitations: the true branch must not raise evaluation errors on the parked
   inert columns (pure-arithmetic terminate branches are fine). See the `Eval4`
-  docs in `fparser3/fp3.h`.
+  docs in `mathmodparser/mmp.h`.
 
 #### `RTSphereTrace` — DE-aware sphere tracing
 
@@ -734,11 +734,11 @@ is:
 | `pariso/parametric/Model3D.{h,cpp}` | parametric surfaces: mesh build, CND clipping (`clippedUVInfos`), `CalculateColorsPoints` (per-component colors + image-texture UVs) |
 | `pariso/isosurface/Iso3D.cpp` | isosurfaces: voxel mesh build, CND blocks per component |
 | `ui_modules/mathmod.{h,cpp}` | 3D viewer: per-component front/back colors, image-texture upload/binding, flat/spherical projection, middle-button camera pan, back-to-front transparency sort, Alt+Click compound picking + selected-components yellow mesh lines, in-viewer info overlay (top-left text, painted onto screenshots) |
-| `fparser3/` | expression compiler/interpreter (see `fparser3/tests/` harness) |
+| `mathmodparser/` | expression compiler/interpreter (see `mathmodparser/tests/` harness) |
 
 The loader is *permissive*: missing fields are simply absent; only the
 model name is effectively required for the UI list. Expression validity
-is enforced at compile/eval time by fparser3, not by the loader.
+is enforced at compile/eval time by mathmodparser, not by the loader.
 
 ## 11. Minimal complete examples
 

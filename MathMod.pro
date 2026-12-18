@@ -21,10 +21,10 @@ HEADERS   = ui_modules/drawingoptions.h \
             ui_modules/addparam.h \
             ui_modules/editor.h \
             ui_modules/uicontrolserver.h \
-            fparser3/fp3.h \
-            fparser3/fp3_ops.h \
-            fparser3/fp3_internal.h \
-            fparser3/fp3_bridge.h \
+            mathmodparser/mmp.h \
+            mathmodparser/mmp_ops.h \
+            mathmodparser/mmp_internal.h \
+            mathmodparser/mmp_bridge.h \
             raytracer/raytracer.h \
             ui_modules/raytracerbridge.h
 SOURCES   = ui_modules/drawingoptions.cpp \
@@ -33,8 +33,8 @@ SOURCES   = ui_modules/drawingoptions.cpp \
             ui_modules/editor.cpp \
             ui_modules/mathmod.cpp \
             ui_modules/selectoptions.cpp \
-            fparser3/fp3_parse.cc \
-            fparser3/fp3_vm.cc \
+            mathmodparser/mmp_parse.cc \
+            mathmodparser/mmp_vm.cc \
             pariso/parametric/Model3D.cpp \
             pariso/parametric/ND/Matrix4D.cpp \
             pariso/isosurface/Iso3D.cpp \

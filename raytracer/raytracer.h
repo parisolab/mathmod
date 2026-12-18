@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2025 by Abderrahman Taha                                *
+ *   Copyright (C) 2027 by Abderrahman Taha                                *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
  *   it under the terms of the GNU General Public License as published by  *
@@ -32,7 +32,7 @@
  *
  *  Unlike the OpenGL viewer, this tracer never touches the triangle mesh:
  *  it evaluates the mathematical expressions themselves (through the very
- *  same expression parser, fparser3, that MathMod uses) to find where rays
+ *  same expression parser, mathmodparser, that MathMod uses) to find where rays
  *  meet the surfaces:
  *
  *    - implicit surfaces   F(x,y,z,t) = 0   -> Newton/sphere tracing along

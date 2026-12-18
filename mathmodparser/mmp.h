@@ -1,5 +1,24 @@
+/***************************************************************************
+ *   Copyright (C) 2027 by Abderrahman Taha                                *
+ *                                                                         *
+ *                                                                         *
+ *   This program is free software; you can redistribute it and/or modify  *
+ *   it under the terms of the GNU General Public License as published by  *
+ *   the Free Software Foundation; either version 2 of the License, or     *
+ *   (at your option) any later version.                                   *
+ *                                                                         *
+ *   This program is distributed in the hope that it will be useful,       *
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
+ *   GNU General Public License for more details.                          *
+ *                                                                         *
+ *   You should have received a copy of the GNU General Public License     *
+ *   along with this program; if not, write to the                         *
+ *   Free Software Foundation, Inc.,                                       *
+ *   51 Franklin Street, Fifth Floor,Boston, MA 02110-1301 USA             *
+ ***************************************************************************/
 /***************************************************************************\
-|*  fparser3 — a clean bytecode/VM rewrite of the MathMod fparser core.    *|
+|*  mathmodparser — a clean bytecode/VM rewrite of the MathMod fparser core.    *|
 |*                                                                         *|
 |*  Design goals:                                                          *|
 |*   1. Full language compatibility with the MathMod expression dialect    *|
@@ -17,13 +36,13 @@
 |*      enclosing program scope as one vectorized sub-batch and the results *|
 |*      are merged back per column. One concept replaces resume/snapshot/   *|
 |*      guard machinery entirely.                                           *|
-|*   4. The compatibility facade (fp3::Parser) mirrors exactly the          *|
+|*   4. The compatibility facade (mmp::Parser) mirrors exactly the          *|
 |*      expression-parser API subset that MathMod uses, behind the MPParser *|
 |*      bridge.                                                             *|
 \***************************************************************************/
 
-#ifndef FP3_H
-#define FP3_H
+#ifndef MMP_H
+#define MMP_H
 
 #include <string>
 #include <vector>
@@ -31,12 +50,12 @@
 #include <cstdint>
 #include <memory>
 
-namespace fp3 {
+namespace mmp {
 
-#ifdef FP3_COUNT_INSTR
+#ifdef MMP_COUNT_INSTR
 // Instrumented builds only: executed-instruction counter for profiling.
-void fp3InstrCountReset();
-unsigned long long fp3InstrCount();
+void mmpInstrCountReset();
+unsigned long long mmpInstrCount();
 #endif
 
 // ---------------------------------------------------------------------------
@@ -77,7 +96,7 @@ extern const char* const kParseErrorMessage[];
 //   ErrorMsg / GetParseErrorType / EvalError / epsilon / setEpsilon /
 //   copy semantics / Eval2 / Eval4 batched evaluation.
 // ---------------------------------------------------------------------------
-template<typename T> struct ParserData;   // defined in fp3_internal.h
+template<typename T> struct ParserData;   // defined in mmp_internal.h
 
 template<typename T>
 class Parser
@@ -159,6 +178,6 @@ private:
 typedef Parser<double>                  RealParser;
 typedef Parser<std::complex<double> >   ComplexParser;
 
-} // namespace fp3
+} // namespace mmp
 
-#endif // FP3_H
+#endif // MMP_H

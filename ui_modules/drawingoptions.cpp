@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2025 by Abderrahman Taha                                *
+ *   Copyright (C) 2027 by Abderrahman Taha                                *
  *                                                                         *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
@@ -1550,8 +1550,8 @@ void DrawingOptions::MandatoryParFieldprocess(const QJsonObject &QObj,
         const ModelType &mod)
 {
     // Batch mode: "Eval2": true -> Eval2(); default Eval4().
-    fp3switch::setBatchMode((QObj.contains("Eval2") && QObj["Eval2"].toBool())
-        ? fp3switch::BATCH_EVAL2 : fp3switch::BATCH_EVAL4);
+    mmpswitch::setBatchMode((QObj.contains("Eval2") && QObj["Eval2"].toBool())
+        ? mmpswitch::BATCH_EVAL2 : mmpswitch::BATCH_EVAL4);
 
     QString result, arg = MandatoryParFieldToQString(idx);
     QJsonArray lst;
@@ -1632,8 +1632,8 @@ void DrawingOptions::MandatoryIsoFieldprocess(const QJsonObject &QObj,
         const MandatoryIsoField &idx)
 {
     // Batch mode: "Eval2": true -> Eval2(); default Eval4().
-    fp3switch::setBatchMode((QObj.contains("Eval2") && QObj["Eval2"].toBool())
-        ? fp3switch::BATCH_EVAL2 : fp3switch::BATCH_EVAL4);
+    mmpswitch::setBatchMode((QObj.contains("Eval2") && QObj["Eval2"].toBool())
+        ? mmpswitch::BATCH_EVAL2 : mmpswitch::BATCH_EVAL4);
 
     QString result, arg = MandatoryIsoFieldToQString(idx);
     QJsonArray lst;

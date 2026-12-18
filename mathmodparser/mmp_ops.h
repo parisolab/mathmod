@@ -1,5 +1,24 @@
+/***************************************************************************
+ *   Copyright (C) 2027 by Abderrahman Taha                                *
+ *                                                                         *
+ *                                                                         *
+ *   This program is free software; you can redistribute it and/or modify  *
+ *   it under the terms of the GNU General Public License as published by  *
+ *   the Free Software Foundation; either version 2 of the License, or     *
+ *   (at your option) any later version.                                   *
+ *                                                                         *
+ *   This program is distributed in the hope that it will be useful,       *
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
+ *   GNU General Public License for more details.                          *
+ *                                                                         *
+ *   You should have received a copy of the GNU General Public License     *
+ *   along with this program; if not, write to the                         *
+ *   Free Software Foundation, Inc.,                                       *
+ *   51 Franklin Street, Fifth Floor,Boston, MA 02110-1301 USA             *
+ ***************************************************************************/
 /***************************************************************************\
-|*  fparser3 — numeric operations layer.                                   *|
+|*  mathmodparser — numeric operations layer.                                   *|
 |*                                                                         *|
 |*  Every operation below implements the MathMod numeric semantics EXACTLY  *|
 |*  (including the custom algorithms for pow, exp2, log2, log10, cbrt,     *|
@@ -9,14 +28,14 @@
 |*  so the operations are reproduced branch for branch.                    *|
 \***************************************************************************/
 
-#ifndef FP3_OPS_H
-#define FP3_OPS_H
+#ifndef MMP_OPS_H
+#define MMP_OPS_H
 
 #include <cmath>
 #include <complex>
 #include <limits>
 
-namespace fp3 {
+namespace mmp {
 namespace ops {
 
 typedef std::complex<double> Cplx;
@@ -423,8 +442,8 @@ inline bool rTruth(double d)            { return std::fabs(d) >= 0.5; }
 } // namespace ops
 
 // Complex-type trait (shared by ops dispatch, scalar eval and the VM).
-template<typename T> struct Fp3IsComplex : std::false_type {};
-template<typename T> struct Fp3IsComplex<std::complex<T> > : std::true_type {};
+template<typename T> struct MmpIsComplex : std::false_type {};
+template<typename T> struct MmpIsComplex<std::complex<T> > : std::true_type {};
 
 namespace ops {
 // Epsilon: global per type, settable via setEpsilon.
@@ -438,94 +457,94 @@ inline Cplx&   epsilonC() { static Cplx v(1e-12, 0.0); return v; }
 // complex paths apply for double under __GNUC__.
 // ---------------------------------------------------------------------------
 template<typename T> T f3_abs (const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_abs(x); else return ops::r_abs(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_abs(x); else return ops::r_abs(x); }
 template<typename T> T f3_sqrt(const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_sqrt(x); else return ops::r_sqrt(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_sqrt(x); else return ops::r_sqrt(x); }
 template<typename T> T f3_sin (const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_sin(x); else return ops::r_sin(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_sin(x); else return ops::r_sin(x); }
 template<typename T> T f3_cos (const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_cos(x); else return ops::r_cos(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_cos(x); else return ops::r_cos(x); }
 template<typename T> T f3_tan (const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_tan(x); else return ops::r_tan(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_tan(x); else return ops::r_tan(x); }
 template<typename T> T f3_asin(const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_asin(x); else return ops::r_asin(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_asin(x); else return ops::r_asin(x); }
 template<typename T> T f3_acos(const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_acos(x); else return ops::r_acos(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_acos(x); else return ops::r_acos(x); }
 template<typename T> T f3_atan(const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_atan(x); else return ops::r_atan(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_atan(x); else return ops::r_atan(x); }
 template<typename T> T f3_sinh(const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_sinh(x); else return ops::r_sinh(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_sinh(x); else return ops::r_sinh(x); }
 template<typename T> T f3_cosh(const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_cosh(x); else return ops::r_cosh(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_cosh(x); else return ops::r_cosh(x); }
 template<typename T> T f3_tanh(const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_tanh(x); else return ops::r_tanh(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_tanh(x); else return ops::r_tanh(x); }
 template<typename T> T f3_exp (const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_exp(x); else return ops::r_exp(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_exp(x); else return ops::r_exp(x); }
 template<typename T> T f3_log (const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_log(x); else return ops::r_log(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_log(x); else return ops::r_log(x); }
 template<typename T> T f3_floor(const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_floor(x); else return ops::r_floor(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_floor(x); else return ops::r_floor(x); }
 template<typename T> T f3_ceil (const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_ceil(x); else return ops::r_ceil(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_ceil(x); else return ops::r_ceil(x); }
 template<typename T> T f3_trunc(const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_trunc(x); else return ops::r_trunc(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_trunc(x); else return ops::r_trunc(x); }
 template<typename T> T f3_round(const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_round(x); else return ops::r_round(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_round(x); else return ops::r_round(x); }
 template<typename T> T f3_int  (const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_int(x); else return ops::r_int(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_int(x); else return ops::r_int(x); }
 template<typename T> T f3_sign (const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_sign(x); else return ops::r_sign(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_sign(x); else return ops::r_sign(x); }
 template<typename T> T f3_erf  (const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_erf(x); else return ops::r_erf(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_erf(x); else return ops::r_erf(x); }
 template<typename T> T f3_cbrt (const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_cbrt(x); else return ops::r_cbrt(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_cbrt(x); else return ops::r_cbrt(x); }
 template<typename T> T f3_asinh(const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_asinh(x); else return ops::r_asinh(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_asinh(x); else return ops::r_asinh(x); }
 template<typename T> T f3_acosh(const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_acosh(x); else return ops::r_acosh(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_acosh(x); else return ops::r_acosh(x); }
 template<typename T> T f3_atanh(const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_atanh(x); else return ops::r_atanh(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_atanh(x); else return ops::r_atanh(x); }
 template<typename T> T f3_arg  (const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_arg(x); else return ops::r_arg(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_arg(x); else return ops::r_arg(x); }
 template<typename T> T f3_conj (const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_conj(x); else return ops::r_conj(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_conj(x); else return ops::r_conj(x); }
 template<typename T> T f3_imag (const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_imag(x); else return ops::r_imag(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_imag(x); else return ops::r_imag(x); }
 template<typename T> T f3_real (const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_real(x); else return ops::r_real(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_real(x); else return ops::r_real(x); }
 template<typename T> T f3_atan2(const T& a, const T& b)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_atan2(a, b); else return ops::r_atan2(a, b); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_atan2(a, b); else return ops::r_atan2(a, b); }
 template<typename T> T f3_hypot(const T& a, const T& b)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_hypot(a, b); else return ops::r_hypot(a, b); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_hypot(a, b); else return ops::r_hypot(a, b); }
 template<typename T> T f3_min  (const T& a, const T& b)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_min(a, b); else return ops::r_min(a, b); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_min(a, b); else return ops::r_min(a, b); }
 template<typename T> T f3_max  (const T& a, const T& b)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_max(a, b); else return ops::r_max(a, b); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_max(a, b); else return ops::r_max(a, b); }
 template<typename T> T f3_mod  (const T& a, const T& b)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_mod(a, b); else return ops::r_mod(a, b); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_mod(a, b); else return ops::r_mod(a, b); }
 template<typename T> T f3_pow  (const T& a, const T& b)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_pow(a, b); else return ops::r_pow(a, b); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_pow(a, b); else return ops::r_pow(a, b); }
 template<typename T> T f3_polar(const T& a, const T& b)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_polar(a, b); else return ops::r_polar(a, b); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_polar(a, b); else return ops::r_polar(a, b); }
 
 // log2/log10 are log(x) * constant for both real and complex.
 template<typename T> T f3_log2 (const T& x) { return f3_log(x) * (T)ops::kLog2Inv; }
 template<typename T> T f3_log10(const T& x) { return f3_log(x) * (T)ops::kLog10Inv; }
 // exp2 = pow(2, x) for reals; polar form for complex.
 template<typename T> T f3_exp2(const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::c_exp2(x); else return ops::r_exp2(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::c_exp2(x); else return ops::r_exp2(x); }
 
 template<typename T> bool f3_truth(const T& x)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::cTruth(x); else return ops::rTruth(x); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::cTruth(x); else return ops::rTruth(x); }
 template<typename T> bool f3_eq(const T& a, const T& b)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::cEqual(a, b); else return ops::rEqual(a, b); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::cEqual(a, b); else return ops::rEqual(a, b); }
 template<typename T> bool f3_ne(const T& a, const T& b)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::cNEqual(a, b); else return ops::rNEqual(a, b); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::cNEqual(a, b); else return ops::rNEqual(a, b); }
 template<typename T> bool f3_lt(const T& a, const T& b)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::cLess(a, b); else return ops::rLess(a, b); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::cLess(a, b); else return ops::rLess(a, b); }
 template<typename T> bool f3_le(const T& a, const T& b)
-{ if constexpr (Fp3IsComplex<T>::value) return ops::cLessOrEq(a, b); else return ops::rLessOrEq(a, b); }
+{ if constexpr (MmpIsComplex<T>::value) return ops::cLessOrEq(a, b); else return ops::rLessOrEq(a, b); }
 
-} // namespace fp3
+} // namespace mmp
 
-#endif // FP3_OPS_H
+#endif // MMP_OPS_H

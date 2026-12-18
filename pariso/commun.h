@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2025 by Abderrahman Taha                                *
+ *   Copyright (C) 2027 by Abderrahman Taha                                *
  *                                                                         *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
@@ -20,7 +20,7 @@
 #ifndef COMMUN_H
 #define COMMUN_H
 
-#include "../fparser3/fp3_bridge.h"
+#include "../mathmodparser/mmp_bridge.h"
 #include <qthread.h>
 #include <tgmath.h>
 #include <QElapsedTimer>
@@ -67,7 +67,7 @@ double Mandelbulb(const double*);
 struct InternalFuncDefinition
 {
     std::string name;
-    fp3::Parser<double>::FunctionPtr ptr;
+    mmp::Parser<double>::FunctionPtr ptr;
     uint param;
 };
 
@@ -218,7 +218,7 @@ struct ErrorMessage
 };
 
 // Any modification to this enum must be translated to the matching
-// enums in fparser3/fp3.h (fp3::ParseErrorType / fp3::EvalErrorType)
+// enums in mathmodparser/mmp.h (mmp::ParseErrorType / mmp::EvalErrorType)
 enum EvalErrorType
 {
     EVAL_ERROR = 0,

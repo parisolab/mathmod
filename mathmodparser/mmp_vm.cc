@@ -1,12 +1,31 @@
+/***************************************************************************
+ *   Copyright (C) 2027 by Abderrahman Taha                                *
+ *                                                                         *
+ *                                                                         *
+ *   This program is free software; you can redistribute it and/or modify  *
+ *   it under the terms of the GNU General Public License as published by  *
+ *   the Free Software Foundation; either version 2 of the License, or     *
+ *   (at your option) any later version.                                   *
+ *                                                                         *
+ *   This program is distributed in the hope that it will be useful,       *
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
+ *   GNU General Public License for more details.                          *
+ *                                                                         *
+ *   You should have received a copy of the GNU General Public License     *
+ *   along with this program; if not, write to the                         *
+ *   Free Software Foundation, Inc.,                                       *
+ *   51 Franklin Street, Fifth Floor,Boston, MA 02110-1301 USA             *
+ ***************************************************************************/
 /***************************************************************************\
-|*  fparser3 — the virtual machine + compatibility facade.                  *|
+|*  mathmodparser — the virtual machine + compatibility facade.                  *|
 |*                                                                         *|
 |*  ONE executor evaluates scalars (a batch of one column) and batches.    *|
 |*                                                                         *|
 |*  Batch divergence: when a batched if() is not uniform across columns,   *|
 |*  the columns are PARTITIONED into the two branch groups; each group      *|
 |*  runs its branch to the end of the enclosing program scope as one        *|
-|*  vectorized sub-batch (recursive call of fp3Execute) and the results     *|
+|*  vectorized sub-batch (recursive call of mmpExecute) and the results     *|
 |*  are merged back per column. The column groups are disjoint, so the      *|
 |*  total work of a divergent region stays linear in (columns x program     *|
 |*  depth) — no exponential blowup — and there is no peel/resume/snapshot  *|
@@ -19,22 +38,22 @@
 |*  views (identity vcols) while acols passes through untouched.            *|
 \***************************************************************************/
 
-#include "fp3_internal.h"
+#include "mmp_internal.h"
 
 #include <cstring>
-#ifdef FP3_DEBUG
+#ifdef MMP_DEBUG
 #include <sstream>
 #endif
 #include <deque>
 #include <set>
 
-namespace fp3 {
+namespace mmp {
 
-#ifdef FP3_COUNT_INSTR
+#ifdef MMP_COUNT_INSTR
 // Instrumented builds only: executed-instruction counter (profiling).
-static thread_local unsigned long long t_fp3Instr = 0;
-void fp3InstrCountReset() { t_fp3Instr = 0; }
-unsigned long long fp3InstrCount() { return t_fp3Instr; }
+static thread_local unsigned long long t_mmpInstr = 0;
+void mmpInstrCountReset() { t_mmpInstr = 0; }
+unsigned long long mmpInstrCount() { return t_mmpInstr; }
 #endif
 
 // ---------------------------------------------------------------------------
@@ -65,7 +84,7 @@ const char* const kParseErrorMessage[] =
 // cache-warm across calls — reset() reuses them).
 // ---------------------------------------------------------------------------
 template<typename T>
-struct Fp3Arena
+struct MmpArena
 {
     std::deque<T*> smalls;
     std::deque<std::pair<T*, size_t> > bigs;
@@ -73,8 +92,8 @@ struct Fp3Arena
     T* cur;
     size_t curLeft;
 
-    Fp3Arena() : si(0), cur(nullptr), curLeft(0) {}
-    ~Fp3Arena()
+    MmpArena() : si(0), cur(nullptr), curLeft(0) {}
+    ~MmpArena()
     {
         for (T* c : smalls) delete[] c;
         for (auto& b : bigs) delete[] b.first;
@@ -129,12 +148,12 @@ struct Fp3Arena
 // Compile-time operand-stack depth (buffer sizing for the runs).
 // ---------------------------------------------------------------------------
 template<typename T>
-unsigned fp3ComputeMaxDepth(const Fp3Program<T>& prog)
+unsigned mmpComputeMaxDepth(const MmpProgram<T>& prog)
 {
     unsigned depth = 0, maxD = 1;
     for (size_t i = 0; i < prog.code.size(); ++i)
     {
-        const Fp3Instr& in = prog.code[i];
+        const MmpInstr& in = prog.code[i];
         switch (in.op)
         {
         case I_LIT: case I_VAR: case I_INL: case I_DUP:
@@ -166,7 +185,7 @@ unsigned fp3ComputeMaxDepth(const Fp3Program<T>& prog)
 // The run context.
 // ---------------------------------------------------------------------------
 template<typename T>
-struct Fp3Run
+struct MmpRun
 {
     ParserData<T>* d;
     std::vector<T>* slots;
@@ -179,16 +198,16 @@ struct Fp3Run
 };
 
 // Identity column-map check (one pass per run, on entry).
-static bool fp3IsIdentity(const std::vector<unsigned>& v, unsigned n)
+static bool mmpIsIdentity(const std::vector<unsigned>& v, unsigned n)
 {
     for (unsigned k = 0; k < n; ++k) if (v[k] != k) return false;
     return true;
 }
 
 template<typename T>
-static bool fp3SlotBadAddr(const T& addr, unsigned slotCount)
+static bool mmpSlotBadAddr(const T& addr, unsigned slotCount)
 {
-    if constexpr (Fp3IsComplex<T>::value)
+    if constexpr (MmpIsComplex<T>::value)
     {
         const std::complex<double> z(0.0);
         const std::complex<double> n((double)slotCount);
@@ -202,32 +221,32 @@ static bool fp3SlotBadAddr(const T& addr, unsigned slotCount)
 }
 
 template<typename T>
-static size_t fp3SlotSubscript(const T& addr)
+static size_t mmpSlotSubscript(const T& addr)
 {
-    if constexpr (Fp3IsComplex<T>::value)
+    if constexpr (MmpIsComplex<T>::value)
         return (size_t)std::abs(addr);     // slots addressed by |addr|
     else
         return (size_t)addr;               // bounds already ensure >= 0
 }
 
-// Forward declarations. fp3ExecuteBody is the single executor, templated
+// Forward declarations. mmpExecuteBody is the single executor, templated
 // on the single-column (scalar) case: with Single=true the column count
 // is the compile-time constant 1, so every column loop compiles to
 // straight-line code and the row pointer arithmetic strength-reduces —
 // one source, two instantiations, still ONE execution path.
 template<typename T, bool Single>
-T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
+T* mmpExecuteBody(MmpRun<T>& R, const MmpProgram<T>* prog,
                   const T* vars, unsigned vStride,
                   std::vector<unsigned>& vcols, std::vector<unsigned>& acols,
                   T* regs, unsigned ip0, int startSP, T* preStack,
-                  unsigned& outSP, Fp3Arena<T>& arena);
+                  unsigned& outSP, MmpArena<T>& arena);
 
 template<typename T>
-T* fp3Execute(Fp3Run<T>& R, const Fp3Program<T>* prog,
+T* mmpExecute(MmpRun<T>& R, const MmpProgram<T>* prog,
               const T* vars, unsigned vStride,
               std::vector<unsigned>& vcols, std::vector<unsigned>& acols,
               T* regs, unsigned ip0, int startSP, T* preStack,
-              unsigned& outSP, Fp3Arena<T>& arena);
+              unsigned& outSP, MmpArena<T>& arena);
 
 // ---------------------------------------------------------------------------
 // The virtual machine.
@@ -240,20 +259,20 @@ T* fp3Execute(Fp3Run<T>& R, const Fp3Program<T>* prog,
 // 0..SP); on error returns nullptr with R.err/R.errRet set.
 // ---------------------------------------------------------------------------
 template<typename T, bool Single>
-T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
+T* mmpExecuteBody(MmpRun<T>& R, const MmpProgram<T>* prog,
                   const T* vars, unsigned vStride,
                   std::vector<unsigned>& vcols, std::vector<unsigned>& acols,
                   T* regs, unsigned ip0, int startSP, T* preStack,
-                  unsigned& outSP, Fp3Arena<T>& arena)
+                  unsigned& outSP, MmpArena<T>& arena)
 {
-    const Fp3Instr* code = prog->code.data();
+    const MmpInstr* code = prog->code.data();
     const unsigned codeSize = (unsigned)prog->code.size();
     // Single: the compile-time constant 1 folds every column loop below
     // into straight-line code (the scalar fast path).
     const unsigned n = Single ? 1u : (unsigned)vcols.size();
     // Identity column maps allow contiguous (vectorizable) variable
     // loads; computed once per run.
-    const bool vIdent = !Single && fp3IsIdentity(vcols, n);
+    const bool vIdent = !Single && mmpIsIdentity(vcols, n);
     const unsigned maxRows = prog->maxDepth;
     const unsigned nInline = (unsigned)R.d->inlineVarNames.size();
 
@@ -267,11 +286,11 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
 
     while (IP < codeSize)
     {
-#ifdef FP3_COUNT_INSTR
-        ++t_fp3Instr;
+#ifdef MMP_COUNT_INSTR
+        ++t_mmpInstr;
 #endif
-        const Fp3Instr in = code[IP++];
-#ifdef FP3_BOUNDS
+        const MmpInstr in = code[IP++];
+#ifdef MMP_BOUNDS
         if ((unsigned)(SP + 1) > maxRows)
         {
             fprintf(stderr, "[OVF ip=%u op=%u arg=%u SP=%d maxRows=%u n=%u "
@@ -375,7 +394,7 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
         {
             T* a = top - n;
             for (unsigned k = 0; k < n; ++k)
-                if (fp3PowDomainError(a[k], top[k]))
+                if (mmpPowDomainError(a[k], top[k]))
                 { R.err = EXP_FUNCT_ERROR; R.errRet = (T)0; goto done; }
             for (unsigned k = 0; k < n; ++k) a[k] = f3_pow(a[k], top[k]);
             --SP;
@@ -385,9 +404,9 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
         case I_POWT:
         {
             double nv;
-            if constexpr (Fp3IsComplex<T>::value) nv = prog->lits[in.arg].real();
+            if constexpr (MmpIsComplex<T>::value) nv = prog->lits[in.arg].real();
             else                                  nv = (double)prog->lits[in.arg];
-            if constexpr (Fp3IsComplex<T>::value)
+            if constexpr (MmpIsComplex<T>::value)
             {
                 // The complex rewrite path runs the log UNCHECKED (the
                 // language semantics: 0^0.5 evaluates to (0,0), no error).
@@ -529,11 +548,11 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
 
             T* resT = nullptr; T* resF = nullptr;
             unsigned spT = 0, spF = 0;
-            resT = fp3Execute(R, prog, vars, vStride, vT, aT, regT,
+            resT = mmpExecute(R, prog, vars, vStride, vT, aT, regT,
                               IP /* fall-through: the then branch */,
                               (int)SP - 1, stkT, spT, arena);
             if (!resT) goto done;
-            resF = fp3Execute(R, prog, vars, vStride, vF, aF, regF,
+            resF = mmpExecute(R, prog, vars, vStride, vF, aF, regF,
                               in.arg /* else branch */,
                               (int)SP - 1, stkF, spF, arena);
             if (!resF) goto done;
@@ -571,7 +590,7 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
             {
             // --- domain-checked unary ---
             case B_SQRT:
-                if constexpr (!Fp3IsComplex<T>::value)
+                if constexpr (!MmpIsComplex<T>::value)
                 {
                     for (unsigned k = 0; k < n; ++k)
                         if (top[k] < 0.0)
@@ -580,7 +599,7 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
                 for (unsigned k = 0; k < n; ++k) top[k] = f3_sqrt(top[k]);
                 break;
             case B_LOG: case B_LOG2: case B_LOG10:
-                if constexpr (Fp3IsComplex<T>::value)
+                if constexpr (MmpIsComplex<T>::value)
                 {
                     for (unsigned k = 0; k < n; ++k)
                         if (top[k] == std::complex<double>(0.0))
@@ -598,7 +617,7 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
                                              : f3_log10(top[k]);
                 break;
             case B_ACOS: case B_ASIN:
-                if constexpr (!Fp3IsComplex<T>::value)
+                if constexpr (!MmpIsComplex<T>::value)
                 {
                     for (unsigned k = 0; k < n; ++k)
                         if (top[k] < -1.0 || top[k] > 1.0)
@@ -609,7 +628,7 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
                     top[k] = (id == B_ACOS) ? f3_acos(top[k]) : f3_asin(top[k]);
                 break;
             case B_ATANH:
-                if constexpr (Fp3IsComplex<T>::value)
+                if constexpr (MmpIsComplex<T>::value)
                 {
                     for (unsigned k = 0; k < n; ++k)
                         if (top[k] == std::complex<double>(-1.0)
@@ -732,15 +751,15 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
             for (unsigned k = 0; k < n; ++k)
             {
                 T stt;
-                if constexpr (Fp3IsComplex<T>::value)
+                if constexpr (MmpIsComplex<T>::value)
                     stt = (T)((double)in.arg) * (T)(double)R.slotStride
                         + (T)((double)R.slotOffset + (double)acols[k]);
                 else
                     stt = (T)((double)in.arg * (double)R.slotStride
                               + (double)R.slotOffset + (double)acols[k]);
-                if (fp3SlotBadAddr(stt, R.slotCount))
+                if (mmpSlotBadAddr(stt, R.slotCount))
                 { R.err = VAR_OVERFLOW; R.errRet = (T)7; goto done; }
-                const T sv = slotData[fp3SlotSubscript(stt)];
+                const T sv = slotData[mmpSlotSubscript(stt)];
                 if (in.op == I_GADD)      a[k] = a[k] + sv;
                 else if (in.op == I_GSUB) a[k] = a[k] - sv;
                 else if (in.op == I_GMUL) a[k] = a[k] * sv;
@@ -796,20 +815,20 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
             {
                 // Address in the shared slot layout.
                 T stt;
-                if constexpr (Fp3IsComplex<T>::value)
+                if constexpr (MmpIsComplex<T>::value)
                     stt = idxRow[k] * (T)(double)R.slotStride
                         + (T)((double)R.slotOffset + (double)acols[k]);
                 else
                     stt = (T)((double)idxRow[k] * (double)R.slotStride
                               + (double)R.slotOffset + (double)acols[k]);
-                if (fp3SlotBadAddr(stt, R.slotCount))
+                if (mmpSlotBadAddr(stt, R.slotCount))
                 { R.err = VAR_OVERFLOW; R.errRet = (T)7; goto done; }
-#ifdef FP3_DEBUG
+#ifdef MMP_DEBUG
                 { std::ostringstream os; os << top[k];
                   fprintf(stderr, "[PSH addr=%zu val=%s ip=%u]\n",
-                          fp3SlotSubscript(stt), os.str().c_str(), IP-1); }
+                          mmpSlotSubscript(stt), os.str().c_str(), IP-1); }
 #endif
-                slotData[fp3SlotSubscript(stt)] = top[k];
+                slotData[mmpSlotSubscript(stt)] = top[k];
             }
             for (unsigned k = 0; k < n; ++k) idxRow[k] = (T)1;  // psh -> 1
             --SP;
@@ -820,20 +839,20 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
             for (unsigned k = 0; k < n; ++k)
             {
                 T stt;
-                if constexpr (Fp3IsComplex<T>::value)
+                if constexpr (MmpIsComplex<T>::value)
                     stt = top[k] * (T)(double)R.slotStride
                         + (T)((double)R.slotOffset + (double)acols[k]);
                 else
                     stt = (T)((double)top[k] * (double)R.slotStride
                               + (double)R.slotOffset + (double)acols[k]);
-                if (fp3SlotBadAddr(stt, R.slotCount))
+                if (mmpSlotBadAddr(stt, R.slotCount))
                 { R.err = VAR_OVERFLOW; R.errRet = (T)7; goto done; }
-#ifdef FP3_DEBUG
-                { std::ostringstream os; os << slotData[fp3SlotSubscript(stt)];
+#ifdef MMP_DEBUG
+                { std::ostringstream os; os << slotData[mmpSlotSubscript(stt)];
                   fprintf(stderr, "[GET addr=%zu val=%s ip=%u]\n",
-                          fp3SlotSubscript(stt), os.str().c_str(), IP-1); }
+                          mmpSlotSubscript(stt), os.str().c_str(), IP-1); }
 #endif
-                top[k] = slotData[fp3SlotSubscript(stt)];
+                top[k] = slotData[mmpSlotSubscript(stt)];
             }
             break;
 
@@ -858,7 +877,7 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
             for (unsigned k = 0; k < n; ++k) idV[k] = k;
             T* regs2 = arena.allocZeroed((size_t)nInline * n);
             unsigned rsp = 0;
-            T* res = fp3Execute(R, prog, args, n, idV, acols, regs2,
+            T* res = mmpExecute(R, prog, args, n, idV, acols, regs2,
                                 0, -1, static_cast<T*>(nullptr), rsp, arena);
             if (!res) goto done;      // abort with the propagated code
             // The N argument rows collapse into the call result; the
@@ -877,7 +896,7 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
             const unsigned P   = in.arg >> 16;   // ACTUAL argument count
             ParserData<T>& sub = *R.d->subFuncs[idx].data;
             const unsigned subV = R.d->subFuncs[idx].params; // full param list
-#ifdef FP3_DEBUG
+#ifdef MMP_DEBUG
             fprintf(stderr, "[PCALL idx=%u P=%u/%u n=%u SP=%d]\n",
                     idx, P, subV, n, SP);
 #endif
@@ -915,7 +934,7 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
             for (unsigned k = 0; k < n; ++k) idV[k] = k;
             const unsigned nIn2 = (unsigned)sub.inlineVarNames.size();
             T* regs2 = arena.allocZeroed((size_t)nIn2 * n);
-            Fp3Run<T> R2;
+            MmpRun<T> R2;
             R2.d = &sub;
             R2.slots = sub.slots();
             R2.slotCount = (unsigned)R2.slots->size();
@@ -923,14 +942,14 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
             R2.slotOffset = R.slotOffset;
             R2.tolerant = R.tolerant;
             R2.err = 0; R2.errRet = (T)6;
-            const Fp3Program<T>* subProg = &sub.program;
+            const MmpProgram<T>* subProg = &sub.program;
             unsigned rsp = 0;
-            T* res = fp3Execute(R2, subProg, args, n, idV, acols, regs2,
+            T* res = mmpExecute(R2, subProg, args, n, idV, acols, regs2,
                                 0, -1, static_cast<T*>(nullptr), rsp, arena);
             if (R2.err)
             { R.err = R2.err; R.errRet = R2.errRet; goto done; }
             sub.evalErrorType = EVAL_NO_ERROR;
-#ifdef FP3_DEBUG
+#ifdef MMP_DEBUG
             { std::ostringstream os; os << res[(size_t)rsp * n];
               fprintf(stderr, "[PCALL rsp=%u top=%s SP=%d]\n", rsp,
                     os.str().c_str(), SP); }
@@ -978,7 +997,7 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
             const bool isRaw     = ((in.arg >> 25) & 1u) != 0;
             T* hRow = stack + (size_t)SP * n;
 
-#ifdef FP3_DEBUG
+#ifdef MMP_DEBUG
             fprintf(stderr, "[DERIV idx=%u k=%u hasH=%u raw=%u n=%u]\n",
                     idx, k, hasH, isRaw, n);
 #endif
@@ -1061,7 +1080,7 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
             T* regs3 = arena.allocZeroed((size_t)nIn3 * n);
             T* regs4 = arena.allocZeroed((size_t)nIn3 * n);
 
-            Fp3Run<T> R2;
+            MmpRun<T> R2;
             R2.d = &sub;
             R2.slots = sub.slots();
             R2.slotCount = (unsigned)R2.slots->size();
@@ -1070,7 +1089,7 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
             R2.tolerant = R.tolerant;
             R2.err = 0; R2.errRet = (T)6;
             unsigned rsp = 0;
-            T* resP = fp3Execute(R2, &sub.program, argsP, n, idV, acols, regs3,
+            T* resP = mmpExecute(R2, &sub.program, argsP, n, idV, acols, regs3,
                                  0, -1, static_cast<T*>(nullptr), rsp, arena);
             if (!resP || R2.err)
             {
@@ -1079,7 +1098,7 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
                 goto done;
             }
 
-            Fp3Run<T> R3;
+            MmpRun<T> R3;
             R3.d = &sub;
             R3.slots = sub.slots();
             R3.slotCount = (unsigned)R3.slots->size();
@@ -1088,7 +1107,7 @@ T* fp3ExecuteBody(Fp3Run<T>& R, const Fp3Program<T>* prog,
             R3.tolerant = R.tolerant;
             R3.err = 0; R3.errRet = (T)6;
             unsigned rsp3 = 0;
-            T* resM = fp3Execute(R3, &sub.program, argsM, n, idV, acols, regs4,
+            T* resM = mmpExecute(R3, &sub.program, argsM, n, idV, acols, regs4,
                                  0, -1, static_cast<T*>(nullptr), rsp3, arena);
             if (!resM || R3.err)
             {
@@ -1118,17 +1137,17 @@ done:
 }
 
 template<typename T>
-T* fp3Execute(Fp3Run<T>& R, const Fp3Program<T>* prog,
+T* mmpExecute(MmpRun<T>& R, const MmpProgram<T>* prog,
               const T* vars, unsigned vStride,
               std::vector<unsigned>& vcols, std::vector<unsigned>& acols,
               T* regs, unsigned ip0, int startSP, T* preStack,
-              unsigned& outSP, Fp3Arena<T>& arena)
+              unsigned& outSP, MmpArena<T>& arena)
 {
     if (vcols.size() == 1)
-        return fp3ExecuteBody<T, true >(R, prog, vars, vStride, vcols,
+        return mmpExecuteBody<T, true >(R, prog, vars, vStride, vcols,
                                        acols, regs, ip0, startSP, preStack,
                                        outSP, arena);
-    return fp3ExecuteBody<T, false>(R, prog, vars, vStride, vcols,
+    return mmpExecuteBody<T, false>(R, prog, vars, vStride, vcols,
                                     acols, regs, ip0, startSP, preStack,
                                     outSP, arena);
 }
@@ -1137,7 +1156,7 @@ T* fp3Execute(Fp3Run<T>& R, const Fp3Program<T>* prog,
 // ParseVariables: the variable-list parser.
 // ---------------------------------------------------------------------------
 template<typename T>
-bool fp3ParseVariables(ParserData<T>& d, const std::string& vars)
+bool mmpParseVariables(ParserData<T>& d, const std::string& vars)
 {
     d.varNames.clear();
     const char* beginPtr = vars.c_str();
@@ -1167,7 +1186,7 @@ bool fp3ParseVariables(ParserData<T>& d, const std::string& vars)
 
 // Does `from` transitively link to `target`? (recursion guard)
 template<typename T>
-static bool fp3LinksBack(const ParserData<T>* from,
+static bool mmpLinksBack(const ParserData<T>* from,
                          const ParserData<T>* target,
                          std::set<const ParserData<T>* >& seen)
 {
@@ -1175,7 +1194,7 @@ static bool fp3LinksBack(const ParserData<T>* from,
     {
         if (s.data == target) return true;
         if (seen.insert(s.data).second
-            && fp3LinksBack(s.data, target, seen))
+            && mmpLinksBack(s.data, target, seen))
             return true;
     }
     return false;
@@ -1185,7 +1204,7 @@ static bool fp3LinksBack(const ParserData<T>* from,
 // Facade: Parser<T>.
 // ---------------------------------------------------------------------------
 template<typename T>
-static void fp3CopyData(const ParserData<T>& s, ParserData<T>& t)
+static void mmpCopyData(const ParserData<T>& s, ParserData<T>& t)
 {
     t.parseErrorType = s.parseErrorType;
     t.evalErrorType  = s.evalErrorType;
@@ -1220,7 +1239,7 @@ Parser<T>& Parser<T>::operator=(const Parser<T>& other)
     if (this != &other)
     {
         std::shared_ptr<ParserData<T> > nd(new ParserData<T>());
-        fp3CopyData(*other.m, *nd);
+        mmpCopyData(*other.m, *nd);
         m = nd;
     }
     return *this;
@@ -1235,7 +1254,7 @@ void Parser<T>::detach()
     if (m && m.use_count() > 1)
     {
         std::shared_ptr<ParserData<T> > nd(new ParserData<T>());
-        fp3CopyData(*m, *nd);
+        mmpCopyData(*m, *nd);
         m = nd;
     }
 }
@@ -1244,7 +1263,7 @@ template<typename T>
 void Parser<T>::ForceDeepCopy()
 {
     std::shared_ptr<ParserData<T> > nd(new ParserData<T>());
-    fp3CopyData(*m, *nd);
+    mmpCopyData(*m, *nd);
     m = nd;
 }
 
@@ -1253,7 +1272,7 @@ int Parser<T>::Parse(const char* function, const std::string& vars,
                      bool useDegrees)
 {
     detach();
-    if (!fp3ParseVariables(*m, vars))
+    if (!mmpParseVariables(*m, vars))
     {
         m->parseErrorType = INVALID_VARS;
         return (int)std::strlen(function);
@@ -1271,15 +1290,15 @@ int Parser<T>::Parse(const char* function, const std::string& vars,
             return (int)(m->errorLocation - function);
         return -1;   // defensive path (unreachable in practice)
     }
-    m->program.maxDepth = fp3ComputeMaxDepth(m->program);
-#ifdef FP3_DEBUG
+    m->program.maxDepth = mmpComputeMaxDepth(m->program);
+#ifdef MMP_DEBUG
     for (auto& s : m->subFuncs)
     {
         fprintf(stderr, "[SUBPROG %s size=%zu depth=%u]\n", s.name.c_str(),
                 s.data->program.code.size(), s.data->program.maxDepth);
         for (size_t k = 0; k < s.data->program.code.size(); ++k)
         {
-            const Fp3Instr& in = s.data->program.code[k];
+            const MmpInstr& in = s.data->program.code[k];
             fprintf(stderr, "  %zu: op=%u arg=%u\n", k, in.op, in.arg);
         }
     }
@@ -1292,7 +1311,7 @@ int Parser<T>::Parse(const char* function, const std::string& vars,
         fprintf(stderr, "[PROG depth=%u]\n", m->program.maxDepth);
         for (size_t k = 0; k < m->program.code.size(); ++k)
         {
-            const Fp3Instr& in = m->program.code[k];
+            const MmpInstr& in = m->program.code[k];
             unsigned op = in.op;
             const char* nm = (op <= 46) ? opNames[op] : "?";
             if (op == I_UN || op == I_BIN)
@@ -1322,7 +1341,7 @@ int Parser<T>::Parse(const std::string& function, const std::string& vars,
 // (cm[v*nb + e]). vStride==1: point-major input (Vars[e*Nbvar+v]);
 // vStride>1: already column-major (copy with the internal stride).
 template<typename T>
-static void fp3NormalizeVars(const T* Vars, unsigned Nbvar, unsigned NbStack,
+static void mmpNormalizeVars(const T* Vars, unsigned Nbvar, unsigned NbStack,
                              unsigned vStride, std::vector<T>& cm)
 {
     cm.assign((size_t)Nbvar * NbStack, T());
@@ -1341,7 +1360,7 @@ T Parser<T>::Eval(const T* vars)
 {
     if (m->parseErrorType != FP_NO_ERROR) return T(0);
 
-    Fp3Run<T> R;
+    MmpRun<T> R;
     R.d = m.get();
     R.slots = m->slots();
     R.slotCount = (unsigned)R.slots->size();
@@ -1359,10 +1378,10 @@ T Parser<T>::Eval(const T* vars)
     static thread_local std::vector<T> scRegs;
     scRegs.resize((size_t)m->inlineVarNames.size());
 
-    thread_local Fp3Arena<T> tlsArena;
+    thread_local MmpArena<T> tlsArena;
     tlsArena.reset();
     unsigned rsp = 0;
-    T* res = fp3Execute(R, &m->program, vars, 1, scVcol, scAcol,
+    T* res = mmpExecute(R, &m->program, vars, 1, scVcol, scAcol,
                         scRegs.data(), 0, -1, static_cast<T*>(nullptr), rsp,
                         tlsArena);
     if (R.err)
@@ -1381,7 +1400,7 @@ template<typename T>
 std::complex<double> Parser<T>::EvalC(const std::complex<double>* vars)
 {
     if (m->parseErrorType != FP_NO_ERROR) return std::complex<double>(0.0);
-    if constexpr (Fp3IsComplex<T>::value)
+    if constexpr (MmpIsComplex<T>::value)
     {
         return Eval(vars);
     }
@@ -1412,7 +1431,7 @@ void Parser<T>::SetSharedStackSave(std::vector<T>* slots)
 template<typename T>
 bool Parser<T>::AddConstant(const std::string& name, T value)
 {
-    if (!fp3NameIsIdent(name)) return false;
+    if (!mmpNameIsIdent(name)) return false;
     detach();
     if (m->findVar(name) >= 0) return false;
     if (m->findUnit(name) || m->findRawFunc(name) >= 0
@@ -1426,7 +1445,7 @@ bool Parser<T>::AddConstant(const std::string& name, T value)
 template<typename T>
 bool Parser<T>::AddUnit(const std::string& name, T value)
 {
-    if (!fp3NameIsIdent(name)) return false;
+    if (!mmpNameIsIdent(name)) return false;
     detach();
     if (m->findVar(name) >= 0) return false;
     if (m->findConst(name) || m->findRawFunc(name) >= 0
@@ -1441,7 +1460,7 @@ template<typename T>
 bool Parser<T>::AddFunction(const std::string& name, FunctionPtr fn,
                             unsigned params)
 {
-    if (!fp3NameIsIdent(name)) return false;
+    if (!mmpNameIsIdent(name)) return false;
     detach();
     if (m->findVar(name) >= 0) return false;
     if (m->findConst(name) || m->findUnit(name)
@@ -1456,10 +1475,10 @@ bool Parser<T>::AddFunction(const std::string& name, FunctionPtr fn,
 template<typename T>
 bool Parser<T>::AddFunction(const std::string& name, Parser<T>& subParser)
 {
-    if (!fp3NameIsIdent(name)) return false;
+    if (!mmpNameIsIdent(name)) return false;
     if (subParser.m == m) return false;                 // direct self-link
     std::set<const ParserData<T>* > seen;
-    if (fp3LinksBack(subParser.m.get(), m.get(), seen)) return false;
+    if (mmpLinksBack(subParser.m.get(), m.get(), seen)) return false;
     detach();
     if (m->findVar(name) >= 0) return false;
     if (m->findConst(name) || m->findUnit(name)
@@ -1495,14 +1514,14 @@ int Parser<T>::EvalError() const
 template<typename T>
 T Parser<T>::epsilon()
 {
-    if constexpr (Fp3IsComplex<T>::value) return (T)ops::epsilonC();
+    if constexpr (MmpIsComplex<T>::value) return (T)ops::epsilonC();
     else                                  return ops::epsilonD();
 }
 
 template<typename T>
 void Parser<T>::setEpsilon(T value)
 {
-    if constexpr (Fp3IsComplex<T>::value) ops::epsilonC() = value;
+    if constexpr (MmpIsComplex<T>::value) ops::epsilonC() = value;
     else                                  ops::epsilonD() = (double)value;
 }
 
@@ -1515,13 +1534,13 @@ unsigned Parser<T>::variablesAmount() const
 // ---- batched evaluation ----------------------------------------------------
 
 template<typename T>
-static T fp3RunBatch(ParserData<T>& d, const T* Vars, unsigned Nbvar,
+static T mmpRunBatch(ParserData<T>& d, const T* Vars, unsigned Nbvar,
                      T* results, unsigned NbStack, unsigned vStride,
                      unsigned slotStride, unsigned slotOffset, bool tolerant)
 {
     if (d.parseErrorType != FP_NO_ERROR || NbStack == 0) return T(0);
 
-    Fp3Run<T> R;
+    MmpRun<T> R;
     R.d = &d;
     R.slots = d.slots();
     R.slotCount = (unsigned)R.slots->size();
@@ -1533,19 +1552,19 @@ static T fp3RunBatch(ParserData<T>& d, const T* Vars, unsigned Nbvar,
     // Persistent buffers: no per-call heap traffic after warm-up.
     static thread_local std::vector<T> bCm;
     bCm.resize((size_t)Nbvar * NbStack);
-    fp3NormalizeVars(Vars, Nbvar, NbStack, vStride, bCm);
+    mmpNormalizeVars(Vars, Nbvar, NbStack, vStride, bCm);
     static thread_local std::vector<unsigned> bVcol, bAcol;
     bVcol.resize(NbStack);
     bAcol.resize(NbStack);
     for (unsigned e = 0; e < NbStack; ++e) { bVcol[e] = e; bAcol[e] = e; }
 
-    thread_local Fp3Arena<T> tlsArena;
+    thread_local MmpArena<T> tlsArena;
     tlsArena.reset();
     static thread_local std::vector<T> bRegs;
     bRegs.resize((size_t)d.inlineVarNames.size() * NbStack);
 
     unsigned rsp = 0;
-    T* res = fp3Execute(R, &d.program, bCm.data(), NbStack, bVcol, bAcol,
+    T* res = mmpExecute(R, &d.program, bCm.data(), NbStack, bVcol, bAcol,
                         bRegs.data(), 0, -1, static_cast<T*>(nullptr), rsp,
                         tlsArena);
     if (R.err)
@@ -1565,7 +1584,7 @@ T Parser<T>::Eval2(const T* Vars, unsigned Nbvar, T* results, unsigned NbStack,
                    unsigned slotStride, unsigned slotOffset)
 {
     (void)position;   // SP entry point; -1 in all app usage
-    return fp3RunBatch(*m, Vars, Nbvar, results, NbStack, vStride,
+    return mmpRunBatch(*m, Vars, Nbvar, results, NbStack, vStride,
                        slotStride, slotOffset, false);
 }
 
@@ -1575,7 +1594,7 @@ T Parser<T>::Eval4(const T* Vars, unsigned Nbvar, T* results, unsigned NbStack,
                    unsigned slotStride, unsigned slotOffset)
 {
     (void)position;
-    return fp3RunBatch(*m, Vars, Nbvar, results, NbStack, vStride,
+    return mmpRunBatch(*m, Vars, Nbvar, results, NbStack, vStride,
                        slotStride, slotOffset, true);
 }
 
@@ -1585,4 +1604,4 @@ T Parser<T>::Eval4(const T* Vars, unsigned Nbvar, T* results, unsigned NbStack,
 template class Parser<double>;
 template class Parser<std::complex<double> >;
 
-} // namespace fp3
+} // namespace mmp

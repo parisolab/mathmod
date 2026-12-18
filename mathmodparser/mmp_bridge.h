@@ -1,28 +1,47 @@
-#ifndef FP3_BRIDGE_H
-#define FP3_BRIDGE_H
+/***************************************************************************
+ *   Copyright (C) 2027 by Abderrahman Taha                                *
+ *                                                                         *
+ *                                                                         *
+ *   This program is free software; you can redistribute it and/or modify  *
+ *   it under the terms of the GNU General Public License as published by  *
+ *   the Free Software Foundation; either version 2 of the License, or     *
+ *   (at your option) any later version.                                   *
+ *                                                                         *
+ *   This program is distributed in the hope that it will be useful,       *
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
+ *   GNU General Public License for more details.                          *
+ *                                                                         *
+ *   You should have received a copy of the GNU General Public License     *
+ *   along with this program; if not, write to the                         *
+ *   Free Software Foundation, Inc.,                                       *
+ *   51 Franklin Street, Fifth Floor,Boston, MA 02110-1301 USA             *
+ ***************************************************************************/
+#ifndef MMP_BRIDGE_H
+#define MMP_BRIDGE_H
 
 // ---------------------------------------------------------------------------
-// MathMod parser wrapper over the fparser3 core (fp3.h).
+// MathMod parser wrapper over the mathmodparser core (mmp.h).
 //
-// fparser3 is THE engine: all mathmod calculations — viewer and ray
+// mathmodparser is THE engine: all mathmod calculations — viewer and ray
 // tracer — run on it. The batch-mode key "Eval2": true selects Eval2()
 // over the default Eval4() at the batched call sites (read where
 // scripts are ingested and where the ray-tracer scene is built).
 //
 // MPParser / MPParserC mirror the parser API subset that MathMod uses,
 // with identical signatures and return types, as thin wrappers around
-// fp3::Parser<double> / fp3::Parser<std::complex<double>>. Parsers
+// mmp::Parser<double> / mmp::Parser<std::complex<double>>. Parsers
 // resolve LAZILY, at first use (Parse/AddConstant/...), so the
 // construction order relative to JSON ingestion does not matter.
 // ---------------------------------------------------------------------------
 
-#include "fp3.h"
+#include "mmp.h"
 
 #include <complex>
 #include <string>
 #include <vector>
 
-namespace fp3switch
+namespace mmpswitch
 {
     // Per-script batch mode: which evaluator the batched call sites use —
     // Eval4 (divergence-tolerant, default) or Eval2 (abort-on-divergence
@@ -43,7 +62,7 @@ namespace fp3switch
 class MPParser
 {
 public:
-    typedef fp3::Parser<double>::FunctionPtr FunctionPtr;
+    typedef mmp::Parser<double>::FunctionPtr FunctionPtr;
 
     MPParser()
         : mResolved(false), mF3(nullptr) {}
@@ -110,7 +129,7 @@ public:
     double EvalBatch(const double* Vars, unsigned Nbvar, double* results,
                      unsigned NbStack, int position = -1, unsigned vStride = 1,
                      unsigned slotStride = 0, unsigned slotOffset = 0)
-    { return fp3switch::useEval2()
+    { return mmpswitch::useEval2()
                ? Eval2(Vars, Nbvar, results, NbStack, position, vStride,
                        slotStride, slotOffset)
                : Eval4(Vars, Nbvar, results, NbStack, position, vStride,
@@ -125,7 +144,7 @@ public:
     int EvalError() const
     { resolve(); return mF3->EvalError(); }
 
-    fp3::ParseErrorType GetParseErrorType() const
+    mmp::ParseErrorType GetParseErrorType() const
     { resolve(); return mF3->GetParseErrorType(); }
 
     const char* ErrorMsg() const
@@ -136,7 +155,7 @@ private:
     {
         if (!mResolved)
         {
-            mF3 = new fp3::Parser<double>();
+            mF3 = new mmp::Parser<double>();
             mResolved = true;
         }
     }
@@ -149,11 +168,11 @@ private:
 
     void copyFrom(const MPParser& o) const
     {
-        mF3 = new fp3::Parser<double>(*o.mF3);
+        mF3 = new mmp::Parser<double>(*o.mF3);
     }
 
     mutable bool mResolved;
-    mutable fp3::Parser<double>* mF3;
+    mutable mmp::Parser<double>* mF3;
 };
 
 // ---------------------------------------------------------------------------
@@ -163,7 +182,7 @@ class MPParserC
 {
 public:
     typedef std::complex<double> Cplx;
-    typedef fp3::Parser<Cplx>::FunctionPtr FunctionPtr;
+    typedef mmp::Parser<Cplx>::FunctionPtr FunctionPtr;
 
     MPParserC()
         : mResolved(false), mF3(nullptr) {}
@@ -231,7 +250,7 @@ public:
     Cplx EvalBatch(const Cplx* Vars, unsigned Nbvar, Cplx* results,
                    unsigned NbStack, int position = -1, unsigned vStride = 1,
                    unsigned slotStride = 0, unsigned slotOffset = 0)
-    { return fp3switch::useEval2()
+    { return mmpswitch::useEval2()
                ? Eval2(Vars, Nbvar, results, NbStack, position, vStride,
                        slotStride, slotOffset)
                : Eval4(Vars, Nbvar, results, NbStack, position, vStride,
@@ -246,7 +265,7 @@ public:
     int EvalError() const
     { resolve(); return mF3->EvalError(); }
 
-    fp3::ParseErrorType GetParseErrorType() const
+    mmp::ParseErrorType GetParseErrorType() const
     { resolve(); return mF3->GetParseErrorType(); }
 
     const char* ErrorMsg() const
@@ -257,7 +276,7 @@ private:
     {
         if (!mResolved)
         {
-            mF3 = new fp3::Parser<Cplx>();
+            mF3 = new mmp::Parser<Cplx>();
             mResolved = true;
         }
     }
@@ -270,11 +289,11 @@ private:
 
     void copyFrom(const MPParserC& o) const
     {
-        mF3 = new fp3::Parser<Cplx>(*o.mF3);
+        mF3 = new mmp::Parser<Cplx>(*o.mF3);
     }
 
     mutable bool mResolved;
-    mutable fp3::Parser<Cplx>* mF3;
+    mutable mmp::Parser<Cplx>* mF3;
 };
 
-#endif // FP3_BRIDGE_H
+#endif // MMP_BRIDGE_H

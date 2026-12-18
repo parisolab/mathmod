@@ -1,5 +1,5 @@
 /***************************************************************************
- *   Copyright (C) 2025 by Abderrahman Taha                                *
+ *   Copyright (C) 2027 by Abderrahman Taha                                *
  *                                                                         *
  *   This program is free software; you can redistribute it and/or modify  *
  *   it under the terms of the GNU General Public License as published by  *
@@ -61,7 +61,7 @@ double evalScalar(const std::string& expr, MasterThread* mt, bool& ok)
     for (size_t k = 0; k < mt->SliderNames.size() && k < mt->SliderValues.size(); ++k)
         p.AddConstant(mt->SliderNames[k], mt->SliderValues[k]);
     p.Parse(expr, "pi");
-    if (p.GetParseErrorType() != fp3::FP_NO_ERROR)
+    if (p.GetParseErrorType() != mmp::FP_NO_ERROR)
         return 0.0;
     double vals[1] = {kPi};
     double v = p.Eval(vals);
@@ -217,7 +217,7 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
     for (uint j = 0; j < mt->FunctSize && j < mt->Functs.size() && j < mt->FunctNames.size(); ++j)
     {
         // Recursive eval() helpers are registered like any other function:
-        // fparser3 implements eval() as a built-in (cEval opcode,
+        // mathmodparser implements eval() as a built-in (cEval opcode,
         // recursive re-run of the owning parser), and each render thread
         // compiles private parser copies, so the recursion is thread-safe.
         if (mt->Functs[j].empty())
@@ -283,8 +283,8 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             if (!ev2) ev2 = modelJson["Param3D_C"].toObject()["Eval2"].toBool();
             if (!ev2) ev2 = modelJson["Param4D"].toObject()["Eval2"].toBool();
             if (!ev2) ev2 = modelJson["Param4D_C"].toObject()["Eval2"].toBool();
-            fp3switch::setBatchMode(ev2 ? fp3switch::BATCH_EVAL2
-                                        : fp3switch::BATCH_EVAL4);
+            mmpswitch::setBatchMode(ev2 ? mmpswitch::BATCH_EVAL2
+                                        : mmpswitch::BATCH_EVAL4);
         }
         for (uint i = 0; i < n && i < imt->ImplicitStructs.size(); ++i)
         {

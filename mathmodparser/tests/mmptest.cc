@@ -1,18 +1,37 @@
+/***************************************************************************
+ *   Copyright (C) 2027 by Abderrahman Taha                                *
+ *                                                                         *
+ *                                                                         *
+ *   This program is free software; you can redistribute it and/or modify  *
+ *   it under the terms of the GNU General Public License as published by  *
+ *   the Free Software Foundation; either version 2 of the License, or     *
+ *   (at your option) any later version.                                   *
+ *                                                                         *
+ *   This program is distributed in the hope that it will be useful,       *
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
+ *   GNU General Public License for more details.                          *
+ *                                                                         *
+ *   You should have received a copy of the GNU General Public License     *
+ *   along with this program; if not, write to the                         *
+ *   Free Software Foundation, Inc.,                                       *
+ *   51 Franklin Street, Fifth Floor,Boston, MA 02110-1301 USA             *
+ ***************************************************************************/
 /***************************************************************************\
-|*  fparser3 test harness.                                                 *|
+|*  mathmodparser test harness.                                                 *|
 |*                                                                         *|
 |*  The parts check SELF-CONSISTENCY (scalar vs batched) plus the golden    *|
 |*  fingerprints of the engine over the model collection:                   *|
-|*   Part A  — expression suite: fp3 scalar vs fp3 Eval4 over samples.      *|
+|*   Part A  — expression suite: mmp scalar vs mmp Eval4 over samples.      *|
 |*   Part A2 — complex suite: same, complex parsers.                        *|
 |*   Part R  — raw C functions (the Import mechanism's built-ins).          *|
-|*   Part M  — collection models: Eval4 batches vs the fp3 SCALAR truth.    *|
-|*   Part Q  — instrumented profile (-DFP3_COUNT_INSTR).                    *|
+|*   Part M  — collection models: Eval4 batches vs the mmp SCALAR truth.    *|
+|*   Part Q  — instrumented profile (-DMMP_COUNT_INSTR).                    *|
 |*   GC/GV   — golden fingerprints over the full collection (regression     *|
 |*             gate: exact-bit hashes of scalar + Eval4 per component).     *|
 \***************************************************************************/
 
-#include "../fp3.h"            // fp3::Parser
+#include "../mmp.h"            // mmp::Parser
 
 #include <cmath>
 #include <cstdio>
@@ -92,8 +111,8 @@ static const char* kRecurMain  = "F(x,y,z,t) + F(x*0.5,y*0.5,z*0.5,0)";
 
 struct ANewParsers
 {
-    fp3::Parser<double> main;
-    fp3::Parser<double> sub;     // used only for recursion cases
+    mmp::Parser<double> main;
+    mmp::Parser<double> sub;     // used only for recursion cases
 };
 
 static void buildNew(const ACase& c, ANewParsers& np,
@@ -240,8 +259,8 @@ static void runPartA()
     add("1<x"); add("(1,2)"); add("x "); add("1 2");
     add("hypot(1)"); add("hypot(1,2,3)");
 
-    // ---------------- run: fp3 self-consistency ----------------
-    // Each parsed case is checked scalar-vs-batched — fp3 Eval4 over
+    // ---------------- run: mmp self-consistency ----------------
+    // Each parsed case is checked scalar-vs-batched — mmp Eval4 over
     // ALL sample points at once vs the scalar values (the batch path
     // must reproduce the scalar path exactly).
     CmpStats stats;
@@ -249,7 +268,7 @@ static void runPartA()
     {
         ANewParsers np;
         buildNew(c, np);
-        if ((int)np.main.GetParseErrorType() != (int)fp3::FP_NO_ERROR)
+        if ((int)np.main.GetParseErrorType() != (int)mmp::FP_NO_ERROR)
         { stats.same++; continue; }   // deliberate parse failures: covered
 
         unsigned nvar = 0;
@@ -293,7 +312,7 @@ static void runPartA()
 }
 
 // ---------------------------------------------------------------------------
-// Part A2: complex suite (fp3::Parser<complex<double>>: scalar vs Eval4).
+// Part A2: complex suite (mmp::Parser<complex<double>>: scalar vs Eval4).
 // ---------------------------------------------------------------------------
 
 
@@ -317,7 +336,7 @@ static const CSample kCSamples[] = {
 // in scalar AND batched modes, across repeated calls with different data.
 // ===========================================================================
 
-static double fp3RawSeven(const double* p)
+static double mmpRawSeven(const double* p)
 { return p[0] * 3.0 + p[1] * p[1] - p[3] + 0.25 * p[6]; }
 
 static void runPartR()
@@ -339,13 +358,13 @@ static void runPartR()
 
     for (const char* expr : kRExprs)
     {
-        fp3::Parser<double> newP;
+        mmp::Parser<double> newP;
         newP.AddConstant("pi", kPiR);
         newP.AddConstant("k1", 2.0);
         newP.AddConstant("k2", 0.5);
-        newP.AddFunction("raw7", fp3RawSeven, 7);
+        newP.AddFunction("raw7", mmpRawSeven, 7);
         if (newP.Parse(expr, kRVars) >= 0)
-        { printf("  fp3 parse fail: %s\n", expr); continue; }
+        { printf("  mmp parse fail: %s\n", expr); continue; }
 
         // scalar vs scalar over a spread of points ...
         const long NP = 512;
@@ -423,15 +442,15 @@ static void runPartA2()
         "(Z^2 + 1)^3 - Z", "1/(Z - 0.5)",
     };
 
-    // fp3 self-consistency: scalar vs Eval4 over all complex samples.
+    // mmp self-consistency: scalar vs Eval4 over all complex samples.
     // The batch entry takes point-major vars (default vStride=1):
     // Vars[point*Nbvar + var].
     CmpStats stats;
     for (auto e : exprs)
     {
-        fp3::Parser<Cplx> newP;
+        mmp::Parser<Cplx> newP;
         newP.Parse(e, vars);
-        if ((int)newP.GetParseErrorType() != (int)fp3::FP_NO_ERROR)
+        if ((int)newP.GetParseErrorType() != (int)mmp::FP_NO_ERROR)
         { stats.same++; continue; }
 
         const size_t kS = sizeof(kCSamples)/sizeof(kCSamples[0]);
@@ -657,14 +676,14 @@ static void splitFunct(const string& joined,
 
 
 // ===========================================================================
-// Part M: collection models — fp3 SCALAR (ground truth) vs fp3 batched
-// and fp3 batched Eval2/Eval4, through the app pipeline (8-var main
+// Part M: collection models — mmp SCALAR (ground truth) vs mmp batched
+// and mmp batched Eval2/Eval4, through the app pipeline (8-var main
 // parsers, 4-var Funct sub-parsers, shared slots, app-const replica).
 // ===========================================================================
 
 struct MPipeline
 {
-    vector<fp3::Parser<double> > newFct, newMain;
+    vector<mmp::Parser<double> > newFct, newMain;
     vector<double> slots;                 // shared psh()/get() storage
     unsigned nbvar = 0, ncomp = 0;
     vector<unsigned> grid;                // per component
@@ -713,7 +732,7 @@ static bool buildPipeline(const JV& m, MPipeline& P)
         vector<string> acn, ace;
         splitFunct(appends, acn, ace);
 
-        fp3::Parser<double> cparser;
+        mmp::Parser<double> cparser;
         cparser.AddConstant("pi", kAppPi);
         bool ok = true;
         for (size_t k = 0; k < mcn.size() && ok; ++k)
@@ -734,9 +753,9 @@ static bool buildPipeline(const JV& m, MPipeline& P)
         }
         if (!ok) { P.failWhy = "const eval failed"; return false; }
 
-        // Debug: FP3_MAXD overrides the MAXD slider/const (depth bisection)
+        // Debug: MMP_MAXD overrides the MAXD slider/const (depth bisection)
         {
-            const char* md = getenv("FP3_MAXD");
+            const char* md = getenv("MMP_MAXD");
             if (md)
                 for (auto& kv : consts)
                     if (kv.first == "MAXD") kv.second = strtod(md, nullptr);
@@ -754,7 +773,7 @@ static bool buildPipeline(const JV& m, MPipeline& P)
             }
         sliders.push_back(make_pair("CutWidth" + std::to_string(opIdx), 60.0));
         {
-            const char* md = getenv("FP3_MAXD");
+            const char* md = getenv("MMP_MAXD");
             if (md)
                 for (auto& kv : sliders)
                     if (kv.first == "MAXD") kv.second = strtod(md, nullptr);
@@ -768,8 +787,8 @@ static bool buildPipeline(const JV& m, MPipeline& P)
     vector<string> fxyzs(P.ncomp);
     for (unsigned c = 0; c < P.ncomp; ++c)
         fxyzs[c] = stripSpace(jstr(jarrItem(fxyzArr, c)));
-    // Debug: FP3_FXYZ_SUBST replaces every component's Fxyz expression
-    if (const char* fs = getenv("FP3_FXYZ_SUBST"))
+    // Debug: MMP_FXYZ_SUBST replaces every component's Fxyz expression
+    if (const char* fs = getenv("MMP_FXYZ_SUBST"))
         for (unsigned c = 0; c < P.ncomp; ++c) fxyzs[c] = fs;
 
     P.nbvar = 0;
@@ -819,7 +838,7 @@ static bool buildPipeline(const JV& m, MPipeline& P)
                 if (!ok) P.failWhy = "funct link clash " + fnames[j];
             }
         if (ok && P.newFct[k].Parse(fexprs[k], kFctVars) >= 0)
-        { ok = false; P.failWhy = string("fp3 funct[") + fnames[k] + "]: " + P.newFct[k].ErrorMsg(); }
+        { ok = false; P.failWhy = string("mmp funct[") + fnames[k] + "]: " + P.newFct[k].ErrorMsg(); }
         if (ok)
             P.newFct[k].AllocateStackMemory(kStackFactor, (int)P.nbvar);
     }
@@ -836,7 +855,7 @@ static bool buildPipeline(const JV& m, MPipeline& P)
                 if (!ok) P.failWhy = "main link clash " + fnames[j];
             }
         if (ok && P.newMain[c].Parse(fxyzs[c].c_str(), kMainVars) >= 0)
-        { ok = false; P.failWhy = string("fp3 main: ") + P.newMain[c].ErrorMsg(); }
+        { ok = false; P.failWhy = string("mmp main: ") + P.newMain[c].ErrorMsg(); }
         if (ok)
             P.newMain[c].AllocateStackMemory(kStackFactor, (int)P.nbvar);
     }
@@ -853,7 +872,7 @@ static bool buildPipeline(const JV& m, MPipeline& P)
 
 static void runModels(const string& path, const string& only)
 {
-    printf("\n========== PART M: models (fp3 scalar = truth) ==========\n");
+    printf("\n========== PART M: models (mmp scalar = truth) ==========\n");
     ifstream f(path);
     if (!f) { printf("cannot open %s\n", path.c_str()); return; }
     string text((istreambuf_iterator<char>(f)), istreambuf_iterator<char>());
@@ -895,7 +914,7 @@ static void runModels(const string& path, const string& only)
 
 
 
-        // --- batch comparison: fp3 Eval4 vs the fp3 SCALAR per point ---
+        // --- batch comparison: mmp Eval4 vs the mmp SCALAR per point ---
         {
             const unsigned nb = 64;
             vector<double> vars((size_t)nb*8), res(nb), truth(nb);
@@ -929,7 +948,7 @@ static void runModels(const string& path, const string& only)
                     {
                         // The model legitimately errors on some points:
                         // an abort is then the CORRECT outcome when every
-                        // point of the batch errors in the fp3 scalar.
+                        // point of the batch errors in the mmp scalar.
                         bool allErr = true;
                         for (unsigned e = 0; e < n; ++e)
                             if (terr[e] == 0) { allErr = false; break; }
@@ -961,7 +980,7 @@ static void runModels(const string& path, const string& only)
                             }
                             if (bad <= 4)
                                 printf("  B4DIFF %-24s c%u k=%ld truth=%.17g "
-                                       "fp3=%.17g\n",
+                                       "mmp=%.17g\n",
                                        name.c_str(), c, base+(long)e,
                                        truth[e], res[e]);
                         }
@@ -983,7 +1002,7 @@ static void runModels(const string& path, const string& only)
 }
 
 // ===========================================================================
-// Part Q: instrumented profile (FP3_COUNT_INSTR builds) — per-mode time,
+// Part Q: instrumented profile (MMP_COUNT_INSTR builds) — per-mode time,
 // instructions/point and ns/instruction. Tells us whether Eval2 is
 // dispatch-bound or memory-bound.
 // ===========================================================================
@@ -1041,9 +1060,9 @@ static void runProfile(const string& path, const string& only)
 
             auto prof = [&](const char* tag, int mode)
             {
-#ifdef FP3_COUNT_INSTR
+#ifdef MMP_COUNT_INSTR
                 const bool counted = true;
-                if (counted) fp3::fp3InstrCountReset();
+                if (counted) mmp::mmpInstrCountReset();
 #endif
                 auto t0 = chrono::steady_clock::now();
                 long aborted = 0;
@@ -1072,10 +1091,10 @@ static void runProfile(const string& path, const string& only)
                 }
                 auto t1 = chrono::steady_clock::now();
                 double ms = chrono::duration<double, milli>(t1 - t0).count();
-#ifdef FP3_COUNT_INSTR
+#ifdef MMP_COUNT_INSTR
                 if (counted)
                 {
-                    unsigned long long ic = fp3::fp3InstrCount();
+                    unsigned long long ic = mmp::mmpInstrCount();
                     printf("  %-14s %8.1f ms  ns/pt=%7.1f  instr/pt=%8.1f"
                            "  ns/instr=%5.2f  aborted=%ld\n",
                            tag, ms, ms*1e6/(double)total,
@@ -1090,9 +1109,9 @@ static void runProfile(const string& path, const string& only)
             };
 
             printf("  comp %u, %ld pts\n", c, total);
-            prof("fp3 Eval",     0);
-            prof("fp3 Eval2",    1);
-            prof("fp3 Eval4",    2);
+            prof("mmp Eval",     0);
+            prof("mmp Eval2",    1);
+            prof("mmp Eval4",    2);
         }
     }
 }
@@ -1115,14 +1134,14 @@ static void runPartD()
     // ---------------- short-arity sub-parser calls ----------------
     // G4 is the linear 4-parameter function; the expanded reference inlines
     // the calls with the identical operation order (bit-exact expected).
-    fp3::Parser<double> g4, m1, m2;
+    mmp::Parser<double> g4, m1, m2;
     g4.Parse("x + 2*y + 3*z + 4*t", "x,y,z,t");
-    ok("G4 parses", g4.GetParseErrorType() == fp3::FP_NO_ERROR);
+    ok("G4 parses", g4.GetParseErrorType() == mmp::FP_NO_ERROR);
     m1.AddFunction("G4", g4);
     ok("m1 parses (1..4 args)",
        m1.Parse("G4(x) + 2*G4(x,y) + 3*G4(x,y,z) + 4*G4(x,y,z,t)",
                 "x,y,z,t") < 0
-       && m1.GetParseErrorType() == fp3::FP_NO_ERROR);
+       && m1.GetParseErrorType() == mmp::FP_NO_ERROR);
     m2.Parse("x + 2*(x+2*y) + 3*(x+2*y+3*z) + 4*(x+2*y+3*z+4*t)",
              "x,y,z,t");
 
@@ -1151,26 +1170,26 @@ static void runPartD()
 
     // short-arity parse errors
     {
-        fp3::Parser<double> bad;
+        mmp::Parser<double> bad;
         bad.AddFunction("G4", g4);
         bad.Parse("G4()", "x,y,z,t");
         ok("G4() -> ILL_PARAMS_AMOUNT",
-           bad.GetParseErrorType() == fp3::ILL_PARAMS_AMOUNT);
+           bad.GetParseErrorType() == mmp::ILL_PARAMS_AMOUNT);
         bad.Parse("G4(x,y,z,t,1)", "x,y,z,t");
         ok("5 args -> ILL_PARAMS_AMOUNT",
-           bad.GetParseErrorType() == fp3::ILL_PARAMS_AMOUNT);
+           bad.GetParseErrorType() == mmp::ILL_PARAMS_AMOUNT);
         bad.Parse("G4(", "x,y,z,t");
         ok("G4( -> parse error",
-           bad.GetParseErrorType() != fp3::FP_NO_ERROR);
+           bad.GetParseErrorType() != mmp::FP_NO_ERROR);
     }
 
     // ---------------- df(): sub-parser derivatives ----------------
-    fp3::Parser<double> sq, sn, md;
+    mmp::Parser<double> sq, sn, md;
     sq.Parse("x*x", "x,y,z,t");
     sn.Parse("sin(x)", "x,y,z,t");
     md.AddFunction("Sq", sq);
     md.AddFunction("Sn", sn);
-    md.AddFunction("raw7", fp3RawSeven, 7);
+    md.AddFunction("raw7", mmpRawSeven, 7);
 
     struct DCase { const char* expr; int which;   // analytic-check selector
                    double tol; };
@@ -1190,13 +1209,13 @@ static void runPartD()
     };
     for (const DCase& dc : cases)
     {
-        fp3::Parser<double> p;
+        mmp::Parser<double> p;
         p.AddFunction("Sq", sq);
         p.AddFunction("Sn", sn);
-        p.AddFunction("raw7", fp3RawSeven, 7);
+        p.AddFunction("raw7", mmpRawSeven, 7);
         // Parse returns -1 on success, the function length on failure.
         if (p.Parse(dc.expr, "x,y,z,t") >= 0
-            || p.GetParseErrorType() != fp3::FP_NO_ERROR)
+            || p.GetParseErrorType() != mmp::FP_NO_ERROR)
         { ok(dc.expr, false); continue; }
 
         bool good = true;
@@ -1228,7 +1247,7 @@ static void runPartD()
 
     // df batched: Eval4 vs the scalar value per column (bit-exact)
     {
-        fp3::Parser<double> p;
+        mmp::Parser<double> p;
         p.AddFunction("Sq", sq);
         p.Parse("df(Sq,1)", "x,y,z,t");
         vector<double> vars(kS * 4), res(kS);
@@ -1248,7 +1267,7 @@ static void runPartD()
 
     // df on a 2-variable sub-parser from a 4-variable caller
     {
-        fp3::Parser<double> s2, p2;
+        mmp::Parser<double> s2, p2;
         s2.Parse("x*x + y*y", "x,y");
         p2.AddFunction("S2", s2);
         p2.Parse("df(S2,1)", "x,y,z,t");
@@ -1266,28 +1285,28 @@ static void runPartD()
 
     // df parse errors
     {
-        fp3::Parser<double> bad;
+        mmp::Parser<double> bad;
         bad.AddFunction("Sq", sq);
         bad.Parse("df(Nope,1)", "x,y,z,t");
         ok("df(unknown) -> UNKNOWN_IDENTIFIER",
-           bad.GetParseErrorType() == fp3::UNKNOWN_IDENTIFIER);
+           bad.GetParseErrorType() == mmp::UNKNOWN_IDENTIFIER);
         bad.Parse("df(Sq,0)", "x,y,z,t");
         ok("df k=0 -> ILL_PARAMS_AMOUNT",
-           bad.GetParseErrorType() == fp3::ILL_PARAMS_AMOUNT);
+           bad.GetParseErrorType() == mmp::ILL_PARAMS_AMOUNT);
         bad.Parse("df(Sq,5)", "x,y,z,t");
         ok("df k>params -> ILL_PARAMS_AMOUNT",
-           bad.GetParseErrorType() == fp3::ILL_PARAMS_AMOUNT);
+           bad.GetParseErrorType() == mmp::ILL_PARAMS_AMOUNT);
         bad.Parse("df(Sq)", "x,y,z,t");
         ok("df missing k -> ILL_PARAMS_AMOUNT",
-           bad.GetParseErrorType() == fp3::ILL_PARAMS_AMOUNT);
+           bad.GetParseErrorType() == mmp::ILL_PARAMS_AMOUNT);
     }
 
     // df is real-only: invisible to complex parsers (plain identifier then)
     {
-        fp3::Parser<std::complex<double> > pc;
+        mmp::Parser<std::complex<double> > pc;
         pc.Parse("df(x,1)", "u,v");
         ok("df hidden in complex parser",
-           pc.GetParseErrorType() == fp3::UNKNOWN_IDENTIFIER);
+           pc.GetParseErrorType() == mmp::UNKNOWN_IDENTIFIER);
     }
 
     // --- regression: binop fusion must never cross if() control flow ---
@@ -1296,25 +1315,25 @@ static void runPartD()
     // Apples_on_Moebius star-shape bug)
     {
         double pt[3] = {1.0, 2.0, 3.0};
-        fp3::Parser<double> p1;
+        mmp::Parser<double> p1;
         p1.Parse("u + if((0%4)=0,1,0)", "u,v,t");
         ok("u + if() true path", p1.Eval(pt) == 2.0);
 
-        fp3::Parser<double> p3;
+        mmp::Parser<double> p3;
         p3.Parse("u + if((0%4)=3,5,v)", "u,v,t");
         ok("u + if() false path", p3.Eval(pt) == 3.0);
 
-        fp3::Parser<double> a, p2;
+        mmp::Parser<double> a, p2;
         a.Parse("u+v+t", "u,v,t");
         p2.AddFunction("A", a);
         p2.Parse("A(u,v+if((0%4)=0,1,0),t)", "u,v,t");
         ok("if inside PCALL argument", p2.Eval(pt) == 7.0);
 
         // the fusions themselves must still work on plain operands
-        fp3::Parser<double> p4;
+        mmp::Parser<double> p4;
         p4.Parse("u*10 + v", "u,v,t");            // I_VADD fusion
         ok("VADD fusion intact", p4.Eval(pt) == 12.0);
-        fp3::Parser<double> p5;
+        mmp::Parser<double> p5;
         p5.Parse("u + 2", "u,v,t");               // I_ADDL fusion
         ok("ADDL fusion intact", p5.Eval(pt) == 3.0);
     }
@@ -1323,7 +1342,7 @@ static void runPartD()
 }
 
 // ===========================================================================
-// Part GC/GV: golden fingerprints of the fp3 engine over the full
+// Part GC/GV: golden fingerprints of the mmp engine over the full
 // collection — the end-to-end regression gate. For every testable
 // model component we hash the EXACT
 // bit patterns of (a) the scalar Eval over the whole grid and (b) the
@@ -1491,14 +1510,14 @@ int main(int argc, char** argv)
     if (argc > 3) only = argv[3];
 
     setvbuf(stdout, NULL, _IOLBF, 0);
-    printf("fparser3 differential tests\n");
+    printf("mathmodparser differential tests\n");
     if (mode == "A" || mode == "ALL") runPartA();
     if (mode == "R" || mode == "ALL") runPartR();
     if (mode == "D" || mode == "ALL") runPartD();
     if (mode == "A2" || mode == "ALL") runPartA2();
     if (mode == "M" || mode == "ALL") runModels(path, only);
     if (mode == "Q") runProfile(path, only);
-    if (mode == "GC") runGolden(path, "fp3_golden.txt", "", true);
-    if (mode == "GV") runGolden(path, "fp3_golden.txt", "", false);
+    if (mode == "GC") runGolden(path, "mmp_golden.txt", "", true);
+    if (mode == "GV") runGolden(path, "mmp_golden.txt", "", false);
     return 0;
 }

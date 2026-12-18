@@ -1,8 +1,8 @@
-# fparser3 — bytecode/VM rewrite of the MathMod fparser core
+# mathmodparser — bytecode/VM rewrite of the MathMod fparser core
 
-`fparser3` is **the** MathMod expression engine: a **single
+`mathmodparser` is **the** MathMod expression engine: a **single
 bytecode/VM engine** — one program format, one executor, one divergence
-concept. Every calculation — viewer and ray tracer — runs on fp3.
+concept. Every calculation — viewer and ray tracer — runs on mmp.
 It exists to be maintainable and
 debuggable.
 
@@ -10,21 +10,21 @@ debuggable.
 
 | file             | contents                                                   |
 |------------------|------------------------------------------------------------|
-| `fp3.h`          | public API: `fp3::Parser<T>` facade + error enums          |
-| `fp3_internal.h` | `ParserData`, `Fp3Program`, instruction set, parser class  |
-| `fp3_ops.h`      | numeric operations (exact MathMod semantics) |
-| `fp3_parse.cc`   | recursive-descent parser compiled DIRECTLY into bytecode   |
-| `fp3_vm.cc`      | the virtual machine + the compatibility facade             |
-| `fp3_bridge.h`   | `MPParser` / `MPParserC` — the app wrapper + batch-mode key |
-| `tests/fp3test.cc` | self-consistency + golden-fingerprint harness            |
-| `tests/fp3_golden.txt` | golden fingerprints (266 components) — the regression gate |
+| `mmp.h`          | public API: `mmp::Parser<T>` facade + error enums          |
+| `mmp_internal.h` | `ParserData`, `MmpProgram`, instruction set, parser class  |
+| `mmp_ops.h`      | numeric operations (exact MathMod semantics) |
+| `mmp_parse.cc`   | recursive-descent parser compiled DIRECTLY into bytecode   |
+| `mmp_vm.cc`      | the virtual machine + the compatibility facade             |
+| `mmp_bridge.h`   | `MPParser` / `MPParserC` — the app wrapper + batch-mode key |
+| `tests/mmptest.cc` | self-consistency + golden-fingerprint harness            |
+| `tests/mmp_golden.txt` | golden fingerprints (266 components) — the regression gate |
 
 ## Architecture (the whole design in one paragraph)
 
 `Parse` runs a recursive-descent parser over the MathMod dialect and
 emits **flat bytecode directly** (no AST layer). Every evaluation —
 scalar (`Eval`), batched (`Eval2`/`Eval4`) — runs the **same virtual
-machine** `fp3Execute` over a column-major operand stack (`stack[row*n +
+machine** `mmpExecute` over a column-major operand stack (`stack[row*n +
 col]`). There is no second evaluation path that can drift apart.
 
 ### Divergence: column partitioning (fork), not peel machinery
@@ -34,7 +34,7 @@ The operand stack is a set of rows, one per batch column. At a batched
 columns are **partitioned** into the two branch groups; each group runs
 its branch — from the branch target, on its copied operand-stack rows —
 **to the end of the enclosing program scope** as one vectorized recursive
-`fp3Execute` call, and the results are merged back per column. Because
+`mmpExecute` call, and the results are merged back per column. Because
 the groups are disjoint, the total work of a divergent region stays
 linear in (columns × program depth); there are no resume points,
 snapshots, guards, frozen sets or exclusion sets to reason about.
@@ -110,49 +110,49 @@ are all reproduced.
 
 ## Debugging
 
-Build any TU with `-DFP3_DEBUG` and the VM/facade print:
+Build any TU with `-DMMP_DEBUG` and the VM/facade print:
 
 * the compiled program (op names + literal values) after `Parse`;
 * every `I_PCALL` (args, resumed SP, sub result);
 * every `psh()` write and `get()` read (address, value, ip).
 
-`-DFP3_BOUNDS` adds an operand-stack tripwire that prints
+`-DMMP_BOUNDS` adds an operand-stack tripwire that prints
 (ip, opcode, SP, computed maxDepth) if a run grows past the computed
 stack depth — the first place to look if a model misbehaves.
 
 ## Test harness
 
-The harness (`tests/fp3test.cc`) checks **self-consistency** (the batch
+The harness (`tests/mmptest.cc`) checks **self-consistency** (the batch
 paths must reproduce the scalar path exactly) plus the **golden
 fingerprints** over the full collection:
 
 ```
-cd fparser3/tests
-clang++ -std=c++17 -O2 -I../.. -o /tmp/fp3test fp3test.cc \
-      ../fp3_parse.cc ../fp3_vm.cc
-/tmp/fp3test A      # expression suite: scalar vs Eval4 over samples
-/tmp/fp3test A2     # complex suite: scalar vs Eval4
-/tmp/fp3test R      # raw C functions (the Import mechanism's built-ins)
-/tmp/fp3test D      # df() derivative built-in + short-arity calls
-/tmp/fp3test M /path/to/mathmodcollection.js [ModelName]
-/tmp/fp3test GC /path/to/mathmodcollection.js   # capture golden fingerprints
-/tmp/fp3test GV /path/to/mathmodcollection.js   # verify against the golden
+cd mathmodparser/tests
+clang++ -std=c++17 -O2 -I../.. -o /tmp/mmptest mmptest.cc \
+      ../mmp_parse.cc ../mmp_vm.cc
+/tmp/mmptest A      # expression suite: scalar vs Eval4 over samples
+/tmp/mmptest A2     # complex suite: scalar vs Eval4
+/tmp/mmptest R      # raw C functions (the Import mechanism's built-ins)
+/tmp/mmptest D      # df() derivative built-in + short-arity calls
+/tmp/mmptest M /path/to/mathmodcollection.js [ModelName]
+/tmp/mmptest GC /path/to/mathmodcollection.js   # capture golden fingerprints
+/tmp/mmptest GV /path/to/mathmodcollection.js   # verify against the golden
 ```
 
 Part M evaluates every Iso3D model through the application pipeline
 (8-var main parsers, 4-var Funct sub-parsers, shared slots, app-const
-replica) and compares batched `Eval4` against the **fp3 scalar** value
+replica) and compares batched `Eval4` against the **mmp scalar** value
 per point — they must be bit-identical.
 
 **Golden fingerprints (GC/GV)**: per model/component, FNV-64 hashes of
 the exact bit patterns of (a) the scalar grid evaluation (value + error
 code per point) and (b) the Eval4 batched results (per-batch status +
-result bits), stored tab-separated in `tests/fp3_golden.txt`. GC
+result bits), stored tab-separated in `tests/mmp_golden.txt`. GC
 rewrites it, GV verifies (`mismatch=0 missing=0` is the acceptance
 gate).
 
-Harness env hooks: `FP3_MAXD` (override the MAXD const/slider for
-recursion-depth bisection), `FP3_FXYZ_SUBST` (replace every component's
+Harness env hooks: `MMP_MAXD` (override the MAXD const/slider for
+recursion-depth bisection), `MMP_FXYZ_SUBST` (replace every component's
 Fxyz expression for part bisection).
 
 ## Verification status (2026-12-17, with df() + short-arity calls)
@@ -169,7 +169,7 @@ Fxyz expression for part bisection).
   bit-exact vs the expanded reference (scalar + Eval4); binop-fusion
   control-flow guard regressions (u+if() true/false paths, if inside a
   PCALL argument, VADD/ADDL fusions still intact).
-* Part M (187 Iso3D models): **batched Eval4 bit-identical to fp3
+* Part M (187 Iso3D models): **batched Eval4 bit-identical to mmp
   scalar on every model** (0 bad points; 3 models abort the whole batch
   on legitimately-erroring grids — abortOK). The Lattice models (linked
   `df` functions) parse and build as before (built-in yields to the
@@ -181,15 +181,15 @@ Fxyz expression for part bisection).
   pre-fusion MathMod-13.0 rendering: X[0.4867, 0.7138]
   Y[-0.1195, 0.1185] Z[-0.127, 0.1255].)
 
-## App integration (fp3-only)
+## App integration (mmp-only)
 
-`fparser3/fp3_bridge.h` (`MPParser` / `MPParserC`) wraps
-`fp3::Parser<double>` / `fp3::Parser<complex<double>>` with the API
+`mathmodparser/mmp_bridge.h` (`MPParser` / `MPParserC`) wraps
+`mmp::Parser<double>` / `mmp::Parser<complex<double>>` with the API
 subset MathMod uses. Parsers resolve lazily at first use. The only
 per-script key is:
 
 * `"Eval2": true` → batched call sites use `Eval2()` instead of the
-  default `Eval4()` (`fp3switch::setBatchMode` / `useEval2`).
+  default `Eval4()` (`mmpswitch::setBatchMode` / `useEval2`).
 
 The key is read where scripts are ingested (`ui_modules/
 drawingoptions.cpp`) and where the ray-tracer scene is built
@@ -201,7 +201,7 @@ Grid capped at 64 per axis (262,144 pts/component).
 
 ### Eval4 — the application's heavy path
 
-| model      | **fparser3 Eval4**          |
+| model      | **mathmodparser Eval4**          |
 |------------|-----------------------------|
 | AGSB       | 120.5 ms — completes divergent regions correctly |
 | Indra ×2   | 442.3 ms                    |
@@ -209,7 +209,7 @@ Grid capped at 64 per axis (262,144 pts/component).
 
 ### Eval2 (abort-on-divergence semantics)
 
-| model      | fparser3 Eval2 |
+| model      | mathmodparser Eval2 |
 |------------|----------------|
 | AGSB       | 15.2 ms        |
 | Indra ×2   | 64.2 ms        |
@@ -217,13 +217,13 @@ Grid capped at 64 per axis (262,144 pts/component).
 
 ### Scalar Eval (UI/preview path) — after the single-lane optimization
 
-| model      | fparser3 scalar |
+| model      | mathmodparser scalar |
 |------------|-----------------|
 | AGSB       | ~337 ms         |
 | Indra ×2   | ~2.3 s          |
 | Mandelbulb | ~98 ms          |
 
-Early measurements of the fp3 scalar path showed a 2.5–2.7×
+Early measurements of the mmp scalar path showed a 2.5–2.7×
 performance gap. Diagnosis: (a) per-instruction column-loop
 overhead (the runtime column count prevented constant folding even for
 one column) and (b) per-call / per-recursion heap traffic (variable
@@ -231,10 +231,10 @@ normalization copy, per-eval identity-map vectors, per-call
 maps/registers). Fixed INSIDE the single executor — no second
 evaluation path:
 
-* `fp3ExecuteBody<T, Single>` — the executor templated on the
+* `mmpExecuteBody<T, Single>` — the executor templated on the
   single-column case: `n` becomes the compile-time constant 1, every
   column loop folds to straight-line code and the row arithmetic
-  strength-reduces. `fp3Execute` dispatches on the column count; fork
+  strength-reduces. `mmpExecute` dispatches on the column count; fork
   sides of width 1 automatically take the fast instantiation.
 * Zero-copy scalar `Eval`: the caller's dense array is used directly as
   the column-major view; column maps and inline registers are persistent
@@ -245,7 +245,7 @@ evaluation path:
 
 ## Batch-performance work: profile-driven optimizations (2026-12-15/16)
 
-An instrumented profile (`-DFP3_COUNT_INSTR` builds + harness mode `Q`:
+An instrumented profile (`-DMMP_COUNT_INSTR` builds + harness mode `Q`:
 per-mode instructions/point and ns/instruction) showed:
 
 * the scalar (Single) path runs at ~1.3–2.8 ns/instruction — healthy;
