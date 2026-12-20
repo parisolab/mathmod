@@ -163,6 +163,14 @@ column-major (<code>vStride&gt;1</code>).</p>
 <p>MathMod uses <b>Eval4 by default</b> everywhere (viewer meshes and the ray
 tracer); <code>"Eval2": true</code> in a script opts into the legacy
 abort-and-fallback contract.</p>
+<p>The <b>complex parsers</b> (<code>Parser&lt;std::complex&lt;double&gt;&gt;</code>,
+the <code>*_C</code> models) carry the <b>same batched machinery</b>:
+<code>Eval2</code>/<code>Eval4</code>/<code>EvalBatch</code> accept
+<code>std::complex&lt;double&gt;</code> variables and results with the same
+status protocol (the wrapper <code>MPParserC::EvalBatch</code> dispatches per
+the script's batch-mode switch). MathMod's ray tracer evaluates Param3D_C
+surface fields through it — measured <b>~7&times; faster</b> than per-point
+scalar evaluation, with bit-identical output.</p>
 
 <h2 id="deploy">6. Deploying in other projects</h2>
 <p>MathModParser is <b>dependency-free</b> (C++17 standard library only — no

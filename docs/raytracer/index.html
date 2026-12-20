@@ -42,7 +42,7 @@
 <ol>
   <li><a href="#overview">Overview</a></li>
   <li><a href="#features">Feature summary</a></li>
-  <li><a href="#keys">Script options (MathMod integration)</a></li>
+  <li><a href="#keys">Script options — the "RayTrace" object</a></li>
   <li><a href="#api">API reference</a></li>
   <li><a href="#deploy">Deploying in other projects</a></li>
   <li><a href="#build">Building</a></li>
@@ -80,7 +80,18 @@ flag checked between rows.</p>
       marcher with exact sign-change bisection, or opt-in <b>DE-aware sphere
       tracing</b> (<code>"RTSphereTrace"</code>) for genuine distance estimators.</li>
   <li><b>Parametric</b> patches <code>S(u,v,t)</code> over the script's
-      (u,v) domain, with configurable grid resolution.</li>
+      (u,v) domain, intersected by a <b>batched 3&times;3 Newton
+      ray/surface solver</b>: the sample grid's cells become padded AABBs in
+      a 4&times;4 block hierarchy, every cell the ray enters seeds a
+      Newton-Raphson refinement of <code>S(u,v) &minus; (o + t&middot;d) =
+      0</code> (Cramer's rule, silhouette-parallel fallback), and the closest
+      validated root wins — exact intersections, no tunneling through folds.
+      A sphere-tracing marcher remains as a fallback for sub-pixel coverage
+      and pathological geometry.</li>
+  <li><b>Complex parametric</b> patches (<b>Param3D_C</b>): the expressions
+      evaluate in the complex domain with <code>Z = u + i&middot;v</code>
+      bound (the real part of each result is used); complex internal functions
+      register via <code>addInternalFunctionC</code>.</li>
   <li><b>CND clipping</b> (<code>"Cnd"</code>): the surface exists only where
       the condition evaluates &gt; 0.5 (forward coarse-march skips clipped hits).</li>
   <li><b>Bounding spheres</b> and optional <b>domain boxes</b> clip the march
@@ -115,6 +126,23 @@ flag checked between rows.</p>
       (ambient + diffuse + specular, shininess, POV-Ray <code>brilliance</code>
       falloff sharpening, specular tinting for metals vs dielectrics).</li>
   <li>One primary light + any number of extra lights.</li>
+  <li><b>Shadow rays</b> (opt-in, <code>RayTrace.Lighting.Shadows</code>):
+      every hit traces one ray per light toward it; a surface in the way
+      blocks that light's diffuse and specular (ambient is uniform and stays
+      lit). Works for implicit and parametric surfaces, batched per light
+      like the primary trace.</li>
+  <li><b>Soft shadows</b> (<code>RayTrace.Lighting.SoftRadius</code>):
+      samples a small disk around each light (center + 4 rim points) and
+      averages the occlusions — real penumbrae instead of hard edges.</li>
+  <li><b>Depth of field</b> (<code>RayTrace.Camera.Aperture</code>):
+      thin-lens camera — ray origins jitter over a lens disk and aim at the
+      focus point (the camera target plane by default), so everything
+      outside the focal distance defocuses. Use 4&times;4 sampling or more
+      for smooth bokeh.</li>
+  <li><b>Fog</b> (<code>RayTrace.Atmosphere.Fog</code>): exponential
+      distance fog — surface colors blend toward the fog color by
+      1&nbsp;&minus;&nbsp;exp(&minus;density&middot;t); the background is not
+      fogged.</li>
   <li>Look-at perspective camera (position/target/up, vertical FOV).</li>
   <li>Gamma correction (default 2.2) and configurable miss/background color.</li>
 </ul>
@@ -123,37 +151,89 @@ flag checked between rows.</p>
   <li>Supersampling anti-aliasing (samples per pixel; sub-pixel grid).</li>
   <li>Multithreaded with dynamic row scheduling
       (<code>std::thread::hardware_concurrency()</code> workers).</li>
+  <li><b>Batched complex evaluation</b>: Param3D_C surface fields evaluate
+      through the complex parser's batched <code>Eval4</code> machinery (same
+      status protocol as real surfaces, scalar fallback on parser errors) —
+      measured ~7&times; faster than per-point scalar evaluation, with
+      pixel-identical output.</li>
   <li>Progress counter (<code>shared_ptr&lt;atomic&lt;int&gt;&gt;</code>,
       percent done) and cancellation flag (returns a null image on cancel).</li>
   <li>Output: <code>QImage</code> (RGB32).</li>
 </ul>
 
-<h2 id="keys">3. Script options (MathMod integration)</h2>
-<p>Three optional script keys tune the ray-traced rendering. The MathMod
-bridge reads them where the scene is built
-(<code>ui_modules/raytracerbridge.cpp</code>).</p>
+<h2 id="keys">3. Script options — the "RayTrace" object</h2>
+<p>All ray-tracer options live in one optional <b>model-level JSON
+object</b>, <code>"RayTrace"</code> — a sibling of
+<code>Iso3D</code> / <code>Param3D</code> / <code>Texture</code> — organized
+in the spirit of POV-Ray (<code>global_settings</code>, <code>camera</code>,
+<code>light_source</code>, <code>fog</code>). The MathMod bridge reads it
+where the scene is built (<code>ui_modules/raytracerbridge.cpp</code>);
+every key is optional and applies to every model kind (Iso3D, Param3D,
+Param3D_C, Param4D&hellip;).</p>
+<pre><code>"RayTrace": {
+    "Global":     { "Batch": 256, "Eval2": false },
+    "Tracing":    { "SphereTrace": true },
+    "Lighting":   { "Shadows": true, "SoftRadius": 0.3 },
+    "Camera":     { "Aperture": 0.25, "FocusDistance": 0.0 },
+    "Atmosphere": { "Fog": { "Color": [0.62, 0.66, 0.72], "Density": 0.1 } }
+}</code></pre>
 <table>
-<tr><th>Key</th><th>Type</th><th>Default</th><th>Effect</th></tr>
-<tr><td><code>"Eval2"</code></td><td>bool</td><td><code>false</code></td>
+<tr><th>Path</th><th>Type</th><th>Default</th><th>Effect</th></tr>
+<tr><td><code>Global.Batch</code></td><td>integer</td><td>128</td>
+    <td>Rays per batched evaluation, clamped to [1, 1024]. Pixel tiling
+    follows automatically (<code>pixelsPerTile = Batch / samples²</code>).
+    Purely a performance knob — images are bit-identical at every width.</td></tr>
+<tr><td><code>Global.Eval2</code></td><td>bool</td><td><code>false</code></td>
     <td><code>true</code> selects the abort-on-divergence batch evaluator
-    (<code>Eval2()</code>: a divergent <code>if()</code> aborts the batch and
-    the tracer falls back to scalar). Default is the divergence-tolerant
-    <code>Eval4()</code>. Read from Iso3D / Param3D / Param3D_C / Param4D /
-    Param4D_C. Affects the viewer mesh too.</td></tr>
-<tr><td><code>"RTSphereTrace"</code></td><td>bool or per-component array</td><td><code>false</code></td>
+    (<code>Eval2()</code>); default is the divergence-tolerant
+    <code>Eval4()</code>. Also read from the top-level <code>Eval2</code>
+    key (shared with the viewer mesh).</td></tr>
+<tr><td><code>Tracing.SphereTrace</code></td><td>bool or per-component array</td><td><code>false</code></td>
     <td>DE-aware sphere tracing for <b>implicit</b> surfaces. Requires
     <code>|F|</code> to be a genuine distance estimate; wrong geometry on
     escape-time / level-set fields (leave off for Mandelbulb-style fields).</td></tr>
-<tr><td><code>"RTBatch"</code></td><td>integer</td><td><code>128</code></td>
-    <td>Rays per batched evaluation, clamped to [1, 1024]. Pixel tiling
-    follows automatically (<code>pixelsPerTile = RTBatch / samples²</code>).
-    Purely a performance knob — images are bit-identical at every width.</td></tr>
+<tr><td><code>Lighting.Shadows</code></td><td>bool</td><td><code>false</code></td>
+    <td>Shadow rays (see §2). An explicit value — including
+    <code>false</code> — overrides the UI toggle in both directions.
+    Roughly doubles the trace cost for one light.</td></tr>
+<tr><td><code>Lighting.SoftRadius</code></td><td>double</td><td>0</td>
+    <td>Soft-shadow light-disk radius in world units; &gt;&nbsp;0 implies
+    shadows unless <code>Shadows</code> says otherwise. 5 shadow rays per
+    light instead of 1.</td></tr>
+<tr><td><code>Camera.Aperture</code></td><td>double</td><td>0</td>
+    <td>Thin-lens depth-of-field radius; 0 = pinhole. An explicit value
+    (even 0) overrides the UI toggle.</td></tr>
+<tr><td><code>Camera.FocusDistance</code></td><td>double</td><td>0</td>
+    <td>Focal distance; &le;&nbsp;0 or missing &rarr; the camera target
+    plane.</td></tr>
+<tr><td><code>Atmosphere.Fog.Color</code></td><td>[r,&nbsp;g,&nbsp;b]</td>
+    <td>[0.62, 0.66, 0.72]</td><td>Fog color, components in [0, 1].</td></tr>
+<tr><td><code>Atmosphere.Fog.Density</code></td><td>double</td><td>0</td>
+    <td>Exponential fog density; an explicit value (even 0) overrides the
+    UI toggle.</td></tr>
 </table>
+<h3>Legacy top-level keys (still supported)</h3>
+<p>The original per-block keys keep working as fallbacks — the
+<code>RayTrace</code> object takes precedence when both are present:</p>
+<table>
+<tr><th>Legacy key</th><th>Read from</th><th>Equivalent</th></tr>
+<tr><td><code>"RTBatch"</code></td><td>Iso3D / Param3D / Param3D_C / Param4D / Param4D_C</td><td><code>Global.Batch</code></td></tr>
+<tr><td><code>"RTSphereTrace"</code></td><td>Iso3D</td><td><code>Tracing.SphereTrace</code></td></tr>
+<tr><td><code>"RTShadows"</code></td><td>Iso3D / Param3D / Param3D_C / Param4D / Param4D_C</td><td><code>Lighting.Shadows</code> (enable-only)</td></tr>
+<tr><td><code>"Eval2"</code></td><td>Iso3D / Param3D / Param3D_C / Param4D / Param4D_C</td><td><code>Global.Eval2</code> (shared with the viewer)</td></tr>
+</table>
+<p>The same options are exposed as <b>UI toggles</b> in
+<b>Appearance &rarr; Ray Tracer</b> (shadows checkbox, soft-shadow radius,
+aperture, fog density, batch size). The UI values are session-wide
+defaults; the script's <code>"RayTrace"</code> object overrides them per
+model.</p>
 <pre><code>{
-  "Iso3D": {
-    "Name": ["Mandelbulb_eval"],
-    "RTSphereTrace": true,
-    "RTBatch": 256
+  "Param3D": {
+    "Name": ["SinusPar"]
+  },
+  "RayTrace": {
+    "Lighting": { "Shadows": true, "SoftRadius": 0.2 },
+    "Atmosphere": { "Fog": { "Density": 0.08 } }
   }
 }</code></pre>
 <div class="note">The model's <code>Const</code>, <code>Funct</code>,
@@ -168,17 +248,22 @@ blocks are consumed by the bridge automatically — no extra keys needed.</div>
 <tr><td><code>addConstant(name, value)</code></td><td>global constant (like a script <code>Const</code>); <code>"pi"</code> is provided automatically.</td></tr>
 <tr><td><code>addInternalFunction(name, vars, expr)</code></td><td>register a user function (script <code>Funct</code> entry); definition order matters (callers come later).</td></tr>
 <tr><td><code>addInternalFunctionPtr(name, fn, paramCount)</code></td><td>register a C++ entry point (script <code>Import</code> list, e.g. NoiseW → TurbulenceWorley).</td></tr>
+<tr><td><code>addInternalFunctionC(name, expr)</code></td><td>register a complex internal function (Param3D_C models): evaluated with the fixed variable list <code>u,v,t,Z</code> (Z = u + i&middot;v).</td></tr>
 <tr><td><code>addSurface(Surface)</code></td><td>add an implicit or parametric surface.</td></tr>
 <tr><td><code>setCamera(Camera)</code> / <code>setLight(Light)</code> / <code>addLight(Light)</code></td><td>camera and lighting.</td></tr>
 <tr><td><code>setColorOverride(Rgba)</code> / <code>clearColorOverride()</code></td><td>flat albedo override for every surface (material presets).</td></tr>
 <tr><td><code>setGamma(double)</code></td><td>output gamma (default 2.2).</td></tr>
 <tr><td><code>setBackground(Rgba)</code></td><td>miss color (default near-black).</td></tr>
 <tr><td><code>setAntiAliasing(int)</code></td><td>supersampling samples per pixel (default 1).</td></tr>
-<tr><td><code>setBatchSize(unsigned)</code> / <code>batchSize()</code></td><td>rays per batch, clamped [1, 1024], default 128 (script key <code>"RTBatch"</code>).</td></tr>
+<tr><td><code>setBatchSize(unsigned)</code> / <code>batchSize()</code></td><td>rays per batch, clamped [1, 1024], default 128 (<code>RayTrace.Global.Batch</code>).</td></tr>
 <tr><td><code>setImplicitQuality(maxSteps, hitThreshold)</code></td><td>implicit marcher budget/precision.</td></tr>
 <tr><td><code>setParametricQuality(maxSteps, hitThreshold, gridRes)</code></td><td>parametric marcher budget/precision + (u,v) grid resolution.</td></tr>
 <tr><td><code>setTime(double)</code></td><td>animation time <code>t</code> (default 0).</td></tr>
 <tr><td><code>setReflection(Reflection)</code> / <code>reflection()</code></td><td>POV-Ray-style mirror reflection (off by default).</td></tr>
+<tr><td><code>setShadows(bool)</code></td><td>enable shadow rays (off by default; <code>RayTrace.Lighting.Shadows</code>). Each hit traces one ray per light; occluded lights lose their diffuse+specular contribution.</td></tr>
+<tr><td><code>setSoftShadows(double radius)</code></td><td>soft-shadow light-disk radius (0 = hard shadows; &gt; 0 samples center + 4 rim points and averages the occlusions).</td></tr>
+<tr><td><code>setDepthOfField(apertureRadius, focusDistance = 0)</code></td><td>thin-lens DOF (0 = pinhole; focusDistance &le; 0 focuses on the camera target plane).</td></tr>
+<tr><td><code>setFog(Rgba color, double density)</code></td><td>exponential distance fog on surface hits (density 0 = off; the background is not fogged).</td></tr>
 <tr><td><code>setProgressCounter(shared_ptr&lt;atomic&lt;int&gt;&gt;)</code></td><td>percent-done reporting during <code>render()</code>.</td></tr>
 <tr><td><code>setCancelFlag(shared_ptr&lt;atomic&lt;bool&gt;&gt;)</code></td><td>cancellation from another thread (null image returned).</td></tr>
 <tr><td><code>render(width, height)</code></td><td>render and return the <code>QImage</code> (null on error/cancel).</td></tr>
@@ -277,6 +362,22 @@ compiled as part of the application.</p>
   <li><b>Threading</b>: rows are pulled dynamically, so unevenly expensive
       regions (fractal edges) balance automatically; closing the render window
       stops all workers promptly via the cancel flag.</li>
+  <li><b>Parametric Newton solver</b>: the batched 3&times;3 Newton
+      intersection replaces sphere tracing for parametric surfaces — exact
+      roots converge quadratically (no long march rounds), and smooth models
+      render ~2&times; faster (SinusPar 1024&times;768 AA4: 3.3&nbsp;s &rarr;
+      1.5&nbsp;s). The sphere-trace marcher only runs for rays the solver
+      cannot place (sub-pixel near-misses, poles, CND stepping).</li>
+  <li><b>Batched complex surfaces</b>: Param3D_C fields through the complex
+      parser's batched <code>Eval4</code> are ~7&times; faster than the scalar
+      path (a complex LDC scene: 17&nbsp;s &rarr; 2.4&nbsp;s wall), with
+      bit-identical output.</li>
+  <li><b>Shadow rays</b>: one extra batched trace per hit per light — expect
+      roughly 2&times; the trace cost with a single light; soft shadows sample
+      5 light positions, so ~5&times; the shadow cost (still batched).</li>
+  <li><b>Depth of field</b> costs nothing extra per se, but the bokeh needs
+      samples to converge: 2&times;2 sampling looks grainy, 4&times;4 is
+      smooth. Fog is free (a per-hit blend).</li>
 </ul>
 
 <h2 id="license">8. License</h2>
