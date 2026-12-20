@@ -280,6 +280,110 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
     if (!mt->NOISE_STR.empty())
         shading.noise = mt->NOISE_STR;
 
+    // ---- ray tracer options: the "RayTrace" object (POV-Ray style) --------
+    // "RayTrace": {
+    //   "Global":     { "Batch": N, "Eval2": bool },
+    //   "Tracing":    { "SphereTrace": bool | [per-component] },
+    //   "Lighting":   { "Shadows": bool, "SoftRadius": R },
+    //   "Camera":     { "Aperture": R, "FocusDistance": D },
+    //   "Atmosphere": { "Fog": { "Color": [r,g,b], "Density": D } } }
+    // The legacy top-level keys (RTBatch / RTSphereTrace / RTShadows / Eval2)
+    // keep working as fallbacks; the RayTrace object takes precedence. These
+    // are scene-level options and apply to every model kind (Iso3D, Param3D,
+    // Param3D_C, ...). Per-component SphereTrace is resolved in the Iso3D
+    // surface loop below.
+    {
+        const QJsonObject rtObj      = modelJson["RayTrace"].toObject();
+        const QJsonObject rtGlobal   = rtObj["Global"].toObject();
+        const QJsonObject rtLighting = rtObj["Lighting"].toObject();
+        const QJsonObject rtCamera   = rtObj["Camera"].toObject();
+        const QJsonObject rtFog      = rtObj["Atmosphere"].toObject()["Fog"].toObject();
+
+        // Batch mode (Eval2 vs Eval4) — shared with the viewer path.
+        {
+            bool ev2 = rtGlobal["Eval2"].toBool();
+            if (!ev2) ev2 = modelJson["Iso3D"].toObject()["Eval2"].toBool();
+            if (!ev2) ev2 = modelJson["Param3D"].toObject()["Eval2"].toBool();
+            if (!ev2) ev2 = modelJson["Param3D_C"].toObject()["Eval2"].toBool();
+            if (!ev2) ev2 = modelJson["Param4D"].toObject()["Eval2"].toBool();
+            if (!ev2) ev2 = modelJson["Param4D_C"].toObject()["Eval2"].toBool();
+            mmpswitch::setBatchMode(ev2 ? mmpswitch::BATCH_EVAL2
+                                        : mmpswitch::BATCH_EVAL4);
+        }
+        // Batch size (rays per batched evaluation; default 128, clamped to
+        // [1, 1024] inside setBatchSize).
+        {
+            QJsonValue bv = rtGlobal["Batch"];
+            if (!bv.isDouble()) bv = modelJson["Iso3D"].toObject()["RTBatch"];
+            if (!bv.isDouble()) bv = modelJson["Param3D"].toObject()["RTBatch"];
+            if (!bv.isDouble()) bv = modelJson["Param3D_C"].toObject()["RTBatch"];
+            if (!bv.isDouble()) bv = modelJson["Param4D"].toObject()["RTBatch"];
+            if (!bv.isDouble()) bv = modelJson["Param4D_C"].toObject()["RTBatch"];
+            if (bv.isDouble())
+                rt.setBatchSize(unsigned(bv.toDouble() < 1 ? 1
+                                         : (bv.toDouble() > 1024 ? 1024
+                                            : llround(bv.toDouble()))));
+        }
+        // Shadow rays + soft-shadow radius. An explicit "Shadows" value in
+        // the RayTrace object wins over the UI toggle in both directions;
+        // the legacy RTShadows key keeps its enable-only behaviour. A
+        // positive SoftRadius implies shadows unless Shadows says otherwise.
+        {
+            QJsonValue sv = rtLighting["Shadows"];
+            const bool shadowsExplicit = sv.isBool();
+            if (shadowsExplicit)
+                rt.setShadows(sv.toBool());
+            else
+            {
+                sv = modelJson["Iso3D"].toObject()["RTShadows"];
+                if (!sv.isBool()) sv = modelJson["Param3D"].toObject()["RTShadows"];
+                if (!sv.isBool()) sv = modelJson["Param3D_C"].toObject()["RTShadows"];
+                if (!sv.isBool()) sv = modelJson["Param4D"].toObject()["RTShadows"];
+                if (!sv.isBool()) sv = modelJson["Param4D_C"].toObject()["RTShadows"];
+                if (sv.isBool() && sv.toBool())
+                    rt.setShadows(true);
+            }
+            const QJsonValue sr = rtLighting["SoftRadius"];
+            if (sr.isDouble())
+            {
+                if (sr.toDouble() > 0.0)
+                {
+                    rt.setSoftShadows(sr.toDouble());
+                    if (!shadowsExplicit)
+                        rt.setShadows(true);
+                }
+            }
+        }
+        // Thin-lens depth of field (aperture radius; focus distance <= 0 or
+        // missing -> the camera target plane). An explicit Aperture (even 0)
+        // overrides the UI toggle.
+        {
+            const QJsonValue ap = rtCamera["Aperture"];
+            const QJsonValue fd = rtCamera["FocusDistance"];
+            if (ap.isDouble())
+                rt.setDepthOfField(ap.toDouble(),
+                                   fd.isDouble() ? fd.toDouble() : 0.0);
+        }
+        // Exponential distance fog (color defaults to a neutral haze; an
+        // explicit Density — including 0 — overrides the UI toggle).
+        {
+            const QJsonValue dens = rtFog["Density"];
+            if (dens.isDouble())
+            {
+                Rgba fogCol{0.62, 0.66, 0.72, 1.0};
+                const QJsonValue col = rtFog["Color"];
+                if (col.isArray() && col.toArray().size() >= 3)
+                {
+                    const QJsonArray ca = col.toArray();
+                    fogCol.r = ca.at(0).toDouble();
+                    fogCol.g = ca.at(1).toDouble();
+                    fogCol.b = ca.at(2).toDouble();
+                }
+                rt.setFog(fogCol, dens.toDouble());
+            }
+        }
+    }
+
     // ---- surfaces + bounding volume --------------------------------------
     double bminx = 1e30, bminy = 1e30, bminz = 1e30;
     double bmaxx = -1e30, bmaxy = -1e30, bmaxz = -1e30;
@@ -290,39 +394,20 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
     {
         IsoMasterThread* imt = iso->masterthread;
         uint n = imt->componentsNumber;
-        // Optional DE-aware sphere tracing opt-in (ray tracer only):
-        // Iso3D["RTSphereTrace"] — true for every component, or an array
-        // indexed by component. See Surface::sphereTrace.
+        // DE-aware sphere tracing opt-in: "RayTrace".Tracing.SphereTrace —
+        // true for every component, or an array indexed by component; the
+        // legacy Iso3D["RTSphereTrace"] key still works. See Surface::
+        // sphereTrace. (Scene-level options — batch, shadows, DOF, fog — are
+        // read from the "RayTrace" object at model level, above.)
         bool rtSphereAll = false;
         QJsonArray rtSphereArr;
         {
-            const QJsonValue v = modelJson["Iso3D"].toObject()["RTSphereTrace"];
+            QJsonValue v = modelJson["RayTrace"].toObject()["Tracing"]
+                                     .toObject()["SphereTrace"];
+            if (!v.isBool() && !v.isArray())
+                v = modelJson["Iso3D"].toObject()["RTSphereTrace"];
             if (v.isBool()) rtSphereAll = v.toBool();
             else if (v.isArray()) rtSphereArr = v.toArray();
-        }
-        // Batch mode selection (same key shape as the viewer path).
-        {
-            // "Eval2": true -> Eval2(); default Eval4().
-            bool ev2 = modelJson["Iso3D"].toObject()["Eval2"].toBool();
-            if (!ev2) ev2 = modelJson["Param3D"].toObject()["Eval2"].toBool();
-            if (!ev2) ev2 = modelJson["Param3D_C"].toObject()["Eval2"].toBool();
-            if (!ev2) ev2 = modelJson["Param4D"].toObject()["Eval2"].toBool();
-            if (!ev2) ev2 = modelJson["Param4D_C"].toObject()["Eval2"].toBool();
-            mmpswitch::setBatchMode(ev2 ? mmpswitch::BATCH_EVAL2
-                                        : mmpswitch::BATCH_EVAL4);
-        }
-        // Batch size ("RTBatch": rays per Eval4 batch; default 128,
-        // clamped to [1, 1024] inside setBatchSize).
-        {
-            QJsonValue bv = modelJson["Iso3D"].toObject()["RTBatch"];
-            if (!bv.isDouble()) bv = modelJson["Param3D"].toObject()["RTBatch"];
-            if (!bv.isDouble()) bv = modelJson["Param3D_C"].toObject()["RTBatch"];
-            if (!bv.isDouble()) bv = modelJson["Param4D"].toObject()["RTBatch"];
-            if (!bv.isDouble()) bv = modelJson["Param4D_C"].toObject()["RTBatch"];
-            if (bv.isDouble())
-                rt.setBatchSize(unsigned(bv.toDouble() < 1 ? 1
-                                         : (bv.toDouble() > 1024 ? 1024
-                                            : llround(bv.toDouble()))));
         }
         for (uint i = 0; i < n && i < imt->ImplicitStructs.size(); ++i)
         {

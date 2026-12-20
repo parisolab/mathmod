@@ -132,6 +132,10 @@ DrawingOptions::DrawingOptions(QWidget *parent) : QMainWindow(parent)
         ui.rtFalloffValue->setText(QString::number(ui.rtFalloffSlider->value() / 10.0, 'f', 1));
         ui.rtReflExpValue->setText(QString::number(ui.rtReflExpSlider->value() / 10.0, 'f', 1));
         ui.rtReflDepthValue->setText(QString::number(ui.rtReflDepthSlider->value()));
+        ui.rtSoftValue->setText(QString::number(ui.rtSoftSlider->value() / 100.0, 'f', 2));
+        ui.rtApertureValue->setText(QString::number(ui.rtApertureSlider->value() / 100.0, 'f', 2));
+        ui.rtFogValue->setText(QString::number(ui.rtFogSlider->value() / 100.0, 'f', 2));
+        ui.rtBatchValue->setText(QString::number(ui.rtBatchSlider->value()));
     };
     syncRtValueLabels();
     connect(ui.rtWidthSlider, &QSlider::valueChanged, this,
@@ -177,6 +181,22 @@ DrawingOptions::DrawingOptions(QWidget *parent) : QMainWindow(parent)
     // Optional checker floor (ray tracer only).
     connect(ui.rtFloorCheck, &QCheckBox::toggled, this,
             [this](bool on) { if (MathmodRef) MathmodRef->rayTracerFloor = on; });
+    // Ray tracer realism options (Appearance -> Ray Tracer). The model's
+    // "RayTrace" JSON object overrides these per script (see raytracerbridge).
+    connect(ui.rtShadowsCheck, &QCheckBox::toggled, this,
+            [this](bool on) { if (MathmodRef) MathmodRef->rayTracerShadows = on; });
+    connect(ui.rtSoftSlider, &QSlider::valueChanged, this,
+            [this, syncRtValueLabels](int) { syncRtValueLabels();
+                if (MathmodRef) MathmodRef->rayTracerSoftShadows = ui.rtSoftSlider->value(); });
+    connect(ui.rtApertureSlider, &QSlider::valueChanged, this,
+            [this, syncRtValueLabels](int) { syncRtValueLabels();
+                if (MathmodRef) MathmodRef->rayTracerAperture = ui.rtApertureSlider->value(); });
+    connect(ui.rtFogSlider, &QSlider::valueChanged, this,
+            [this, syncRtValueLabels](int) { syncRtValueLabels();
+                if (MathmodRef) MathmodRef->rayTracerFog = ui.rtFogSlider->value(); });
+    connect(ui.rtBatchSlider, &QSlider::valueChanged, this,
+            [this, syncRtValueLabels](int) { syncRtValueLabels();
+                if (MathmodRef) MathmodRef->rayTracerBatch = ui.rtBatchSlider->value(); });
     IndexcurrentComponent = -1;
     IsolistItemRef = nullptr;
     select.selectedoptions.showall = false;

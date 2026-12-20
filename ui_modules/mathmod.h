@@ -278,6 +278,13 @@ public:
     int rayTracerReflDepth = 3;      // reflection recursion depth (1..8)
     int rayTracerMaterialIndex = 0;  // MaterialList preset (0 = None / model colors)
     bool rayTracerFloor = false;     // optional checker floor (ray tracer only)
+    // Ray tracer realism options (Appearance -> Ray Tracer). The model's
+    // "RayTrace" JSON object overrides these per script (see raytracerbridge).
+    bool rayTracerShadows = false;    // shadow rays
+    int  rayTracerSoftShadows = 0;    // soft shadow radius (0..100 -> 0.00..1.00)
+    int  rayTracerAperture = 0;       // depth-of-field aperture (0..50 -> 0.00..0.50)
+    int  rayTracerFog = 0;            // fog density (0..50 -> 0.00..0.50)
+    int  rayTracerBatch = 128;        // rays per batched evaluation
     // Viewer-side material preset (same combo as the ray tracer): parsed
     // coefficients kept so the OpenGL viewer stays synchronized with the
     // ray-traced appearance (pigment color, finish light scales,

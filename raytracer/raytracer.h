@@ -365,6 +365,30 @@ public:
     void setReflection(const Reflection& reflection);
     Reflection reflection() const;
 
+    // Shadow rays ("RayTrace".Lighting.Shadows, legacy script key
+    // "RTShadows"). Off by default: when on, every hit traces one ray per
+    // light and a surface in the way blocks that light's diffuse+specular
+    // (ambient is uniform and stays lit). Roughly doubles the trace cost for
+    // one light, so it is opt-in per model.
+    void setShadows(bool enabled);
+
+    // Soft shadow radius (world units). 0 (default) = hard point-light
+    // shadows; > 0 samples a small disk around each light (center + 4 rim
+    // points) and averages the occlusions, producing penumbrae — 5 shadow
+    // rays per light instead of 1.
+    void setSoftShadows(double radius);
+
+    // Thin-lens depth of field. apertureRadius 0 (default) = pinhole camera;
+    // > 0 jitters ray origins over a lens disk and aims them at the focus
+    // point, defocusing everything outside the focal distance. focusDistance
+    // <= 0 (default) focuses on the camera target plane.
+    void setDepthOfField(double apertureRadius, double focusDistance = 0.0);
+
+    // Exponential distance fog on surface hits: the shaded color blends
+    // toward `color` by 1 - exp(-density * t), giving atmospheric depth.
+    // density 0 (default) = no fog. The background/miss color is not fogged.
+    void setFog(const Rgba& color, double density);
+
     // Optional progress reporting for long renders: when a counter is set,
     // render() stores the percent done (0-100) into it as it traces scanlines.
     // The caller keeps its own std::shared_ptr, so the counter stays readable

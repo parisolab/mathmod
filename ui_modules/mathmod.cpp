@@ -17,6 +17,7 @@
  *   Free Software Foundation, Inc.,                                       *
  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA            *
  ***************************************************************************/
+#include <cstdio>   // TEMP: render-camera logging
 #include "mathmod.h"
 #include "raytracerbridge.h"
 #include "../raytracer/raytracer.h"
@@ -2388,6 +2389,19 @@ void MathMod::rayTraceCurrentModel()
 {
     raytracer::RayTracer *rt = new raytracer::RayTracer();
     QString error;
+
+    // Appearance -> Ray Tracer realism defaults (shadows, soft shadows,
+    // depth of field, fog, batch size). Applied BEFORE buildScene so the
+    // model's "RayTrace" JSON object overrides them per script.
+    rt->setShadows(rayTracerShadows);
+    rt->setSoftShadows(rayTracerSoftShadows / 100.0);
+    if (rayTracerAperture > 0)
+        rt->setDepthOfField(rayTracerAperture / 100.0, 0.0);
+    if (rayTracerFog > 0)
+        rt->setFog(raytracer::Rgba{0.62, 0.66, 0.72, 1.0},
+                   rayTracerFog / 100.0);
+    if (rayTracerBatch > 0)
+        rt->setBatchSize(unsigned(rayTracerBatch));
     // The viewer's fitted mesh bounds (model space, BoxMin/Max members) are
     // the real surface extent — prefer them over the JSON Xmin..Zmax for the
     // ray tracer's bounding spheres (see buildScene).
@@ -2498,6 +2512,14 @@ void MathMod::rayTraceCurrentModel()
         cam.up = up;
         cam.fovDegrees = 60.0;             // same vertical FOV as the viewer
         rt->setCamera(cam);
+        // TEMP: log the render camera so a thin-tip render can be reproduced.
+        if (FILE* dbg = fopen("/tmp/mathmod_rt_camera.txt", "w"))
+        {
+            fprintf(dbg, "CAM pos=(%.6f,%.6f,%.6f) dir=(%.6f,%.6f,%.6f) up=(%.6f,%.6f,%.6f) fov=%.1f\n",
+                    cam.position.x(), cam.position.y(), cam.position.z(),
+                    dir.x(), dir.y(), dir.z(), up.x(), up.y(), up.z(), cam.fovDegrees);
+            fclose(dbg);
+        }
 
         // Match the viewer's shading: the Appearance panel's ambient /
         // diffuse / specular colors and shininess drive the ray tracer's

@@ -85,6 +85,16 @@ inline double clampd(double v, double lo, double hi)
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
+// Deterministic 32-bit hash -> [0,1): used for the depth-of-field aperture
+// (lens disk) sampling so every ray gets a stable, well-distributed sample.
+inline double rtHash01(unsigned long long x)
+{
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    return double(x & 0xFFFFFFULL) / double(0xFFFFFFULL);
+}
+
 // NaN/inf guard: exact singularities (poles/zeros of the color formulas)
 // evaluate to non-finite values — map them to 0 instead of letting NaN
 // poison the pixel (black speckles).
@@ -730,11 +740,55 @@ static void evalSurfBatch(const ParametricSurface& ps, int chan,
         for (unsigned i = 0; i < nb; ++i) out[i] = 0;
         return;
     }
+    // Batched complex evaluation: MPParserC is a Parser<Cplx> and shares the
+    // real parser's status protocol (6 = success, 5 = Eval2 if-divergence).
+    // The bytecode walk is amortized over the batch exactly as for real
+    // surfaces; on any parser error the batch falls back to per-element
+    // scalar evaluation, guarded by a per-parser streak so a persistently
+    // divergent expression stops retrying the batch. Results always match
+    // the scalar path (Eval4/Eval return identical values).
+    thread_local std::map<MPParserC*, unsigned> cFailStreaks;
+    unsigned& cStreak = cFailStreaks[p];
+    if (cStreak < 64)
+    {
+        std::vector<MPParserC::Cplx> cv(nb * 4);
+        for (unsigned i = 0; i < nb; ++i)
+        {
+            const double u = vars[i*3+0], v = vars[i*3+1], t = vars[i*3+2];
+            cv[i*4+0] = MPParserC::Cplx(u, 0.0);
+            cv[i*4+1] = MPParserC::Cplx(v, 0.0);
+            cv[i*4+2] = MPParserC::Cplx(t, 0.0);
+            cv[i*4+3] = MPParserC::Cplx(u, v);
+        }
+        std::vector<MPParserC::Cplx> res(nb);
+        const MPParserC::Cplx status = p->EvalBatch(&cv[0], 4, &res[0], nb);
+        if (status.real() == double(mmp::EVAL_NO_ERROR))
+        {
+            cStreak = 0;
+            for (unsigned i = 0; i < nb; ++i) out[i] = res[i].real();
+            return;
+        }
+        if (status.real() != double(mmp::IF_FUNCT_ERROR) || ++cStreak < 64)
+        {
+            // Divergent group (Eval2 mode) or other parser error: scalar.
+            for (unsigned i = 0; i < nb; ++i)
+            {
+                MPParserC::Cplx cv1[4] = { MPParserC::Cplx(vars[i*3+0], 0.0),
+                                           MPParserC::Cplx(vars[i*3+1], 0.0),
+                                           MPParserC::Cplx(vars[i*3+2], 0.0),
+                                           MPParserC::Cplx(vars[i*3+0], vars[i*3+1]) };
+                out[i] = p->Eval(cv1).real();
+            }
+            return;
+        }
+        // Streak limit reached: always-scalar below.
+    }
     for (unsigned i = 0; i < nb; ++i)
     {
-        const double u = vars[i*3+0], v = vars[i*3+1], t = vars[i*3+2];
-        MPParserC::Cplx cv[4] = { MPParserC::Cplx(u, 0.0), MPParserC::Cplx(v, 0.0),
-                                  MPParserC::Cplx(t, 0.0), MPParserC::Cplx(u, v) };
+        MPParserC::Cplx cv[4] = { MPParserC::Cplx(vars[i*3+0], 0.0),
+                                  MPParserC::Cplx(vars[i*3+1], 0.0),
+                                  MPParserC::Cplx(vars[i*3+2], 0.0),
+                                  MPParserC::Cplx(vars[i*3+0], vars[i*3+1]) };
         out[i] = p->Eval(cv).real();
     }
 }
@@ -1289,13 +1343,21 @@ static void batchNewtonImplicit(const CompiledSurface& cs,
 //     converged (u,v) and the better result is kept. A ray skimming a fold
 //     then keeps tracking the sheet it is on instead of being thrown into a
 //     distant local minimum by the grid seed.
-static void batchTraceParametric(const CompiledSurface& cs,
-                                 std::vector<Ray>& rays, std::vector<Hit>& hits,
-                                 int maxSteps, double threshold, double footPerT)
+// Coverage radius multiplier (in pixels) for the parametric marcher's hit
+// acceptance. See the thrI comment in marchParametricFallback.
+static constexpr double kCoveragePx = 2.5;
+
+// Sphere-trace marcher over the unsigned distance min |S(u,v) - p|. Runs
+// as the fallback of batchTraceParametric below: rays the Newton solver
+// already placed (hits[a].found) are skipped, everything else — true
+// near-misses kept by the footprint acceptance, pathological poles, CND
+// stepping — is handled exactly as before.
+static void marchParametricFallback(const CompiledSurface& cs,
+                                    std::vector<Ray>& rays, std::vector<Hit>& hits,
+                                    int maxSteps, double threshold, double footPerT)
 {
     const ParametricSurface& ps = *cs.paramSurf;
     const unsigned R = unsigned(rays.size());
-    hits.assign(R, Hit());
 
     struct St
     {
@@ -1313,6 +1375,8 @@ static void batchTraceParametric(const CompiledSurface& cs,
     std::vector<St> st(R);
     for (unsigned i = 0; i < R; ++i)
     {
+        if (hits[i].found)   // placed by the Newton solver above
+            continue;
         // Bounding-sphere clip (same as the scalar marcher).
         const Vec3 oc = rays[i].o - ps.bCenter;
         const double b = oc.dot(rays[i].d);
@@ -1559,7 +1623,13 @@ static void batchTraceParametric(const CompiledSurface& cs,
             const size_t a = active[j];
             const double dist = distA[j];
             st[a].dist = dist;
-            const double thrI = std::max(thrBase, footPerT * st[a].t);
+            // Coverage radius: the pixel footprint scaled by kCoveragePx.
+            // Sub-pixel-thin features (domain-border slivers, near-singular
+            // needle tips) otherwise leave rays passing a couple of pixels
+            // away rendering black — the jagged chips/notches at borders and
+            // singularity extremities. The factor trades a slight silhouette
+            // fattening for solid, mesh-like edges.
+            const double thrI = std::max(thrBase, kCoveragePx * footPerT * st[a].t);
 
             // Signed height at the current sample (tangents from the last
             // GN stencil of the adopted pass).
@@ -1571,11 +1641,6 @@ static void batchTraceParametric(const CompiledSurface& cs,
             else
                 sgn = st[a].havePrev ? st[a].sPrev : 1.0;
 
-            if (std::fabs(rays[a].d.x + 0.244102) < 3e-3 &&
-                std::fabs(rays[a].d.y - 0.369820) < 3e-3 &&
-                std::fabs(rays[a].d.z + 0.896464) < 3e-3)   // RTDBG6
-                fprintf(stderr, "RTDBG6 t=%.5f u=%.5f v=%.5f dist=%.6f sgn=%+.6f havePrev=%d sPrev=%+.6f\n",
-                        st[a].t, bu[a], bv[a], dist, sgn, (int)st[a].havePrev, st[a].sPrev);
             if (dist < thrI)
             {
                 if (cs.condition)
@@ -1604,7 +1669,18 @@ static void batchTraceParametric(const CompiledSurface& cs,
             // close. Sign flips are rare on clean approaches (s keeps one
             // sign), and brackets that are not real crossings are rejected
             // cheaply at finalize by the coverage check.
-            if (st[a].havePrev && st[a].sPrev * sgn <= 0.0)
+            // Same-sheet guard: a sign flip only counts as a crossing when
+            // nearest(p) stayed on the same local sheet. When the ray moves
+            // past one fold (ridge) toward another (corner slope), the grid
+            // scan can jump (u,v) across sheets and the tangent-plane height
+            // flips sign without the ray having crossed anything — bracketing
+            // that fake flip spawns a bogus bisection and the failed-bracket
+            // resume then skips past the true surface (contour cracks).
+            const double duv = std::hypot(bu[a] - st[a].uPrev,
+                                          bv[a] - st[a].vPrev);
+            const double cellUV = spanUV / double(std::max(1, std::min(ps.nu, ps.nv) - 1));
+            if (st[a].havePrev && st[a].sPrev * sgn <= 0.0 &&
+                duv < 2.5 * cellUV)
             {
                 Brk bk;
                 bk.tA = st[a].tPrev; bk.sA = st[a].sPrev;
@@ -1659,7 +1735,7 @@ static void batchTraceParametric(const CompiledSurface& cs,
                 // Snap the seed onto the surface at the midpoint before
                 // reading its side, so a coarse (u,v) midpoint cannot drift
                 // off a steep sheet.
-                runGN(liveRays, lU, lV, 3);
+                runGN(liveRays, lU, lV, 8);
                 std::vector<double> mDist, mSgn;
                 evalSigned(liveRays, lU, lV, mDist, mSgn);
                 for (size_t jj = 0; jj < liveJ.size(); ++jj)
@@ -1702,17 +1778,14 @@ static void batchTraceParametric(const CompiledSurface& cs,
                     brks[j].failed = true;
                 if (brks[j].failed)
                 {
-                    st[a].t = brks[j].tB;
-                    std::vector<unsigned> one(1, unsigned(a));
-                    std::vector<double> oU(1, brks[j].uB), oV(1, brks[j].vB);
-                    std::vector<double> d1; std::vector<Vec3> s1;
-                    evalAt(one, oU, oV, d1, s1);
-                    st[a].havePrev = true;
-                    st[a].tPrev = st[a].t;
-                    st[a].sPrev = brks[j].sB;
-                    st[a].distPrev = d1[0];
-                    st[a].uPrev = brks[j].uB; st[a].vPrev = brks[j].vB;
-                    st[a].t += std::max(d1[0] * 0.9, 1e-6);
+                    // Do NOT teleport to tB: the bracket may have been bogus
+                    // (sheet-to-sheet nearest jump) or the midpoint GN left
+                    // bestDist unconverged, and tB can sit behind the true
+                    // surface — resuming from there skips it (black crack).
+                    // Advance conservatively from the last clean sample
+                    // instead and restart bracket tracking.
+                    st[a].t = st[a].tPrev + std::max(st[a].distPrev * 0.45, 1e-5);
+                    st[a].havePrev = false;
                     if (st[a].t > st[a].tExit)
                         st[a].marching = false;
                     continue;
@@ -1863,6 +1936,364 @@ static void batchTraceParametric(const CompiledSurface& cs,
         }
     }
 }
+/*****************************************************************************
+ **        Grid-quad AABB seeding + batched 3x3 Newton ray/surface solver    **
+ **                                                                         **
+ ** The sphere-trace marcher above tracks the unsigned distance field       **
+ ** min |S(u,v) - p|. On folded or multi-layered surfaces the nearest      **
+ ** point jumps between sheets (medial axis / cut locus): the signed        **
+ ** tangent-plane height flips sign in empty air, brackets converge to      **
+ ** nothing, and a resumed march can step over the true surface — the       **
+ ** blocky cutouts and contour cracks seen on SinusPar and                 **
+ ** Lifted_Domain_Coloring.                                                **
+ **                                                                         **
+ ** This solver never computes an unsigned distance. It solves the exact   **
+ ** ray/surface equation F(u,v,t) = S(u,v) - (o + t*d) = 0:                **
+ **                                                                         **
+ **   Stage A  the sample grid's cells become padded AABBs, grouped into    **
+ **            a 4x4 block hierarchy; every cell AABB the ray enters is a   **
+ **            Newton seed, so no sheet can be tunnelled through.           **
+ **   Stage B  batched 3x3 Newton-Raphson on (u, v, t) with the exact       **
+ **            Jacobian J = [Su Sv -d], solved in closed form by Cramer's   **
+ **            rule; rays parallel to the silhouette (det ~ 0) fall back    **
+ **            to a 2D Gauss-Newton projection at fixed t.                  **
+ **   Stage C  validation (domain bounds, ray range, residual, CND          **
+ **            condition); the closest valid root wins.                     **
+ **                                                                         **
+ ** Rays Newton cannot place (true near-misses, pathological poles) fall    **
+ ** through to the sphere-trace marcher, which keeps the sub-pixel          **
+ ** coverage acceptance and the proven edge-case handling.                  **
+ *****************************************************************************/
+
+// Padded AABBs of the sample grid's cells, grouped 4x4 into blocks.
+struct ParamGridBoxes
+{
+    std::vector<Vec3> qLo, qHi;   // (qu*qv) padded quad AABBs, row-major (i*qv+j)
+    std::vector<Vec3> bLo, bHi;   // block AABBs (bqU*bqV)
+    int qu = 0, qv = 0;           // quad counts per axis
+    int bqU = 0, bqV = 0;         // block counts per axis
+};
+
+static inline void aabbAddPoint(Vec3& lo, Vec3& hi, const Vec3& p)
+{
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
+        return;                    // poisoned sample (pole): contributes nothing
+    lo.x = std::min(lo.x, p.x); lo.y = std::min(lo.y, p.y); lo.z = std::min(lo.z, p.z);
+    hi.x = std::max(hi.x, p.x); hi.y = std::max(hi.y, p.y); hi.z = std::max(hi.z, p.z);
+}
+
+static void buildParamGridBoxes(const ParametricSurface& ps, ParamGridBoxes& out)
+{
+    out.qu = ps.nu - 1;
+    out.qv = ps.nv - 1;
+    if (out.qu <= 0 || out.qv <= 0)
+        return;
+    const size_t nv = size_t(ps.nv);
+    const size_t nq = size_t(out.qu) * out.qv;
+    out.qLo.resize(nq); out.qHi.resize(nq);
+    for (int i = 0; i < out.qu; ++i)
+        for (int j = 0; j < out.qv; ++j)
+        {
+            const size_t k = size_t(i) * out.qv + j;
+            Vec3 lo(1e300, 1e300, 1e300), hi(-1e300, -1e300, -1e300);
+            aabbAddPoint(lo, hi, ps.pts[size_t(i) * nv + j]);
+            aabbAddPoint(lo, hi, ps.pts[size_t(i + 1) * nv + j]);
+            aabbAddPoint(lo, hi, ps.pts[size_t(i) * nv + j + 1]);
+            aabbAddPoint(lo, hi, ps.pts[size_t(i + 1) * nv + j + 1]);
+            if (lo.x > hi.x)   // every corner poisoned: degenerate cell
+            {
+                out.qLo[k] = Vec3(0, 0, 0);
+                out.qHi[k] = Vec3(0, 0, 0);
+                continue;
+            }
+            // 15% of the cell diagonal as curvature headroom, so a bump
+            // inside the cell cannot poke outside the box.
+            const double pad = std::max(0.15 * (hi - lo).length(), 1e-9);
+            out.qLo[k] = lo - Vec3(pad, pad, pad);
+            out.qHi[k] = hi + Vec3(pad, pad, pad);
+        }
+    out.bqU = (out.qu + 3) / 4;
+    out.bqV = (out.qv + 3) / 4;
+    const size_t nb = size_t(out.bqU) * out.bqV;
+    out.bLo.resize(nb); out.bHi.resize(nb);
+    for (int bi = 0; bi < out.bqU; ++bi)
+        for (int bj = 0; bj < out.bqV; ++bj)
+        {
+            const size_t k = size_t(bi) * out.bqV + bj;
+            Vec3 lo(1e300, 1e300, 1e300), hi(-1e300, -1e300, -1e300);
+            for (int i = bi * 4; i < std::min(bi * 4 + 4, out.qu); ++i)
+                for (int j = bj * 4; j < std::min(bj * 4 + 4, out.qv); ++j)
+                {
+                    const size_t q = size_t(i) * out.qv + j;
+                    aabbAddPoint(lo, hi, out.qLo[q]);
+                    aabbAddPoint(lo, hi, out.qHi[q]);
+                }
+            if (lo.x > hi.x)
+            {
+                out.bLo[k] = Vec3(0, 0, 0);
+                out.bHi[k] = Vec3(0, 0, 0);
+                continue;
+            }
+            const double pad = 1e-9;
+            out.bLo[k] = lo - Vec3(pad, pad, pad);
+            out.bHi[k] = hi + Vec3(pad, pad, pad);
+        }
+}
+
+static void batchTraceParametric(const CompiledSurface& cs,
+                                 std::vector<Ray>& rays, std::vector<Hit>& hits,
+                                 int maxSteps, double threshold, double footPerT)
+{
+    const ParametricSurface& ps = *cs.paramSurf;
+    const unsigned R = unsigned(rays.size());
+    hits.assign(R, Hit());
+
+    // --- bounding-sphere clip (same as the marcher's) ----------------------
+    std::vector<unsigned> active;
+    std::vector<double> tEnt(R, 0), tExi(R, 0);
+    for (unsigned i = 0; i < R; ++i)
+    {
+        const Vec3 oc = rays[i].o - ps.bCenter;
+        const double b = oc.dot(rays[i].d);
+        const double c = oc.dot(oc) - ps.bRadius * ps.bRadius;
+        const double disc = b * b - c;
+        if (disc < 0)
+            continue;
+        const double sq = std::sqrt(disc);
+        double t0 = -b - sq, t1 = -b + sq;
+        if (t1 < t0) std::swap(t0, t1);
+        tEnt[i] = std::max(rays[i].tMin, t0);
+        tExi[i] = std::min(1e6, t1);
+        if (tEnt[i] < tExi[i])
+            active.push_back(i);
+    }
+    if (active.empty())
+        return;
+
+    // --- Stage A: padded grid-quad AABBs + 4x4 block hierarchy -------------
+    ParamGridBoxes boxes;
+    buildParamGridBoxes(ps, boxes);
+    if (boxes.qu <= 0 || boxes.qv <= 0)
+        return;   // degenerate grid: the marcher below decides everything
+
+    const double spanUV = std::max(ps.u1 - ps.u0, ps.v1 - ps.v0);
+    const double cellU = (ps.u1 - ps.u0) / double(boxes.qu);
+    const double cellV = (ps.v1 - ps.v0) / double(boxes.qv);
+    const double epsUV = 1e-4 * spanUV;     // boundary tolerance while iterating
+    const double maxStep = spanUV * 0.25;
+    const double h = std::max(1e-7, 1e-6 * spanUV);   // stencil, as in the marcher
+
+    struct Cand { unsigned a; double u, v, t; };
+    std::vector<Cand> cands;
+    cands.reserve(active.size() * 2);
+    const int maxCands = 64;
+    for (size_t j = 0; j < active.size(); ++j)
+    {
+        const unsigned a = active[j];
+        const Ray& ray = rays[a];
+        int got = 0;
+        for (int bi = 0; bi < boxes.bqU && got < maxCands; ++bi)
+            for (int bj = 0; bj < boxes.bqV && got < maxCands; ++bj)
+            {
+                const size_t bk = size_t(bi) * boxes.bqV + bj;
+                double te, tx;
+                if (!clipToBox(ray, boxes.bLo[bk], boxes.bHi[bk],
+                               tEnt[a], tExi[a], te, tx))
+                    continue;
+                for (int i = bi * 4; i < std::min(bi * 4 + 4, boxes.qu); ++i)
+                    for (int qj = bj * 4; qj < std::min(bj * 4 + 4, boxes.qv); ++qj)
+                    {
+                        const size_t qk = size_t(i) * boxes.qv + qj;
+                        double qe, qx;
+                        if (!clipToBox(ray, boxes.qLo[qk], boxes.qHi[qk],
+                                       te, tx, qe, qx))
+                            continue;
+                        Cand c;
+                        c.a = a;
+                        c.u = ps.u0 + (double(i) + 0.5) * cellU;
+                        c.v = ps.v0 + (double(qj) + 0.5) * cellV;
+                        c.t = 0.5 * (qe + qx);
+                        cands.push_back(c);
+                        if (++got >= maxCands)
+                            break;
+                    }
+            }
+    }
+    if (cands.empty())
+        return;   // nothing near any cell: the marcher below decides
+
+    // --- Stage B: batched 3x3 Newton-Raphson on S(u,v) - ray(t) = 0 --------
+    const int newtonIters = 12;
+    const size_t NC = cands.size();
+    std::vector<char> done(NC, 0);
+    std::vector<double> cu(NC), cv(NC), ct(NC);
+    for (size_t k = 0; k < NC; ++k)
+    { cu[k] = cands[k].u; cv[k] = cands[k].v; ct[k] = cands[k].t; }
+
+    std::vector<double> vars(NC * 15);
+    std::vector<double> rx(NC * 5), ry(NC * 5), rz(NC * 5);
+    for (int iter = 0; iter < newtonIters; ++iter)
+    {
+        std::vector<size_t> live;
+        for (size_t k = 0; k < NC; ++k)
+            if (!done[k]) live.push_back(k);
+        if (live.empty())
+            break;
+        for (size_t jj = 0; jj < live.size(); ++jj)
+        {
+            const double U = cu[live[jj]], V = cv[live[jj]];
+            double* v = &vars[jj * 15];
+            v[0]=U;     v[1]=V;     v[2]=cs.timeValue;
+            v[3]=U+h;   v[4]=V;     v[5]=cs.timeValue;
+            v[6]=U-h;   v[7]=V;     v[8]=cs.timeValue;
+            v[9]=U;     v[10]=V+h;  v[11]=cs.timeValue;
+            v[12]=U;    v[13]=V-h;  v[14]=cs.timeValue;
+        }
+        // 5 variable sets per candidate (S, u±h, v±h) — the batch count is
+        // the number of SETS, not the number of candidates.
+        evalSurfBatch(ps, 0, vars, unsigned(live.size()) * 5, &rx[0]);
+        evalSurfBatch(ps, 1, vars, unsigned(live.size()) * 5, &ry[0]);
+        evalSurfBatch(ps, 2, vars, unsigned(live.size()) * 5, &rz[0]);
+        for (size_t jj = 0; jj < live.size(); ++jj)
+        {
+            const size_t k = live[jj];
+            const Ray& ray = rays[cands[k].a];
+            const Vec3 S(rx[jj*5], ry[jj*5], rz[jj*5]);
+            const Vec3 Su((rx[jj*5+1] - rx[jj*5+2]) * (1.0 / (2 * h)),
+                          (ry[jj*5+1] - ry[jj*5+2]) * (1.0 / (2 * h)),
+                          (rz[jj*5+1] - rz[jj*5+2]) * (1.0 / (2 * h)));
+            const Vec3 Sv((rx[jj*5+3] - rx[jj*5+4]) * (1.0 / (2 * h)),
+                          (ry[jj*5+3] - ry[jj*5+4]) * (1.0 / (2 * h)),
+                          (rz[jj*5+3] - rz[jj*5+4]) * (1.0 / (2 * h)));
+            const Vec3 r = S - ray.at(ct[k]);
+            // Poisoned stencil (pole/NaN): drop the candidate — validation
+            // below rejects it through the same finiteness test.
+            if (!std::isfinite(r.x) || !std::isfinite(r.y) || !std::isfinite(r.z) ||
+                !std::isfinite(Su.x) || !std::isfinite(Su.y) || !std::isfinite(Su.z) ||
+                !std::isfinite(Sv.x) || !std::isfinite(Sv.y) || !std::isfinite(Sv.z))
+            {
+                done[k] = 1;
+                continue;
+            }
+            const Vec3 N = Su.cross(Sv);
+            const double det = N.dot(ray.d);   // -det(J), J = [Su Sv -d]
+            double duS = 0, dvS = 0, dtS = 0;
+            if (std::fabs(det) > 1e-14)
+            {
+                // Cramer's rule for J * [du, dv, dt]^T = -r (no inversion).
+                const double invDet = 1.0 / det;
+                duS = -ray.d.dot(r.cross(Sv)) * invDet;
+                dvS = -ray.d.dot(Su.cross(r)) * invDet;
+                dtS =  N.dot(r) * invDet;
+            }
+            else
+            {
+                // Silhouette-parallel ray: 2D Gauss-Newton projection at fixed t.
+                const double aa = Su.dot(Su), bb = Su.dot(Sv), cc = Sv.dot(Sv);
+                const double gDet = aa * cc - bb * bb;
+                if (std::fabs(gDet) > 1e-14)
+                {
+                    const double drU = Su.dot(r), drV = Sv.dot(r);
+                    duS = (-drU * cc + bb * drV) / gDet;
+                    dvS = (bb * drU - aa * drV) / gDet;
+                }
+            }
+            duS = clampd(duS, -maxStep, maxStep);
+            dvS = clampd(dvS, -maxStep, maxStep);
+            dtS = clampd(dtS, -4.0 * ps.bRadius, 4.0 * ps.bRadius);
+            cu[k] = clampd(cu[k] + duS, ps.u0 - epsUV, ps.u1 + epsUV);
+            cv[k] = clampd(cv[k] + dvS, ps.v0 - epsUV, ps.v1 + epsUV);
+            ct[k] = clampd(ct[k] + dtS, tEnt[cands[k].a], tExi[cands[k].a]);
+            if (std::fabs(duS) + std::fabs(dvS) + std::fabs(dtS) < 1e-10)
+                done[k] = 1;
+        }
+    }
+
+    // --- Stage C: validation; closest valid root wins ----------------------
+    std::vector<double> fvars(NC * 3);
+    std::vector<double> fx(NC), fy(NC), fz(NC);
+    for (size_t k = 0; k < NC; ++k)
+    {
+        fvars[k*3+0] = clampd(cu[k], ps.u0, ps.u1);
+        fvars[k*3+1] = clampd(cv[k], ps.v0, ps.v1);
+        fvars[k*3+2] = cs.timeValue;
+    }
+    evalSurfBatch(ps, 0, fvars, unsigned(NC), &fx[0]);
+    evalSurfBatch(ps, 1, fvars, unsigned(NC), &fy[0]);
+    evalSurfBatch(ps, 2, fvars, unsigned(NC), &fz[0]);
+
+    // CND condition at the candidates that pass the geometric checks.
+    std::vector<char> cndOK(NC, 0);
+    if (cs.condition)
+    {
+        std::vector<size_t> needCnd;
+        std::vector<double> cvars(NC * 6);
+        for (size_t k = 0; k < NC; ++k)
+        {
+            const unsigned a = cands[k].a;
+            if (cu[k] < ps.u0 - 1e-6 || cu[k] > ps.u1 + 1e-6 ||
+                cv[k] < ps.v0 - 1e-6 || cv[k] > ps.v1 + 1e-6)
+                continue;
+            if (ct[k] < tEnt[a] - 1e-9 || ct[k] > tExi[a] + 1e-9)
+                continue;
+            const Vec3 S(fx[k], fy[k], fz[k]);
+            const double res = (S - rays[a].at(ct[k])).length();
+            if (!std::isfinite(res) ||
+                res >= std::max(threshold, footPerT * ct[k] * 0.25))
+                continue;
+            cvars[k*6+0] = S.x;   cvars[k*6+1] = S.y;   cvars[k*6+2] = S.z;
+            cvars[k*6+3] = fvars[k*3+0];
+            cvars[k*6+4] = fvars[k*3+1];
+            cvars[k*6+5] = cs.timeValue;
+            needCnd.push_back(k);
+        }
+        if (!needCnd.empty())
+        {
+            std::vector<double> csub(needCnd.size() * 6);
+            for (size_t j = 0; j < needCnd.size(); ++j)
+                for (int m = 0; m < 6; ++m)
+                    csub[j*6+m] = cvars[needCnd[j]*6+m];
+            std::vector<double> cres(needCnd.size());
+            evalBatchRaw(cs.condition, 6, csub, unsigned(needCnd.size()), &cres[0]);
+            for (size_t j = 0; j < needCnd.size(); ++j)
+            {
+                const double c = cres[j];
+                const bool pass = std::isfinite(c) && c > 0.5;
+                cndOK[needCnd[j]] = pass ? ((cs.cndAccept & 1u) != 0)
+                                         : ((cs.cndAccept & 2u) != 0);
+            }
+        }
+    }
+
+    for (size_t k = 0; k < NC; ++k)
+    {
+        const unsigned a = cands[k].a;
+        if (cu[k] < ps.u0 - 1e-6 || cu[k] > ps.u1 + 1e-6 ||
+            cv[k] < ps.v0 - 1e-6 || cv[k] > ps.v1 + 1e-6)
+            continue;                       // outside the domain: invalid root
+        if (ct[k] < tEnt[a] - 1e-9 || ct[k] > tExi[a] + 1e-9)
+            continue;                       // outside the ray's valid range
+        const Vec3 S(fx[k], fy[k], fz[k]);
+        const double res = (S - rays[a].at(ct[k])).length();
+        if (!std::isfinite(res) ||
+            res >= std::max(threshold, footPerT * ct[k] * 0.25))
+            continue;                       // not converged onto the surface
+        if (cs.condition && !cndOK[k])
+            continue;                       // rejected by the CND mask
+        if (!hits[a].found || ct[k] < hits[a].t)
+        {
+            Hit hh;
+            hh.found = true; hh.t = ct[k]; hh.pos = S;
+            hh.u = fvars[k*3+0]; hh.v = fvars[k*3+1];
+            hits[a] = hh;
+        }
+    }
+
+    // Everything not placed above (true near-misses kept by the footprint
+    // acceptance, pathological poles, CND stepping) goes to the marcher.
+    marchParametricFallback(cs, rays, hits, maxSteps, threshold, footPerT);
+}
+
 } // end of the anonymous namespace
 
 /*****************************************************************************
@@ -1882,6 +2313,26 @@ public:
 
     // POV-Ray style mirror reflection (see raytracer.h).
     Reflection reflection;
+
+    // Opt-in shadow rays ("RayTrace".Lighting.Shadows, legacy "RTShadows").
+    // When enabled every primary hit traces one ray per light toward it; a
+    // hit before the light blocks that light's diffuse+specular (ambient is
+    // uniform and stays).
+    bool shadows = false;
+
+    // Soft shadow radius (world units): 0 = hard point-light shadows; > 0
+    // samples a small disk around each light and stores the occluded
+    // fraction per light, producing penumbrae.
+    double softShadowRadius = 0.0;
+
+    // Thin-lens depth of field: aperture radius (0 = pinhole) and focus
+    // distance (<= 0 -> the camera target plane).
+    double apertureRadius = 0.0;
+    double focusDistance = 0.0;
+
+    // Exponential distance fog on surface hits (density 0 = off).
+    Rgba fogColor{0.62, 0.66, 0.72, 1.0};
+    double fogDensity = 0.0;
 
     // Optional flat color override (material presets with their own pigment).
     bool hasColorOverride = false;
@@ -2000,6 +2451,13 @@ public:
                 const int nRays = (px1 - px0) * nsamples;
                 rays.resize(nRays);
                 int r = 0;
+                // Thin-lens depth of field: with an aperture radius > 0 each
+                // ray starts from a hash-jittered point on the lens disk and
+                // aims at the focus point (the camera target plane by
+                // default), so everything outside the focal distance blurs.
+                const double focusDist = focusDistance > 0.0
+                        ? focusDistance
+                        : double((camera.target - camera.position).length());
                 for (int px = px0; px < px1; ++px)
                     for (int sy = 0; sy < int(sub.size()); ++sy)
                         for (int sx = 0; sx < int(sub.size()); ++sx)
@@ -2008,7 +2466,25 @@ public:
                             const double sampleY = py + sub[sy];
                             const double nx = (2.0 * sampleX / width - 1.0) * aspect * halfFov;
                             const double ny = (1.0 - 2.0 * sampleY / height) * halfFov;
-                            rays[r++] = Ray{eye, (forward + right * nx + trueUp * ny).normalized()};
+                            const Vec3 dir0 =
+                                (forward + right * nx + trueUp * ny).normalized();
+                            if (apertureRadius <= 0.0)
+                            {
+                                rays[r++] = Ray{eye, dir0};
+                                continue;
+                            }
+                            const Vec3 fp = eye + dir0 * focusDist;
+                            const double h1 = rtHash01((unsigned long long)(px) * 131ull
+                                                       + (unsigned long long)(sy) * 17ull
+                                                       + (unsigned long long)(sx) * 7ull + 1ull);
+                            const double h2 = rtHash01((unsigned long long)(px) * 977ull
+                                                       + (unsigned long long)(sy) * 31ull
+                                                       + (unsigned long long)(sx) * 13ull + 999ull);
+                            const double rr = apertureRadius * std::sqrt(h1);
+                            const double th = 6.283185307179586 * h2;
+                            const Vec3 org = eye + right * (rr * std::cos(th))
+                                                + trueUp * (rr * std::sin(th));
+                            rays[r++] = Ray{org, (fp - org).normalized()};
                         }
                 best.assign(nRays, Hit());
                 for (size_t i = 0; i < compiled.size(); ++i)
@@ -2026,6 +2502,100 @@ public:
                         }
                 }
 
+                // ---- Shadow rays (opt-in, "RayTrace".Lighting.Shadows) -----
+                // For every primary hit, trace rays toward each light; a
+                // surface hit before the light blocks that light's
+                // diffuse+specular (ambient stays). Soft shadows (radius > 0)
+                // sample a small disk around the light (center + 4 rim
+                // points) and store the occluded FRACTION per light, giving
+                // penumbrae. Batched per light exactly like the primary
+                // trace, so the parser amortization holds.
+                std::vector<std::vector<double> > shadowOcc;
+                if (shadows && !lights.empty())
+                {
+                    shadowOcc.assign(nRays, std::vector<double>());
+                    std::vector<int> hidx;
+                    hidx.reserve(nRays);
+                    for (int j = 0; j < nRays; ++j)
+                        if (best[j].found)
+                            hidx.push_back(j);
+                    if (!hidx.empty())
+                    {
+                        for (size_t li = 0; li < lights.size() && li < 32; ++li)
+                        {
+                            // Light sample positions: the point itself, plus
+                            // 4 points on a disk of softShadowRadius around it
+                            // (perpendicular to the light direction) when soft.
+                            std::vector<Vec3> lpts;
+                            {
+                                const Vec3 Lp = lightVec(li);
+                                lpts.push_back(Lp);
+                                if (softShadowRadius > 0.0)
+                                {
+                                    Vec3 fwd = Lp.normalized();
+                                    if (fwd.length() < 0.5)
+                                        fwd = Vec3(0, 0, 1);
+                                    const Vec3 ax = std::fabs(fwd.z) < 0.9
+                                                 ? Vec3(0, 0, 1) : Vec3(1, 0, 0);
+                                    const Vec3 uu = fwd.cross(ax).normalized();
+                                    const Vec3 vv = fwd.cross(uu).normalized();
+                                    for (int k = 1; k <= 4; ++k)
+                                    {
+                                        const double th = k * 1.5707963267948966;
+                                        lpts.push_back(Lp + (uu * std::cos(th)
+                                                             + vv * std::sin(th))
+                                                        * softShadowRadius);
+                                    }
+                                }
+                            }
+                            const size_t NS = lpts.size();
+                            std::vector<Ray> sr(hidx.size() * NS);
+                            std::vector<double> sdist(hidx.size() * NS);
+                            for (size_t k = 0; k < hidx.size(); ++k)
+                            {
+                                const Hit& h = best[hidx[k]];
+                                Vec3 Vv = (eyeVec() - h.pos).normalized();
+                                Vec3 Nn = (h.normal.dot(Vv) < 0) ? -h.normal : h.normal;
+                                const double eps = 1e-4 * (1.0 + h.pos.length());
+                                const Vec3 org = h.pos + Nn * eps;
+                                for (size_t s = 0; s < NS; ++s)
+                                {
+                                    const Vec3 Lv = lpts[s] - h.pos;
+                                    const size_t x = k * NS + s;
+                                    sdist[x] = Lv.length();
+                                    sr[x].o = org;
+                                    sr[x].d = Lv * (1.0 / sdist[x]);
+                                    sr[x].tMin = 1e-3;
+                                }
+                            }
+                            std::vector<Hit> shb(hidx.size() * NS);
+                            for (size_t i = 0; i < compiled.size(); ++i)
+                            {
+                                const CompiledSurface& cs = *compiled[i];
+                                if (!cs.visible)
+                                    continue;
+                                std::vector<Hit> shh(hidx.size() * NS);
+                                marchSurface(cs, sr, shh);
+                                for (size_t k = 0; k < sr.size(); ++k)
+                                    if (shh[k].found && (!shb[k].found || shh[k].t < shb[k].t))
+                                        shb[k] = shh[k];
+                            }
+                            for (size_t k = 0; k < hidx.size(); ++k)
+                            {
+                                int occCount = 0;
+                                for (size_t s = 0; s < NS; ++s)
+                                {
+                                    const size_t x = k * NS + s;
+                                    if (shb[x].found && shb[x].t < sdist[x])
+                                        ++occCount;
+                                }
+                                shadowOcc[hidx[k]].push_back(
+                                    double(occCount) / double(NS));
+                            }
+                        }
+                    }
+                }
+
                 // Transparency: rays whose first hit is see-through are
                 // re-traced behind it (batched, up to 4 hits deep) and the
                 // hit chain is composited back-to-front over the background,
@@ -2036,7 +2606,8 @@ public:
                 std::vector<int> trIdx;
                 for (int j = 0; j < nRays; ++j)
                 {
-                    shaded[j] = shadeHit(best[j], compiled);
+                    shaded[j] = shadeHit(best[j], compiled, nullptr,
+                                         shadowOcc.empty() ? nullptr : &shadowOcc[j]);
                     if (best[j].found && saturate(shaded[j].a) < 1.0 - 1e-6)
                         trIdx.push_back(j);
                 }
@@ -2257,6 +2828,22 @@ public:
                             shaded[j] = applyReflection(shaded[j], reflColors[k],
                                                        reflAmt[k], reflAlbedo[k]);
                         }
+                    }
+                }
+                // ---- Fog (opt-in, "RayTrace".Atmosphere.Fog) ----------------
+                // Exponential distance fog on surface hits: the shaded color
+                // blends toward the fog color by 1 - exp(-density * t), giving
+                // atmospheric depth. The background/miss color is not fogged.
+                if (fogDensity > 0.0)
+                {
+                    for (int j = 0; j < nRays; ++j)
+                    {
+                        if (!best[j].found)
+                            continue;
+                        const double f = saturate(1.0 - std::exp(-fogDensity * best[j].t));
+                        shaded[j].r += (fogColor.r - shaded[j].r) * f;
+                        shaded[j].g += (fogColor.g - shaded[j].g) * f;
+                        shaded[j].b += (fogColor.b - shaded[j].b) * f;
                     }
                 }
                 for (int px = px0; px < px1; ++px)
@@ -2584,7 +3171,8 @@ private:
     // weighted by the surface color alpha) — the caller composites it.
     Rgba shadeHit(const Hit& best,
                   const std::vector<std::unique_ptr<CompiledSurface> >& compiled,
-                  Rgba* albedoOut = nullptr)
+                  Rgba* albedoOut = nullptr,
+                  const std::vector<double>* shadow = nullptr)
     {
         if (!best.found)
             return Rgba{background.r, background.g, background.b, 1.0};
@@ -2617,10 +3205,19 @@ private:
             const Light& L = lights[li];
             // The viewer applies ambient unconditionally (fragColor starts
             // as lightAmbient * color1); only diffuse/specular need N.L.
+            // Ambient is uniform environment light — a shadow never blocks it.
             color.r += L.ambient.r * albedo.r;
             color.g += L.ambient.g * albedo.g;
             color.b += L.ambient.b * albedo.b;
             color.a += L.ambient.a * albedo.a;
+            // Shadow: the occluded fraction for this light (soft shadows
+            // average light-disk samples) scales the directional terms; a
+            // fully blocked light contributes nothing.
+            const double occ = (shadow && li < shadow->size())
+                             ? saturate((*shadow)[li]) : 0.0;
+            if (occ >= 1.0)
+                continue;
+            const double lsun = 1.0 - occ;
             Vec3 Lv = (lightVec(li) - best.pos).normalized();
             double ndl = N.dot(Lv);
             if (ndl <= 0)
@@ -2635,12 +3232,13 @@ private:
             const double sr = L.specularTinted ? albedo.r : 1.0;
             const double sg = L.specularTinted ? albedo.g : 1.0;
             const double sb = L.specularTinted ? albedo.b : 1.0;
-            color.r += L.diffuse.r * albedo.r * ndlT + L.specular.r * sr * spec;
-            color.g += L.diffuse.g * albedo.g * ndlT + L.specular.g * sg * spec;
-            color.b += L.diffuse.b * albedo.b * ndlT + L.specular.b * sb * spec;
+            color.r += lsun * (L.diffuse.r * albedo.r * ndlT + L.specular.r * sr * spec);
+            color.g += lsun * (L.diffuse.g * albedo.g * ndlT + L.specular.g * sg * spec);
+            color.b += lsun * (L.diffuse.b * albedo.b * ndlT + L.specular.b * sb * spec);
             // Alpha mirrors the shader's fragColor.a: light alphas weighted
             // by the surface color alpha (GL then clamps to [0,1]).
-            color.a += L.diffuse.a * albedo.a * ndl + L.specular.a * albedo.a * spec;
+            color.a += lsun * (L.diffuse.a * albedo.a * ndl
+                               + L.specular.a * albedo.a * spec);
         }
         return color;
     }
@@ -2753,6 +3351,28 @@ void RayTracer::setReflection(const Reflection& reflection)
 Reflection RayTracer::reflection() const
 {
     return d->reflection;
+}
+
+void RayTracer::setShadows(bool enabled)
+{
+    d->shadows = enabled;
+}
+
+void RayTracer::setSoftShadows(double radius)
+{
+    d->softShadowRadius = radius > 0.0 ? radius : 0.0;
+}
+
+void RayTracer::setDepthOfField(double apertureRadius, double focusDistance)
+{
+    d->apertureRadius = apertureRadius > 0.0 ? apertureRadius : 0.0;
+    d->focusDistance = focusDistance;
+}
+
+void RayTracer::setFog(const Rgba& color, double density)
+{
+    d->fogColor = color;
+    d->fogDensity = density > 0.0 ? density : 0.0;
 }
 
 void RayTracer::setProgressCounter(std::shared_ptr<std::atomic<int> > counter)
