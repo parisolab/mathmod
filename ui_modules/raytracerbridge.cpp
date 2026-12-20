@@ -80,14 +80,18 @@ static bool slotToShading(const QJsonObject& slot, bool isPigment, raytracer::Sh
     {
         sh.mode = raytracer::Shading::Texture;
         const QJsonArray colors = slot["Colors"].toArray();
+        QString joined;
         for (const QJsonValue& cv : colors)
         {
             QString s = cv.toString();
+            joined += s + ";";
             const int eq = s.indexOf('=');       // strip the "R=" style prefix
             if (eq >= 0) s = s.mid(eq + 1);
             s = s.trimmed();
             if (!s.isEmpty()) sh.texture.push_back(s.toStdString());
         }
+        // HSV textures: same detection as DrawingOptions::LoadTexture.
+        if (joined.contains("H=")) sh.hsv = true;
     }
     else
     {
@@ -147,7 +151,14 @@ static raytracer::Shading componentShading(MathMod* viewer, uint component,
             return sh;
     }
     if (globalShading.mode != raytracer::Shading::Flat)
-        return globalShading;
+    {
+        raytracer::Shading g = globalShading;
+        // The HSV flag lives on the global shading (set in buildScene from
+        // the model's texture string) and/or on a component slot — keep
+        // whichever is set; sh.hsv alone is false on this path.
+        g.hsv = g.hsv || sh.hsv;
+        return g;
+    }
     // Nothing procedural: the viewer draws with the component color —
     // frontcols on front faces, backcols on back faces.
     if (viewer)
@@ -180,7 +191,8 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
 {
     const bool isPariso = modelJson.contains("ParIso") && modelJson["ParIso"].isArray();
     const bool isIso = modelJson.contains("Iso3D") && modelJson["Iso3D"].isObject();
-    const bool isPar = modelJson.contains("Param3D") && modelJson["Param3D"].isObject();
+    const bool isParC = modelJson.contains("Param3D_C") && modelJson["Param3D_C"].isObject();
+    const bool isPar = (modelJson.contains("Param3D") && modelJson["Param3D"].isObject()) || isParC;
 
     if (isPariso)
     { error = "ParIso (mixed implicit+parametric) models are not supported by the ray tracer yet."; return false; }
@@ -199,7 +211,11 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
         mt = par->masterthread;
     }
 
-    const std::string fvars = isIso ? "x,y,z,t" : "u,v,t";
+    // Complex parametric models (Param3D_C): fx/fy/fz and texture formulas
+    // are complex; internal functions use the fixed vars "u,v,t,Z".
+    const bool isComplex = !isIso && par != nullptr && par->masterthread != nullptr
+                        && (par->masterthread->param3d_C || par->masterthread->param4d_C);
+    const std::string fvars = isIso ? "x,y,z,t" : (isComplex ? "u,v,t,Z" : "u,v,t");
 
     // ---- constants (skip pi / ThreadId, the tracer provides them) --------
     for (size_t j = 0; j < mt->ConstNames.size() && j < mt->ConstValues.size(); ++j)
@@ -222,7 +238,10 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
         // compiles private parser copies, so the recursion is thread-safe.
         if (mt->Functs[j].empty())
             continue;
-        rt.addInternalFunction(mt->FunctNames[j], fvars, mt->Functs[j]);
+        if (isComplex)
+            rt.addInternalFunctionC(mt->FunctNames[j], mt->Functs[j]);
+        else
+            rt.addInternalFunction(mt->FunctNames[j], fvars, mt->Functs[j]);
     }
 
     // ---- imported internal functions (MathMod built-ins, e.g. NoiseW) ----
@@ -252,6 +271,12 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
         for (size_t c = 0; c < mt->VRgbts.size(); ++c)
             shading.stops.push_back(mt->VRgbts[c]);
     }
+    // HSV detection mirrors DrawingOptions::LoadTexture ("H=" in the joined
+    // texture string) and is computed from the CURRENT model — the viewer's
+    // componentsinfos.hsv vector accumulates across loads and would leak
+    // the HSV flag to models without HSV textures.
+    if (!mt->RGBT_STR.empty() && mt->RGBT_STR.find("H=") != std::string::npos)
+        shading.hsv = true;
     if (!mt->NOISE_STR.empty())
         shading.noise = mt->NOISE_STR;
 
@@ -426,6 +451,7 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
 
             Surface s;
             s.kind = Surface::Parametric;
+            s.complexSurface = isComplex;
             s.fx = ps.fx; s.fy = ps.fy; s.fz = ps.fz;
             s.uMin = ps.umin; s.uMax = ps.umax;
             s.vMin = ps.vmin; s.vMax = ps.vmax;
@@ -440,14 +466,137 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             rt.addSurface(s);
             ++surfaceCount;
         }
-        // The parametric object already computed its native bounds from the
-        // mesh vertices (before the viewer's fit normalization).
-        if (par->MINX < par->MAXX && par->MINX < 1e11 && par->MINY < par->MAXY && par->MINZ < par->MAXZ)
+        // Bounds chain. Par3D computes native mesh bounds ONLY in the
+        // 4D-rotation path (boite_englobante4D), so ordinary models leave
+        // MINX.. at their initial values; without a valid bound the
+        // unit-cube fallback puts the camera INSIDE the geometry — rays
+        // then graze at extreme angles and tunnel through steep/thin
+        // regions (the black sliver artifacts).
+        //  1) the viewer's fitted model-space bounds (PutObjectInsideCube);
+        //  2) Par3D's native bounds (4D path);
+        //  3) a coarse-grid sample of the surface formulas (last resort).
+        if (hasMeshBounds)
+        {
+            bminx = meshMin.x(); bmaxx = meshMax.x();
+            bminy = meshMin.y(); bmaxy = meshMax.y();
+            bminz = meshMin.z(); bmaxz = meshMax.z();
+            haveBounds = true;
+        }
+        else if (par->MINX < par->MAXX && par->MINX < 1e11
+              && par->MINY < par->MAXY && par->MINZ < par->MAXZ)
         {
             bminx = par->MINX; bmaxx = par->MAXX;
             bminy = par->MINY; bmaxy = par->MAXY;
             bminz = par->MINZ; bmaxz = par->MAXZ;
             haveBounds = true;
+        }
+        else
+        {
+            const int NS = 48;   // samples per axis
+            double sminx = 1e30, sminy = 1e30, sminz = 1e30;
+            double smaxx = -1e30, smaxy = -1e30, smaxz = -1e30;
+            const std::string fvars = isComplex ? "u,v,t,Z" : "u,v,t";
+            for (uint i = 0; i < n && i < pmt->ParamStructs.size(); ++i)
+            {
+                const ParStruct& ps = pmt->ParamStructs[i];
+                if (ps.fx.empty() || ps.fy.empty() || ps.fz.empty())
+                    continue;
+                bool ok = false;
+                double u0 = evalScalar(ps.umin, mt, ok); if (!ok) u0 = -1.0;
+                double u1 = evalScalar(ps.umax, mt, ok); if (!ok) u1 = u0 + 1.0;
+                double v0 = evalScalar(ps.vmin, mt, ok); if (!ok) v0 = -1.0;
+                double v1 = evalScalar(ps.vmax, mt, ok); if (!ok) v1 = v0 + 1.0;
+
+                // Parse the model's functions once, then the three channels.
+                // (mmp Parse returns a NEGATIVE value on success.)
+                std::vector<MPParser>  fctR, prec(3);
+                std::vector<MPParserC> fctC, pccx(3);
+                for (uint j = 0; j < mt->FunctSize && j < mt->FunctNames.size(); ++j)
+                {
+                    if (mt->Functs[j].empty())
+                        continue;
+                    if (isComplex)
+                    {
+                        MPParserC f;
+                        for (uint cj = 0; cj < mt->ConstNames.size() && cj < mt->ConstValues.size(); ++cj)
+                            f.AddConstant(mt->ConstNames[cj], mt->ConstValues[cj]);
+                        if (f.Parse(mt->Functs[j], fvars.c_str()) >= 0)
+                            continue;
+                        fctC.push_back(f);
+                    }
+                    else
+                    {
+                        MPParser f;
+                        for (uint cj = 0; cj < mt->ConstNames.size() && cj < mt->ConstValues.size(); ++cj)
+                            f.AddConstant(mt->ConstNames[cj], mt->ConstValues[cj]);
+                        if (f.Parse(mt->Functs[j], fvars.c_str()) >= 0)
+                            continue;
+                        fctR.push_back(f);
+                    }
+                }
+                bool compileOk = true;
+                for (int ch = 0; ch < 3 && compileOk; ++ch)
+                {
+                    const std::string& e = ch == 0 ? ps.fx : (ch == 1 ? ps.fy : ps.fz);
+                    if (isComplex)
+                    {
+                        pccx[ch] = MPParserC();
+                        for (size_t j = 0; j < fctC.size(); ++j)
+                            pccx[ch].AddFunction(mt->FunctNames[j], fctC[j]);
+                        if (pccx[ch].Parse(e, fvars.c_str()) >= 0)
+                            compileOk = false;
+                    }
+                    else
+                    {
+                        prec[ch] = MPParser();
+                        for (size_t j = 0; j < fctR.size(); ++j)
+                            prec[ch].AddFunction(mt->FunctNames[j], fctR[j]);
+                        if (prec[ch].Parse(e, fvars.c_str()) >= 0)
+                            compileOk = false;
+                    }
+                }
+                if (!compileOk)
+                    continue;
+
+                for (int gi = 0; gi <= NS; ++gi)
+                {
+                    const double u = u0 + (u1 - u0) * double(gi) / NS;
+                    for (int gj = 0; gj <= NS; ++gj)
+                    {
+                        const double v = v0 + (v1 - v0) * double(gj) / NS;
+                        double x, y, z;
+                        if (isComplex)
+                        {
+                            MPParserC::Cplx cv[4] = { MPParserC::Cplx(u, 0.0),
+                                MPParserC::Cplx(v, 0.0), MPParserC::Cplx(0.0, 0.0),
+                                MPParserC::Cplx(u, v) };
+                            x = pccx[0].Eval(cv).real();
+                            y = pccx[1].Eval(cv).real();
+                            z = pccx[2].Eval(cv).real();
+                        }
+                        else
+                        {
+                            double var[3] = { u, v, 0.0 };
+                            x = prec[0].Eval(var);
+                            y = prec[1].Eval(var);
+                            z = prec[2].Eval(var);
+                        }
+                        if (std::isfinite(x) && std::isfinite(y) && std::isfinite(z))
+                        {
+                            sminx = std::min(sminx, x); smaxx = std::max(smaxx, x);
+                            sminy = std::min(sminy, y); smaxy = std::max(smaxy, y);
+                            sminz = std::min(sminz, z); smaxz = std::max(smaxz, z);
+                        }
+                    }
+                }
+            }
+            if (sminx < smaxx && sminy < smaxy && sminz < smaxz)
+            {
+                bminx = sminx; bmaxx = smaxx;
+                bminy = sminy; bmaxy = smaxy;
+                bminz = sminz; bmaxz = smaxz;
+                haveBounds = true;
+            }
         }
     }
 

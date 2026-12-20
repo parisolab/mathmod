@@ -107,6 +107,11 @@ struct Shading
     std::vector<std::string> stops;     //              (Pigment mode)
     std::string noise;                  // optional coordinate warp
 
+    // HSV textures: when true the texture channels are H,S,V[,A] and are
+    // converted to RGB per pixel (same formula as the viewer's per-vertex
+    // HsvChannelsToRgb). Texture mode only.
+    bool hsv = false;
+
     // Image mode (image-as-texture): sample this image at the hit point
     // (implicitly shared; typically owned by the viewer). The projection
     // follows MathMod's image-texture projection choice:
@@ -135,6 +140,11 @@ struct Surface
 
     // Parametric: S(u,v,t) = (fx(u,v,t), fy(u,v,t), fz(u,v,t)).
     std::string fx, fy, fz;
+
+    // Param3D_C style: fx/fy/fz and the texture expressions are complex
+    // (evaluated in std::complex<double> with Z = u + i*v bound by the
+    // tracer); the real part of each result is used.
+    bool complexSurface = false;
 
     // Parametric domain. Numeric strings (e.g. "0", "6.28318") or any constant
     // expression; defaults to [0,1] x [0,1].
@@ -306,6 +316,11 @@ public:
     void addInternalFunction(const std::string& name,
                              const std::string& vars,
                              const std::string& expr);
+
+    // Register a complex internal function (Param3D_C models): evaluated in
+    // std::complex<double> with the fixed variable list "u,v,t,Z"
+    // (Z = u + i*v). Callable from complex surface and texture expressions.
+    void addInternalFunctionC(const std::string& name, const std::string& expr);
 
     // Register a MathMod built-in internal function (a C++ entry point of
     // the shape double(const double*)) — the models' "Import" list (e.g.
