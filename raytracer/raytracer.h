@@ -389,6 +389,14 @@ public:
     // density 0 (default) = no fog. The background/miss color is not fogged.
     void setFog(const Rgba& color, double density);
 
+    // Ambient occlusion (script "RayTrace".AmbientOcclusion). radius 0
+    // (default) = off; > 0 traces `samples` hemisphere probe rays per hit
+    // within `radius` world units — the occluded fraction attenuates the
+    // ambient term only (crevice and contact darkening). intensity 0..1
+    // scales the effect (default 1). samples is clamped to [2, 32].
+    void setAmbientOcclusion(double radius, double intensity = 1.0,
+                             int samples = 8);
+
     // Optional progress reporting for long renders: when a counter is set,
     // render() stores the percent done (0-100) into it as it traces scanlines.
     // The caller keeps its own std::shared_ptr, so the counter stays readable

@@ -306,6 +306,9 @@ public slots:
     void on_TimeStepScrollBar_valueChanged(int);
     void on_InitTButton_clicked();
     void on_pushButton_2_clicked();
+    // Ray tracer page: reset-to-defaults + "RayTrace" object generator.
+    void on_rtResetButton_clicked();
+    void on_rtGenerateButton_clicked();
     void on_xyhorizontalScrollBar2_valueChanged(int);
     void on_xzhorizontalScrollBar2_valueChanged(int);
     void on_yzhorizontalScrollBar2_valueChanged(int);

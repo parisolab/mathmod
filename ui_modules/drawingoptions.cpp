@@ -24,6 +24,10 @@
 #include <QFile>
 #include <QMenu>
 #include <QActionGroup>
+#include <QDialog>
+#include <QPlainTextEdit>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
 
 // Layout of the shared Colors/Textures Component combo (comboBoxColorComponent):
 // index 0 = "All", index 1 = "Selected", index >= 2 = component (index - 2).
@@ -136,6 +140,7 @@ DrawingOptions::DrawingOptions(QWidget *parent) : QMainWindow(parent)
         ui.rtApertureValue->setText(QString::number(ui.rtApertureSlider->value() / 100.0, 'f', 2));
         ui.rtFogValue->setText(QString::number(ui.rtFogSlider->value() / 100.0, 'f', 2));
         ui.rtBatchValue->setText(QString::number(ui.rtBatchSlider->value()));
+        ui.rtAOValue->setText(QString::number(ui.rtAOSlider->value() / 100.0, 'f', 2));
     };
     syncRtValueLabels();
     connect(ui.rtWidthSlider, &QSlider::valueChanged, this,
@@ -197,6 +202,9 @@ DrawingOptions::DrawingOptions(QWidget *parent) : QMainWindow(parent)
     connect(ui.rtBatchSlider, &QSlider::valueChanged, this,
             [this, syncRtValueLabels](int) { syncRtValueLabels();
                 if (MathmodRef) MathmodRef->rayTracerBatch = ui.rtBatchSlider->value(); });
+    connect(ui.rtAOSlider, &QSlider::valueChanged, this,
+            [this, syncRtValueLabels](int) { syncRtValueLabels();
+                if (MathmodRef) MathmodRef->rayTracerAO = ui.rtAOSlider->value(); });
     IndexcurrentComponent = -1;
     IsolistItemRef = nullptr;
     select.selectedoptions.showall = false;
@@ -566,6 +574,221 @@ void DrawingOptions::UpdateIsoModelDetailsPage(TreeStruct &currentstruct)
     ui.ShowIsoComp->setText(tr("Show"));
     UpdateDescription(0, ISO_TYPE, currentstruct);
     UpdateComponentCombo();
+}
+
+//*****************************************************************************
+// Ray tracer page buttons (Appearance -> Ray Tracer):
+//  1) reset every option to its default value (widgets + members);
+//  2) generate the "RayTrace" script object from the current UI settings and
+//     open a small editor with two actions:
+//       Add   — write it into the script JSON shown in the viewer;
+//       Apply — test-render with it without saving anywhere.
+//******************************************************************************/
+void DrawingOptions::on_rtResetButton_clicked()
+{
+    if (!MathmodRef)
+        return;
+    // Widgets first: every setValue/setChecked fires its write-through
+    // connection (members and value labels stay in sync).
+    ui.rtWidthSlider->setValue(1024);
+    ui.rtHeightSlider->setValue(768);
+    ui.rtSamplesSlider->setValue(2);
+    ui.rtReflMaxSlider->setValue(0);
+    ui.rtReflMinSlider->setValue(0);
+    ui.rtFresnelCheck->setChecked(false);
+    ui.rtIorSlider->setValue(150);
+    ui.rtFalloffSlider->setValue(10);
+    ui.rtMetallicCheck->setChecked(false);
+    ui.rtReflExpSlider->setValue(10);
+    ui.rtReflDepthSlider->setValue(3);
+    ui.comboBoxRayTracerMaterial->setCurrentIndex(0);
+    ui.rtFloorCheck->setChecked(false);
+    ui.rtShadowsCheck->setChecked(false);
+    ui.rtSoftSlider->setValue(0);
+    ui.rtApertureSlider->setValue(0);
+    ui.rtFogSlider->setValue(0);
+    ui.rtBatchSlider->setValue(128);
+    ui.rtAOSlider->setValue(0);
+    // Members too: widgets already at their default emit no signal, but a
+    // member may have drifted (programmatic changes elsewhere).
+    MathmodRef->rayTracerWidth = 1024;
+    MathmodRef->rayTracerHeight = 768;
+    MathmodRef->rayTracerSamples = 2;
+    MathmodRef->rayTracerReflMax = 0;
+    MathmodRef->rayTracerReflMin = 0;
+    MathmodRef->rayTracerFresnel = false;
+    MathmodRef->rayTracerIor = 150;
+    MathmodRef->rayTracerFalloff = 10;
+    MathmodRef->rayTracerMetallic = false;
+    MathmodRef->rayTracerReflExp = 10;
+    MathmodRef->rayTracerReflDepth = 3;
+    MathmodRef->rayTracerMaterialIndex = 0;
+    MathmodRef->rayTracerFloor = false;
+    MathmodRef->rayTracerShadows = false;
+    MathmodRef->rayTracerSoftShadows = 0;
+    MathmodRef->rayTracerAperture = 0;
+    MathmodRef->rayTracerFog = 0;
+    MathmodRef->rayTracerBatch = 128;
+    MathmodRef->rayTracerAO = 0;
+}
+
+void DrawingOptions::on_rtGenerateButton_clicked()
+{
+    if (!MathmodRef)
+        return;
+
+    // ---- build the RayTrace object from the non-default UI settings ----
+    QJsonObject root;
+    QJsonObject glob;
+    if (MathmodRef->rayTracerBatch != 128)
+        glob["Batch"] = MathmodRef->rayTracerBatch;
+    if (MathmodRef->rayTracerSamples != 2)
+        glob["Samples"] = MathmodRef->rayTracerSamples;
+    if (!glob.isEmpty())
+        root["Global"] = glob;
+    // Reflection: the full block when any reflection is enabled.
+    if (MathmodRef->rayTracerReflMax > 0 || MathmodRef->rayTracerReflMin > 0
+        || MathmodRef->rayTracerFresnel || MathmodRef->rayTracerMetallic)
+    {
+        QJsonObject refl;
+        refl["Max"] = MathmodRef->rayTracerReflMax / 100.0;
+        refl["Min"] = MathmodRef->rayTracerReflMin / 100.0;
+        refl["Fresnel"] = MathmodRef->rayTracerFresnel;
+        refl["Ior"] = MathmodRef->rayTracerIor / 100.0;
+        refl["Falloff"] = MathmodRef->rayTracerFalloff / 10.0;
+        refl["Metallic"] = MathmodRef->rayTracerMetallic;
+        refl["Exponent"] = MathmodRef->rayTracerReflExp / 10.0;
+        refl["Depth"] = MathmodRef->rayTracerReflDepth;
+        root["Reflection"] = refl;
+    }
+    QJsonObject lighting;
+    if (MathmodRef->rayTracerShadows)
+        lighting["Shadows"] = true;
+    if (MathmodRef->rayTracerSoftShadows > 0)
+        lighting["SoftRadius"] = MathmodRef->rayTracerSoftShadows / 100.0;
+    if (!lighting.isEmpty())
+        root["Lighting"] = lighting;
+    if (MathmodRef->rayTracerAperture > 0)
+    {
+        QJsonObject cam;
+        cam["Aperture"] = MathmodRef->rayTracerAperture / 100.0;
+        root["Camera"] = cam;
+    }
+    if (MathmodRef->rayTracerFog > 0)
+    {
+        QJsonObject fog;
+        fog["Density"] = MathmodRef->rayTracerFog / 100.0;
+        QJsonObject atmos;
+        atmos["Fog"] = fog;
+        root["Atmosphere"] = atmos;
+    }
+    if (MathmodRef->rayTracerAO > 0)
+    {
+        QJsonObject ao;
+        ao["Radius"] = MathmodRef->rayTracerAO / 100.0;
+        ao["Intensity"] = 1.0;
+        ao["Samples"] = 8;
+        root["AmbientOcclusion"] = ao;
+    }
+    if (root.isEmpty())
+    {
+        // Everything at defaults: emit the object with its default batch so
+        // the editor still has something to work with.
+        glob["Batch"] = 128;
+        root["Global"] = glob;
+    }
+
+    // ---- small editor dialog: Add to the script JSON / Apply (test) ----
+    QDialog* dlg = new QDialog(this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setWindowTitle(tr("RayTrace script object"));
+    dlg->resize(480, 360);
+    QVBoxLayout* lay = new QVBoxLayout(dlg);
+    QLabel* hint = new QLabel(dlg);
+    hint->setWordWrap(true);
+    hint->setText(tr("This object is stored under the \"RayTrace\" key of the "
+                     "model script. <b>Add</b> writes it into the script JSON "
+                     "shown in the viewer (run it normally afterwards); "
+                     "<b>Apply</b> test-renders with it without saving "
+                     "anything. Editing the text is allowed — the edited "
+                     "content is used as-is."));
+    lay->addWidget(hint);
+    QPlainTextEdit* edit = new QPlainTextEdit(dlg);
+    QFont mf = edit->font();
+    mf.setStyleHint(QFont::TypeWriter);
+    edit->setFont(mf);
+    edit->setPlainText(QString::fromUtf8(
+        QJsonDocument(root).toJson(QJsonDocument::Indented)));
+    lay->addWidget(edit);
+    QHBoxLayout* btns = new QHBoxLayout;
+    QPushButton* addBtn = new QPushButton(tr("Add to script JSON"), dlg);
+    QPushButton* applyBtn = new QPushButton(tr("Apply (test render)"), dlg);
+    QPushButton* closeBtn = new QPushButton(tr("Close"), dlg);
+    btns->addWidget(addBtn);
+    btns->addWidget(applyBtn);
+    btns->addWidget(closeBtn);
+    lay->addLayout(btns);
+
+    connect(addBtn, &QPushButton::clicked, this, [this, dlg, edit]()
+    {
+        QJsonParseError err;
+        QString text = ui.ScriptEditor->toPlainText().trimmed();
+        QJsonDocument cur = QJsonDocument::fromJson(text.toUtf8(), &err);
+        if (err.error || !cur.isObject())
+        {
+            ShowErrorMessage(err, text);
+            return;
+        }
+        QJsonParseError err2;
+        QString gtext = edit->toPlainText();
+        QJsonDocument gen = QJsonDocument::fromJson(gtext.toUtf8(), &err2);
+        if (err2.error || !gen.isObject())
+        {
+            ShowErrorMessage(err2, gtext);
+            return;
+        }
+        QJsonObject obj = cur.object();
+        const QJsonObject g = gen.object();
+        // Accept both the bare object and a {"RayTrace": {...}} wrapper.
+        obj["RayTrace"] = g.contains("RayTrace")
+                        ? g.value("RayTrace").toObject() : g;
+        ui.ScriptEditor->setPlainText(QString::fromUtf8(
+            QJsonDocument(obj).toJson(QJsonDocument::Indented)));
+    });
+    connect(applyBtn, &QPushButton::clicked, this, [this, dlg, edit]()
+    {
+        // Base: the script JSON shown in the viewer (fallback: the stored
+        // model). The RayTrace object is inserted/overridden in a COPY —
+        // neither the editor text nor the stored model is modified.
+        QJsonObject base;
+        QJsonParseError err;
+        QString text = ui.ScriptEditor->toPlainText().trimmed();
+        QJsonDocument cur = QJsonDocument::fromJson(text.toUtf8(), &err);
+        if (!err.error && cur.isObject())
+            base = cur.object();
+        else if (!MathmodRef->RootObjet.CurrentJsonObject.isEmpty())
+            base = MathmodRef->RootObjet.CurrentJsonObject;
+        else
+        {
+            ShowErrorMessage(err, text);
+            return;
+        }
+        QJsonParseError err2;
+        QString gtext = edit->toPlainText();
+        QJsonDocument gen = QJsonDocument::fromJson(gtext.toUtf8(), &err2);
+        if (err2.error || !gen.isObject())
+        {
+            ShowErrorMessage(err2, gtext);
+            return;
+        }
+        const QJsonObject g = gen.object();
+        base["RayTrace"] = g.contains("RayTrace")
+                         ? g.value("RayTrace").toObject() : g;
+        dlg->close();
+        MathmodRef->rayTraceCurrentModel(&base);
+    });
+    connect(closeBtn, &QPushButton::clicked, dlg, &QDialog::close);
+    dlg->show();
 }
 
 void DrawingOptions::UpdateScriptEditorAndTreeObject()

@@ -282,11 +282,15 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
 
     // ---- ray tracer options: the "RayTrace" object (POV-Ray style) --------
     // "RayTrace": {
-    //   "Global":     { "Batch": N, "Eval2": bool },
+    //   "Global":     { "Batch": N, "Eval2": bool, "Samples": N },
     //   "Tracing":    { "SphereTrace": bool | [per-component] },
     //   "Lighting":   { "Shadows": bool, "SoftRadius": R },
+    //   "Reflection": { "Max": R, "Min": R, "Fresnel": bool, "Ior": R,
+    //                   "Falloff": R, "Metallic": bool, "Exponent": R,
+    //                   "Depth": N },
     //   "Camera":     { "Aperture": R, "FocusDistance": D },
-    //   "Atmosphere": { "Fog": { "Color": [r,g,b], "Density": D } } }
+    //   "Atmosphere": { "Fog": { "Color": [r,g,b], "Density": D } },
+    //   "AmbientOcclusion": { "Radius": R, "Intensity": I, "Samples": N } }
     // The legacy top-level keys (RTBatch / RTSphereTrace / RTShadows / Eval2)
     // keep working as fallbacks; the RayTrace object takes precedence. These
     // are scene-level options and apply to every model kind (Iso3D, Param3D,
@@ -324,6 +328,17 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                                          : (bv.toDouble() > 1024 ? 1024
                                             : llround(bv.toDouble()))));
         }
+        // Anti-aliasing samples per side (1..8 -> side² rays per pixel; the
+        // UI slider covers 1..4). Overrides the UI value when present.
+        {
+            const QJsonValue smp = rtGlobal["Samples"];
+            if (smp.isDouble())
+            {
+                int side = int(llround(smp.toDouble()));
+                side = side < 1 ? 1 : (side > 8 ? 8 : side);
+                rt.setAntiAliasing(unsigned(side) * unsigned(side));
+            }
+        }
         // Shadow rays + soft-shadow radius. An explicit "Shadows" value in
         // the RayTrace object wins over the UI toggle in both directions;
         // the legacy RTShadows key keeps its enable-only behaviour. A
@@ -354,6 +369,31 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                 }
             }
         }
+        // POV-Ray style mirror reflection (finish{reflection{...}} /
+        // interior{ior}). Only the fields present are overridden; the UI
+        // values (applied before buildScene) are the base. The whole block
+        // overrides the UI reflection settings when present.
+        {
+            const QJsonObject rr = rtObj["Reflection"].toObject();
+            if (!rr.isEmpty())
+            {
+                auto c01 = [](double v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v); };
+                Reflection refl = rt.reflection();
+                if (rr["Max"].isDouble())      refl.amountMax = c01(rr["Max"].toDouble());
+                if (rr["Min"].isDouble())      refl.amountMin = c01(rr["Min"].toDouble());
+                if (rr["Fresnel"].isBool())    refl.fresnel = rr["Fresnel"].toBool();
+                if (rr["Ior"].isDouble())      refl.ior = rr["Ior"].toDouble();
+                if (rr["Falloff"].isDouble())  refl.falloff = rr["Falloff"].toDouble();
+                if (rr["Metallic"].isBool())   refl.metallic = rr["Metallic"].toBool();
+                if (rr["Exponent"].isDouble()) refl.exponent = rr["Exponent"].toDouble();
+                if (rr["Depth"].isDouble())
+                {
+                    const int dp = int(llround(rr["Depth"].toDouble()));
+                    refl.maxDepth = dp < 1 ? 1 : (dp > 8 ? 8 : dp);
+                }
+                rt.setReflection(refl);
+            }
+        }
         // Thin-lens depth of field (aperture radius; focus distance <= 0 or
         // missing -> the camera target plane). An explicit Aperture (even 0)
         // overrides the UI toggle.
@@ -380,6 +420,21 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                     fogCol.b = ca.at(2).toDouble();
                 }
                 rt.setFog(fogCol, dens.toDouble());
+            }
+        }
+        // Ambient occlusion (an explicit Radius — even 0 — overrides the UI
+        // toggle; Intensity defaults to 1, Samples to 8, both clamped in the
+        // setter).
+        {
+            const QJsonObject rtAO = rtObj["AmbientOcclusion"].toObject();
+            const QJsonValue rad = rtAO["Radius"];
+            if (rad.isDouble())
+            {
+                const QJsonValue inten = rtAO["Intensity"];
+                const QJsonValue smp = rtAO["Samples"];
+                rt.setAmbientOcclusion(rad.toDouble(),
+                                       inten.isDouble() ? inten.toDouble() : 1.0,
+                                       smp.isDouble() ? int(smp.toDouble()) : 8);
             }
         }
     }

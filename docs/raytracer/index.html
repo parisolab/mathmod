@@ -143,6 +143,11 @@ flag checked between rows.</p>
       distance fog — surface colors blend toward the fog color by
       1&nbsp;&minus;&nbsp;exp(&minus;density&middot;t); the background is not
       fogged.</li>
+  <li><b>Ambient occlusion</b> (<code>RayTrace.AmbientOcclusion</code>):
+      hemisphere probe rays within a radius attenuate the ambient term —
+      crevices and contact areas darken and objects ground themselves.
+      Deterministic sampling (cosine-uniform, golden-angle, hashed
+      rotation), so renders stay reproducible.</li>
   <li>Look-at perspective camera (position/target/up, vertical FOV).</li>
   <li>Gamma correction (default 2.2) and configurable miss/background color.</li>
 </ul>
@@ -171,11 +176,15 @@ where the scene is built (<code>ui_modules/raytracerbridge.cpp</code>);
 every key is optional and applies to every model kind (Iso3D, Param3D,
 Param3D_C, Param4D&hellip;).</p>
 <pre><code>"RayTrace": {
-    "Global":     { "Batch": 256, "Eval2": false },
+    "Global":     { "Batch": 256, "Eval2": false, "Samples": 4 },
     "Tracing":    { "SphereTrace": true },
     "Lighting":   { "Shadows": true, "SoftRadius": 0.3 },
+    "Reflection": { "Max": 0.8, "Min": 0.0, "Fresnel": true, "Ior": 1.5,
+                    "Falloff": 1.0, "Metallic": false, "Exponent": 1.0,
+                    "Depth": 3 },
     "Camera":     { "Aperture": 0.25, "FocusDistance": 0.0 },
-    "Atmosphere": { "Fog": { "Color": [0.62, 0.66, 0.72], "Density": 0.1 } }
+    "Atmosphere": { "Fog": { "Color": [0.62, 0.66, 0.72], "Density": 0.1 } },
+    "AmbientOcclusion": { "Radius": 0.15, "Intensity": 0.9, "Samples": 8 }
 }</code></pre>
 <table>
 <tr><th>Path</th><th>Type</th><th>Default</th><th>Effect</th></tr>
@@ -188,6 +197,10 @@ Param3D_C, Param4D&hellip;).</p>
     (<code>Eval2()</code>); default is the divergence-tolerant
     <code>Eval4()</code>. Also read from the top-level <code>Eval2</code>
     key (shared with the viewer mesh).</td></tr>
+<tr><td><code>Global.Samples</code></td><td>integer</td><td>1 (UI: 2)</td>
+    <td>Anti-aliasing samples per side (side&sup2; rays per pixel), clamped
+    to [1, 8]; the UI slider covers 1&ndash;4. Overrides the UI value when
+    present.</td></tr>
 <tr><td><code>Tracing.SphereTrace</code></td><td>bool or per-component array</td><td><code>false</code></td>
     <td>DE-aware sphere tracing for <b>implicit</b> surfaces. Requires
     <code>|F|</code> to be a genuine distance estimate; wrong geometry on
@@ -200,6 +213,13 @@ Param3D_C, Param4D&hellip;).</p>
     <td>Soft-shadow light-disk radius in world units; &gt;&nbsp;0 implies
     shadows unless <code>Shadows</code> says otherwise. 5 shadow rays per
     light instead of 1.</td></tr>
+<tr><td><code>Reflection</code></td><td>object</td><td>—</td>
+    <td>POV-Ray-style mirror reflection (finish{reflection{…}} +
+    interior{ior}): <code>Max</code>, <code>Min</code> (0..1),
+    <code>Fresnel</code>, <code>Ior</code>, <code>Falloff</code>,
+    <code>Metallic</code>, <code>Exponent</code>, <code>Depth</code>
+    (1..8). Only the fields present are overridden — the UI reflection
+    values are the base; the whole block overrides the UI when present.</td></tr>
 <tr><td><code>Camera.Aperture</code></td><td>double</td><td>0</td>
     <td>Thin-lens depth-of-field radius; 0 = pinhole. An explicit value
     (even 0) overrides the UI toggle.</td></tr>
@@ -211,6 +231,13 @@ Param3D_C, Param4D&hellip;).</p>
 <tr><td><code>Atmosphere.Fog.Density</code></td><td>double</td><td>0</td>
     <td>Exponential fog density; an explicit value (even 0) overrides the
     UI toggle.</td></tr>
+<tr><td><code>AmbientOcclusion.Radius</code></td><td>double</td><td>0</td>
+    <td>AO probe radius in world units; &gt;&nbsp;0 enables AO. An explicit
+    value (even 0) overrides the UI toggle.</td></tr>
+<tr><td><code>AmbientOcclusion.Intensity</code></td><td>double</td><td>1</td>
+    <td>Scales the occlusion effect, clamped to [0,&nbsp;1].</td></tr>
+<tr><td><code>AmbientOcclusion.Samples</code></td><td>integer</td><td>8</td>
+    <td>Hemisphere probe rays per hit, clamped to [2,&nbsp;32].</td></tr>
 </table>
 <h3>Legacy top-level keys (still supported)</h3>
 <p>The original per-block keys keep working as fallbacks — the
@@ -222,11 +249,22 @@ Param3D_C, Param4D&hellip;).</p>
 <tr><td><code>"RTShadows"</code></td><td>Iso3D / Param3D / Param3D_C / Param4D / Param4D_C</td><td><code>Lighting.Shadows</code> (enable-only)</td></tr>
 <tr><td><code>"Eval2"</code></td><td>Iso3D / Param3D / Param3D_C / Param4D / Param4D_C</td><td><code>Global.Eval2</code> (shared with the viewer)</td></tr>
 </table>
-<p>The same options are exposed as <b>UI toggles</b> in
-<b>Appearance &rarr; Ray Tracer</b> (shadows checkbox, soft-shadow radius,
-aperture, fog density, batch size). The UI values are session-wide
-defaults; the script's <code>"RayTrace"</code> object overrides them per
-model.</p>
+<p>The same options are exposed as <b>UI controls</b> in
+<b>Appearance &rarr; Ray Tracer</b> (resolution, samples, reflection block,
+material, checker floor, shadows, soft-shadow radius, aperture, fog, batch
+size, ambient occlusion). The UI values are session-wide defaults; the
+script's <code>"RayTrace"</code> object overrides them per model. Two
+buttons assist the round trip:</p>
+<ul>
+  <li><b>Reset all options to defaults</b> — restores every control on the
+      page.</li>
+  <li><b>Generate "RayTrace" object…</b> — builds the object from the
+      non-default UI settings and opens a small editor with two actions:
+      <b>Add</b> writes it under the <code>"RayTrace"</code> key of the
+      script JSON shown in the viewer (replacing any previous one), and
+      <b>Apply</b> test-renders with it <i>without saving anything</i>.
+      The editor text is editable and used as-is.</li>
+</ul>
 <pre><code>{
   "Param3D": {
     "Name": ["SinusPar"]
@@ -264,6 +302,7 @@ blocks are consumed by the bridge automatically — no extra keys needed.</div>
 <tr><td><code>setSoftShadows(double radius)</code></td><td>soft-shadow light-disk radius (0 = hard shadows; &gt; 0 samples center + 4 rim points and averages the occlusions).</td></tr>
 <tr><td><code>setDepthOfField(apertureRadius, focusDistance = 0)</code></td><td>thin-lens DOF (0 = pinhole; focusDistance &le; 0 focuses on the camera target plane).</td></tr>
 <tr><td><code>setFog(Rgba color, double density)</code></td><td>exponential distance fog on surface hits (density 0 = off; the background is not fogged).</td></tr>
+<tr><td><code>setAmbientOcclusion(radius, intensity = 1.0, samples = 8)</code></td><td>ray-traced ambient occlusion (radius 0 = off; intensity clamped [0,1], samples clamped [2,32]).</td></tr>
 <tr><td><code>setProgressCounter(shared_ptr&lt;atomic&lt;int&gt;&gt;)</code></td><td>percent-done reporting during <code>render()</code>.</td></tr>
 <tr><td><code>setCancelFlag(shared_ptr&lt;atomic&lt;bool&gt;&gt;)</code></td><td>cancellation from another thread (null image returned).</td></tr>
 <tr><td><code>render(width, height)</code></td><td>render and return the <code>QImage</code> (null on error/cancel).</td></tr>
@@ -378,6 +417,10 @@ compiled as part of the application.</p>
   <li><b>Depth of field</b> costs nothing extra per se, but the bokeh needs
       samples to converge: 2&times;2 sampling looks grainy, 4&times;4 is
       smooth. Fog is free (a per-hit blend).</li>
+  <li><b>Ambient occlusion</b>: <code>samples</code> extra batched traces per
+      hit (default 8) — comparable to 8 shadow rays. It attenuates the
+      ambient term only, so its visibility scales with the ambient light
+      weight.</li>
 </ul>
 
 <h2 id="license">8. License</h2>

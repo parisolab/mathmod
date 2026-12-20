@@ -285,6 +285,7 @@ public:
     int  rayTracerAperture = 0;       // depth-of-field aperture (0..50 -> 0.00..0.50)
     int  rayTracerFog = 0;            // fog density (0..50 -> 0.00..0.50)
     int  rayTracerBatch = 128;        // rays per batched evaluation
+    int  rayTracerAO = 0;             // ambient occlusion radius (0..50 -> 0.00..0.50)
     // Viewer-side material preset (same combo as the ray tracer): parsed
     // coefficients kept so the OpenGL viewer stays synchronized with the
     // ray-traced appearance (pigment color, finish light scales,
@@ -557,7 +558,9 @@ public slots:
     void SaveSceneAsObjTrian(int n = 0);
     void CalculateTexturePoints(int type);
     void CalculatePigmentPoints(int type);
-    void rayTraceCurrentModel();
+    // jsonOverride: optional merged script JSON for the "Generate RayTrace"
+    // test render (Apply) — never touches RootObjet.CurrentJsonObject.
+    void rayTraceCurrentModel(const QJsonObject* jsonOverride = nullptr);
     void setViewerMaterial(int index);
     void LoadShadersFiles();
     void UpdateGL();

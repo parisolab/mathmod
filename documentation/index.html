@@ -453,7 +453,7 @@ You can give it another name (ie: "Infos" , ...) or delete it from the script (r
 <td><code>"RayTrace"</code></td>
 <td>
 (Ray tracer only &mdash; <b>Ctrl+Alt+T</b>) The ray tracer options object (POV-Ray style), a sibling of <code>Iso3D</code> / <code>Param3D</code> / <code>Texture</code>:
-<br><code>"RayTrace": { "Global": { "Batch": 256 }, "Tracing": { "SphereTrace": true }, "Lighting": { "Shadows": true, "SoftRadius": 0.3 }, "Camera": { "Aperture": 0.25, "FocusDistance": 0 }, "Atmosphere": { "Fog": { "Color": [0.62, 0.66, 0.72], "Density": 0.1 } } }</code>
+<br><code>"RayTrace": { "Global": { "Batch": 256 }, "Tracing": { "SphereTrace": true }, "Lighting": { "Shadows": true, "SoftRadius": 0.3 }, "Camera": { "Aperture": 0.25, "FocusDistance": 0 }, "Atmosphere": { "Fog": { "Color": [0.62, 0.66, 0.72], "Density": 0.1 } }, "AmbientOcclusion": { "Radius": 0.15, "Intensity": 0.9, "Samples": 8 } }</code>
 <br>All keys optional; applies to every model kind (Iso3D, Param3D, Param3D_C, &hellip;) and overrides the Appearance &rarr; Ray Tracer toggles per model. The legacy keys below still work as fallbacks. Full reference: <a href="../docs/raytracer/index.html">Ray Tracer documentation</a>.
 </td>
 </tr>
@@ -1470,7 +1470,7 @@ See also some animated GIF made with MathMod on <a href="https://www.reddit.com/
 <ol>
 <li>
 <h3>What it is</h3>
-<p>The ray tracer renders the <b>current model from its mathematical functions</b> &mdash; the implicit or parametric equations themselves, not the displayed triangle mesh. It is an offline renderer that traces rays against those equations to produce a still image with <b>mirror-like reflections, POV-Ray style material presets, an optional checker floor, opt-in shadow rays with soft penumbrae, depth of field, fog and anti-aliasing</b>, which the real-time OpenGL viewer does not provide. It works for isosurfaces (<b>Iso3D</b>) and parametric surfaces (<b>Param3D</b>), at the current animation time <code>t</code>.</p>
+<p>The ray tracer renders the <b>current model from its mathematical functions</b> &mdash; the implicit or parametric equations themselves, not the displayed triangle mesh. It is an offline renderer that traces rays against those equations to produce a still image with <b>mirror-like reflections, POV-Ray style material presets, an optional checker floor, opt-in shadow rays with soft penumbrae, depth of field, fog, ambient occlusion and anti-aliasing</b>, which the real-time OpenGL viewer does not provide. It works for isosurfaces (<b>Iso3D</b>) and parametric surfaces (<b>Param3D</b>), at the current animation time <code>t</code>.</p>
 </li>
 <li>
 <h3>Launching</h3>
@@ -1494,6 +1494,7 @@ See also some animated GIF made with MathMod on <a href="https://www.reddit.com/
 <tr><td><b>Aperture (DOF)</b></td><td>Thin-lens depth of field (0.00&ndash;0.50): 0 = pinhole (everything sharp); larger values blur everything outside the focal plane (the camera target). Needs 4&times;4 sampling or more for smooth bokeh. Per-script: <code>RayTrace.Camera.Aperture</code>.</td></tr>
 <tr><td><b>Fog</b></td><td>Exponential distance fog (0.00&ndash;0.50): distant surfaces blend toward a neutral haze. Per-script: <code>RayTrace.Atmosphere.Fog</code> (Color + Density).</td></tr>
 <tr><td><b>Batch size</b></td><td>Rays per batched field evaluation (16&ndash;1024, default 128). Purely a performance knob &mdash; images are identical at every width. Per-script: <code>RayTrace.Global.Batch</code>.</td></tr>
+<tr><td><b>Ambient occlusion</b></td><td>Probe radius (0.00&ndash;0.50): hemisphere rays darken crevices and contact areas (ambient term only), so objects ground themselves. 0 = off. Per-script: <code>RayTrace.AmbientOcclusion</code> (Radius / Intensity / Samples).</td></tr>
 </table>
 </li>
 <li>
@@ -1512,21 +1513,29 @@ See also some animated GIF made with MathMod on <a href="https://www.reddit.com/
 <h3>Per-script options: the "RayTrace" object</h3>
 <p>All ray-tracer options live in one optional model-level JSON object, <b>"RayTrace"</b> &mdash; a sibling of <code>Iso3D</code> / <code>Param3D</code> / <code>Texture</code> &mdash; organized in the spirit of POV-Ray:</p>
 <pre>"RayTrace": {
-    "Global":     { "Batch": 256, "Eval2": false },
+    "Global":     { "Batch": 256, "Eval2": false, "Samples": 4 },
     "Tracing":    { "SphereTrace": true },
     "Lighting":   { "Shadows": true, "SoftRadius": 0.3 },
+    "Reflection": { "Max": 0.8, "Min": 0.0, "Fresnel": true, "Ior": 1.5,
+                    "Falloff": 1.0, "Metallic": false, "Exponent": 1.0,
+                    "Depth": 3 },
     "Camera":     { "Aperture": 0.25, "FocusDistance": 0.0 },
-    "Atmosphere": { "Fog": { "Color": [0.62, 0.66, 0.72], "Density": 0.1 } }
+    "Atmosphere": { "Fog": { "Color": [0.62, 0.66, 0.72], "Density": 0.1 } },
+    "AmbientOcclusion": { "Radius": 0.15, "Intensity": 0.9, "Samples": 8 }
 }</pre>
 <ul>
 <li><code>Global.Batch</code> &mdash; rays per batched evaluation (integer, [1, 1024], default 128). Purely a performance knob; images are bit-identical at every width.</li>
 <li><code>Global.Eval2</code> &mdash; opts into the abort-on-divergence batch evaluator (viewer + ray tracer); only for behaviour comparison. The default <code>Eval4</code> already vectorizes recursive fields (<b>Indra</b>, <b>Mandelbulb</b>) at every <code>eval()</code> level.</li>
+<li><code>Global.Samples</code> &mdash; anti-aliasing samples per side (1&ndash;8, side&sup2; rays per pixel); overrides the Sampling slider.</li>
+<li><code>Reflection</code> &mdash; the POV-Ray style mirror reflection block (Max / Min / Fresnel / Ior / Falloff / Metallic / Exponent / Depth); only the fields present are overridden, and the block overrides the Reflection sliders.</li>
 <li><code>Tracing.SphereTrace</code> &mdash; DE-aware sphere tracing (bool or per-component array). It requires the field to be a <b>true distance estimate</b>; on escape-time / level-set fields (Mandelbulb escape-time form, Indra) it produces incorrect or very slow results, so leave it off for those.</li>
 <li><code>Lighting.Shadows</code> / <code>Lighting.SoftRadius</code> &mdash; shadow rays and soft penumbrae (see the Appearance page above). Roughly doubles the trace cost for one light.</li>
 <li><code>Camera.Aperture</code> / <code>Camera.FocusDistance</code> &mdash; thin-lens depth of field; focus distance &le; 0 focuses on the camera target plane.</li>
 <li><code>Atmosphere.Fog.Color</code> / <code>Atmosphere.Fog.Density</code> &mdash; exponential distance fog on surface hits.</li>
+<li><code>AmbientOcclusion.Radius</code> / <code>Intensity</code> / <code>Samples</code> &mdash; ray-traced ambient occlusion: crevices and contact areas darken (ambient term only); samples clamped to [2, 32], default 8.</li>
 </ul>
 <p>The legacy top-level keys (<code>"RTBatch"</code>, <code>"RTSphereTrace"</code>, <code>"RTShadows"</code>, <code>"Eval2"</code> &mdash; see <a href="#Optional_Keys">Optional Keys</a>) still work as fallbacks; the <code>RayTrace</code> object takes precedence. The <b>Appearance &rarr; Ray Tracer</b> toggles are session-wide defaults &mdash; the script's <code>"RayTrace"</code> object overrides them per model, and an explicit <code>false</code> / <code>0</code> in the script beats the toggle.</p>
+<p>Two buttons on the Ray Tracer page assist the round trip: <b>Reset all options to defaults</b> restores every control, and <b>Generate "RayTrace" object…</b> builds the object from the non-default UI settings and opens a small editor with <b>Add</b> (writes it under the <code>"RayTrace"</code> key of the script JSON shown in the viewer, replacing any previous one) and <b>Apply</b> (test-renders with it <i>without saving anything</i>). The editor text is editable and used as-is.</p>
 <p>The ray tracer is also shipped as a <b>standalone component</b> &mdash; full documentation:
 <a href="../docs/raytracer/index.html">Ray Tracer documentation</a> and
 <a href="../docs/mathmodparser/index.html">MathModParser documentation</a>.</p>

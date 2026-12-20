@@ -2334,6 +2334,12 @@ public:
     Rgba fogColor{0.62, 0.66, 0.72, 1.0};
     double fogDensity = 0.0;
 
+    // Ambient occlusion (radius 0 = off): hemisphere probe rays within the
+    // radius attenuate the ambient term (crevice/contact darkening).
+    double aoRadius = 0.0;
+    double aoIntensity = 1.0;
+    int aoSamples = 8;
+
     // Optional flat color override (material presets with their own pigment).
     bool hasColorOverride = false;
     Rgba colorOverride{1, 1, 1, 1};
@@ -2596,6 +2602,82 @@ public:
                     }
                 }
 
+                // ---- Ambient occlusion (opt-in, "RayTrace".AmbientOcclusion)
+                // For every primary hit, trace a small hemisphere of probe
+                // rays around the shading normal; a surface within the AO
+                // radius occludes that direction. The occluded fraction
+                // attenuates the AMBIENT term only (shadows keep handling
+                // the directional terms), darkening crevices and contact
+                // areas. Directions are deterministic (cosine-uniform polar,
+                // golden-angle azimuth, per-ray hash rotation), so renders
+                // stay reproducible.
+                std::vector<double> aoScale(nRays, 1.0);
+                if (aoRadius > 0.0)
+                {
+                    std::vector<int> hidx;
+                    hidx.reserve(nRays);
+                    for (int j = 0; j < nRays; ++j)
+                        if (best[j].found)
+                            hidx.push_back(j);
+                    if (!hidx.empty())
+                    {
+                        const int NS = aoSamples < 2 ? 2 : (aoSamples > 32 ? 32 : aoSamples);
+                        std::vector<Ray> ar(hidx.size() * size_t(NS));
+                        for (size_t k = 0; k < hidx.size(); ++k)
+                        {
+                            const Hit& h = best[hidx[k]];
+                            Vec3 Vv = (eyeVec() - h.pos).normalized();
+                            Vec3 Nn = (h.normal.dot(Vv) < 0) ? -h.normal : h.normal;
+                            const double eps = 1e-4 * (1.0 + h.pos.length());
+                            const Vec3 org = h.pos + Nn * eps;
+                            const Vec3 ax = std::fabs(Nn.z) < 0.9
+                                         ? Vec3(0, 0, 1) : Vec3(1, 0, 0);
+                            const Vec3 T = Nn.cross(ax).normalized();
+                            const Vec3 B = Nn.cross(T);
+                            const double rot = 6.283185307179586
+                                * rtHash01((unsigned long long)(hidx[k]) * 2654435761ull
+                                           + 17ull);
+                            for (int s = 0; s < NS; ++s)
+                            {
+                                const double fs = (double(s) + 0.5) / double(NS);
+                                const double phi = std::acos(1.0 - fs);
+                                const double th = 2.399963229728653 * s + rot;
+                                const Vec3 dir = Nn * std::cos(phi)
+                                    + (T * std::cos(th) + B * std::sin(th)) * std::sin(phi);
+                                const size_t x = k * size_t(NS) + size_t(s);
+                                ar[x].o = org;
+                                ar[x].d = dir;
+                                ar[x].tMin = 1e-3;
+                            }
+                        }
+                        std::vector<Hit> ab(ar.size());
+                        for (size_t i = 0; i < compiled.size(); ++i)
+                        {
+                            const CompiledSurface& cs = *compiled[i];
+                            if (!cs.visible)
+                                continue;
+                            std::vector<Hit> ah(ar.size());
+                            marchSurface(cs, ar, ah);
+                            for (size_t x = 0; x < ar.size(); ++x)
+                                if (ah[x].found && (!ab[x].found || ah[x].t < ab[x].t))
+                                    ab[x] = ah[x];
+                        }
+                        for (size_t k = 0; k < hidx.size(); ++k)
+                        {
+                            int occCount = 0;
+                            for (int s = 0; s < NS; ++s)
+                            {
+                                const size_t x = k * size_t(NS) + size_t(s);
+                                if (ab[x].found && ab[x].t < aoRadius)
+                                    ++occCount;
+                            }
+                            const double sc = 1.0 - aoIntensity
+                                            * (double(occCount) / double(NS));
+                            aoScale[hidx[k]] = sc < 0.0 ? 0.0 : sc;
+                        }
+                    }
+                }
+
                 // Transparency: rays whose first hit is see-through are
                 // re-traced behind it (batched, up to 4 hits deep) and the
                 // hit chain is composited back-to-front over the background,
@@ -2607,7 +2689,8 @@ public:
                 for (int j = 0; j < nRays; ++j)
                 {
                     shaded[j] = shadeHit(best[j], compiled, nullptr,
-                                         shadowOcc.empty() ? nullptr : &shadowOcc[j]);
+                                         shadowOcc.empty() ? nullptr : &shadowOcc[j],
+                                         aoScale[j]);
                     if (best[j].found && saturate(shaded[j].a) < 1.0 - 1e-6)
                         trIdx.push_back(j);
                 }
@@ -3172,7 +3255,8 @@ private:
     Rgba shadeHit(const Hit& best,
                   const std::vector<std::unique_ptr<CompiledSurface> >& compiled,
                   Rgba* albedoOut = nullptr,
-                  const std::vector<double>* shadow = nullptr)
+                  const std::vector<double>* shadow = nullptr,
+                  double ambientScale = 1.0)
     {
         if (!best.found)
             return Rgba{background.r, background.g, background.b, 1.0};
@@ -3205,10 +3289,12 @@ private:
             const Light& L = lights[li];
             // The viewer applies ambient unconditionally (fragColor starts
             // as lightAmbient * color1); only diffuse/specular need N.L.
-            // Ambient is uniform environment light — a shadow never blocks it.
-            color.r += L.ambient.r * albedo.r;
-            color.g += L.ambient.g * albedo.g;
-            color.b += L.ambient.b * albedo.b;
+            // Ambient is uniform environment light — a shadow never blocks
+            // it, but ambient occlusion attenuates it (crevice darkening;
+            // the RGB only, so the transparency logic is unaffected).
+            color.r += L.ambient.r * albedo.r * ambientScale;
+            color.g += L.ambient.g * albedo.g * ambientScale;
+            color.b += L.ambient.b * albedo.b * ambientScale;
             color.a += L.ambient.a * albedo.a;
             // Shadow: the occluded fraction for this light (soft shadows
             // average light-disk samples) scales the directional terms; a
@@ -3373,6 +3459,13 @@ void RayTracer::setFog(const Rgba& color, double density)
 {
     d->fogColor = color;
     d->fogDensity = density > 0.0 ? density : 0.0;
+}
+
+void RayTracer::setAmbientOcclusion(double radius, double intensity, int samples)
+{
+    d->aoRadius = radius > 0.0 ? radius : 0.0;
+    d->aoIntensity = intensity < 0.0 ? 0.0 : (intensity > 1.0 ? 1.0 : intensity);
+    d->aoSamples = samples < 2 ? 2 : (samples > 32 ? 32 : samples);
 }
 
 void RayTracer::setProgressCounter(std::shared_ptr<std::atomic<int> > counter)

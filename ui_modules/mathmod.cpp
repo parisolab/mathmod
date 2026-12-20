@@ -2385,7 +2385,7 @@ void MathMod::setViewerMaterial(int index)
 // the standalone ray tracer (no mesh). The scene is built synchronously from
 // the loaded model, then traced on a worker thread so the UI stays alive;
 // the result appears in a dialog with Save / Close buttons.
-void MathMod::rayTraceCurrentModel()
+void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
 {
     raytracer::RayTracer *rt = new raytracer::RayTracer();
     QString error;
@@ -2402,28 +2402,16 @@ void MathMod::rayTraceCurrentModel()
                    rayTracerFog / 100.0);
     if (rayTracerBatch > 0)
         rt->setBatchSize(unsigned(rayTracerBatch));
-    // The viewer's fitted mesh bounds (model space, BoxMin/Max members) are
-    // the real surface extent — prefer them over the JSON Xmin..Zmax for the
-    // ray tracer's bounding spheres (see buildScene).
-    const bool haveMeshBounds = PutObjectInsideCubeOk
-        && BoxMinX < BoxMaxX && BoxMinY < BoxMaxY && BoxMinZ < BoxMaxZ
-        && BoxMaxX < 1e8f && BoxMaxY < 1e8f && BoxMaxZ < 1e8f;
-    if (!mathmodbridge::buildScene(RootObjet.CurrentJsonObject, IsoObjet, ParObjet, *rt, error,
-                                   haveMeshBounds,
-                                   QVector3D(float(BoxMinX), float(BoxMinY), float(BoxMinZ)),
-                                   QVector3D(float(BoxMaxX), float(BoxMaxY), float(BoxMaxZ)),
-                                   this))
-    {
-        delete rt;
-        QMessageBox::warning(this, tr("Ray tracer"), error);
-        return;
-    }
+    if (rayTracerAO > 0)
+        rt->setAmbientOcclusion(rayTracerAO / 100.0, 1.0, 8);
     rt->setAntiAliasing(qMax(1, rayTracerSamples) * qMax(1, rayTracerSamples));
     // The viewer's fragment shader outputs linear colors (no gamma); match
     // it so the ambient/diffuse/specular settings respond identically.
     rt->setGamma(1.0);
 
-    // POV-Ray style mirror reflection (Appearance -> Ray Tracer tab).
+    // POV-Ray style mirror reflection (Appearance -> Ray Tracer tab). The
+    // script's "RayTrace".Reflection block (read by buildScene below)
+    // overrides these values per model.
     {
         raytracer::Reflection refl;
         refl.amountMax = rayTracerReflMax / 100.0;
@@ -2435,6 +2423,26 @@ void MathMod::rayTraceCurrentModel()
         refl.exponent  = rayTracerReflExp / 10.0;
         refl.maxDepth  = rayTracerReflDepth;
         rt->setReflection(refl);
+    }
+    // Test-render override (Appearance -> Ray Tracer -> Generate "RayTrace"
+    // > Apply): a merged script JSON that never touches the stored model.
+    const QJsonObject& modelJson = jsonOverride ? *jsonOverride
+                                                : RootObjet.CurrentJsonObject;
+    // The viewer's fitted mesh bounds (model space, BoxMin/Max members) are
+    // the real surface extent — prefer them over the JSON Xmin..Zmax for the
+    // ray tracer's bounding spheres (see buildScene).
+    const bool haveMeshBounds = PutObjectInsideCubeOk
+        && BoxMinX < BoxMaxX && BoxMinY < BoxMaxY && BoxMinZ < BoxMaxZ
+        && BoxMaxX < 1e8f && BoxMaxY < 1e8f && BoxMaxZ < 1e8f;
+    if (!mathmodbridge::buildScene(modelJson, IsoObjet, ParObjet, *rt, error,
+                                   haveMeshBounds,
+                                   QVector3D(float(BoxMinX), float(BoxMinY), float(BoxMinZ)),
+                                   QVector3D(float(BoxMaxX), float(BoxMaxY), float(BoxMaxZ)),
+                                   this))
+    {
+        delete rt;
+        QMessageBox::warning(this, tr("Ray tracer"), error);
+        return;
     }
 
     // Material preset (Appearance -> Ray Tracer tab): overrides the light
