@@ -25,6 +25,14 @@ HEADERS   = ui_modules/drawingoptions.h \
             mathmodparser/mmp_ops.h \
             mathmodparser/mmp_internal.h \
             mathmodparser/mmp_bridge.h \
+            mathmodparser/impl/mmp_vm_arena.h \
+            mathmodparser/impl/mmp_vm_exec.h \
+            mathmodparser/impl/mmp_vm_program.h \
+            mathmodparser/impl/mmp_vm_api.h \
+            mathmodparser/impl/mmp_vm_batch.h \
+            mathmodparser/impl/mmp_parse_tables.h \
+            mathmodparser/impl/mmp_parse_grammar.h \
+            mathmodparser/impl/mmp_parse_expr.h \
             raytracer/raytracer.h \
             ui_modules/raytracerbridge.h \
             ui_modules/appi18n.h

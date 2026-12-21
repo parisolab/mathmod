@@ -13,11 +13,38 @@ debuggable.
 | `mmp.h`          | public API: `mmp::Parser<T>` facade + error enums          |
 | `mmp_internal.h` | `ParserData`, `MmpProgram`, instruction set, parser class  |
 | `mmp_ops.h`      | numeric operations (exact MathMod semantics) |
-| `mmp_parse.cc`   | recursive-descent parser compiled DIRECTLY into bytecode   |
-| `mmp_vm.cc`      | the virtual machine + the compatibility facade             |
+| `mmp_parse.cc`   | driver TU: includes the parse sections; keeps `df()` + the top-level parse and the explicit instantiations |
+| `mmp_vm.cc`      | driver TU: includes the VM sections + the explicit instantiations |
+| `impl/mmp_vm_arena.h`   | VM run state: instrumented counter, scratch arena, computed stack depth, run context, slot addressing |
+| `impl/mmp_vm_exec.h`    | execution core: the dispatch loop (`mmpExecuteBody`), divergence partitioning, loops, if()/eval() |
+| `impl/mmp_vm_program.h` | linked sub-parsers: back-link detection + deep-copy bookkeeping |
+| `impl/mmp_vm_api.h`     | `Parser<T>` facade: construction/copy, Parse, Eval, stack/slot management |
+| `impl/mmp_vm_batch.h`   | batched entry points: `mmpRunBatch`, `Eval2`/`Eval4` |
+| `impl/mmp_parse_tables.h` | builtin function table, complex traits, builtin lookup |
+| `impl/mmp_parse_grammar.h` | `ExprParser` core: construction, identifiers, emission helpers, grammar rules |
+| `impl/mmp_parse_expr.h`    | element parsing: compile-time binop fusion, identifier resolution, call arguments, literals, elements |
 | `mmp_bridge.h`   | `MPParser` / `MPParserC` — the app wrapper + batch-mode key |
 | `tests/mmptest.cc` | self-consistency + golden-fingerprint harness            |
 | `tests/mmp_golden.txt` | golden fingerprints (266 components) — the regression gate |
+
+### Source layout (why `impl/` is included, not compiled)
+
+The two big implementation files were split into single-responsibility
+sections under `impl/`, but each section is a **header included by its
+driver `.cc`**, not a separate translation unit. That is deliberate:
+
+* `Parser<T>` / `ExprParser<T>` are compiled through **explicit
+  instantiation** (`template class Parser<double>;` …) in the driver —
+  splitting member definitions across TUs would break that model.
+* One TU keeps the **cross-section helpers inlinable** (the dispatch
+  body, slot helpers, arena access): the reorganization is a pure
+  code-organization change with zero performance impact (verified — the
+  compiled test binary is byte-identical and the golden fingerprints
+  match).
+
+So "edit the VM loop" means opening `impl/mmp_vm_exec.h`, "edit the
+facade" means `impl/mmp_vm_api.h`, and so on — each section carries a
+banner explaining its responsibility.
 
 ## Architecture (the whole design in one paragraph)
 

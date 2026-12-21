@@ -256,6 +256,32 @@ struct Light
     // (dielectric — glass/plastic, metallic=0).
     double brilliance = 0.0;
     bool specularTinted = true;
+    // Area-light radius (world units): 0 = point light; > 0 averages the
+    // diffuse/specular terms over a disk of this radius around the light
+    // position (broad soft highlights). "RayTrace"."Lighting"."AreaRadius".
+    double radius = 0.0;
+    // --- source type + propagation ---------------------------------------
+    // Directional ("parallel"/sun) light: the light position is ignored and
+    // the light arrives FROM `direction` (normalised at use). Area sampling
+    // (`radius`) still applies, so a directional light can still have an
+    // angular size (soft sun).
+    bool directional = false;
+    QVector3D direction{0.0f, 0.0f, 1.0f};
+    // Distance attenuation (POV-Ray attenuation{}): the directional terms
+    // scale by 1 / (1 + attenFactor * d / attenDistance), d = distance from
+    // the surface to the light position. attenFactor 0 = constant intensity
+    // (no falloff); directional lights never attenuate.
+    double attenFactor = 0.0;
+    double attenDistance = 1.0;
+    // Camera-relative placement: when true, the light is positioned from
+    // the RENDER camera (resolved at render() time):
+    //   w = right*camOffset.x + up*camOffset.y - forward*camOffset.z
+    // (+z therefore places the light BEHIND the camera — a headlight).
+    // Point/area lights orbit the look-at point at |camOffset| distance
+    // (stable attenuation geometry); directional lights arrive from w.
+    // Script key: "CameraOffset": [x, y, z] on a Lights[] entry.
+    bool camRelative = false;
+    QVector3D camOffset{0.0f, 0.0f, 1.0f};
 };
 
 //----------------------------------------------------------------------------
@@ -334,8 +360,9 @@ public:
 
     // Camera and lighting.
     void setCamera(const Camera& camera);
-    void setLight(const Light& light);     // primary light
-    void addLight(const Light& light);     // extra light
+    void setLight(const Light& light);     // primary light (replaces all)
+    void addLight(const Light& light);     // extra light (append)
+    void clearLights();                    // remove every light
     Light light() const;                  // primary light (for material presets)
 
     // Optional flat color override applied to every surface's albedo —
@@ -347,6 +374,17 @@ public:
     // Render settings.
     void setGamma(double gamma);                    // output gamma (default 2.2)
     void setBackground(const Rgba& color);          // miss color (default near-black)
+    // Vertical sky gradient: the miss colour blends from `bottom` (rays
+    // pointing along -axis) to `top` (rays along +axis). Script key
+    // "RayTrace"."Background": { "Top": [...], "Bottom": [...], "Axis": [...] }.
+    void setSkyGradient(const Rgba& top, const Rgba& bottom, const QVector3D& axis);
+    // Thin-film iridescence: tints reflected colours with the oil-slick hue
+    // sweep of an interference film (amount 0..1, thickness in nm, film
+    // index of refraction). Script key "RayTrace"."Iridescence".
+    void setIridescence(double amount, double thicknessNm = 420.0, double ior = 1.45);
+    // Area-light radius (world units) applied to every light; 0 = point
+    // lights. Script key "RayTrace"."Lighting"."AreaRadius".
+    void setLightAreaRadius(double radius);
     void setAntiAliasing(int samplesPerPixel);      // supersampling (default 1)
     // Rays per Eval4 batch. Script key "RTBatch" (integer, in the Iso3D /
     // Param3D / ... block) sets it per model; values are clamped to

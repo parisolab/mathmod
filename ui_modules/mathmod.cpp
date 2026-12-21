@@ -2579,6 +2579,13 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
         cam.fovDegrees = 60.0;             // same vertical FOV as the viewer
         rt->setCamera(cam);
 
+        // Script-driven multi-light rig ("RayTrace"."Lighting"."Lights"):
+        // the bridge already installed those lights; the viewer-driven light
+        // below is skipped so the rig is not replaced.
+        const QJsonArray scriptLights =
+            modelJson["RayTrace"].toObject()["Lighting"].toObject()["Lights"].toArray();
+        if (scriptLights.isEmpty())
+        {
         // Match the viewer's shading: the Appearance panel's ambient /
         // diffuse / specular colors and shininess drive the ray tracer's
         // Blinn-Phong light — the same model as the viewer's fragment
@@ -2604,7 +2611,16 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
             light.position = inv.rotatedVector(
                 QVector3D(lightPosition[0], lightPosition[1], lightPosition[2]) - pan);
         }
+        // "RayTrace"."Lighting"."AreaRadius" widens the (viewer-driven)
+        // light into an area light — applied here because setLight replaces
+        // the whole Light struct (the bridge's earlier radius would be lost).
+        {
+            const QJsonValue rar = modelJson["RayTrace"].toObject()["Lighting"].toObject()["AreaRadius"];
+            if (rar.isDouble() && rar.toDouble() > 0.0)
+                light.radius = rar.toDouble();
+        }
         rt->setLight(light);
+        } // scriptLights.isEmpty()
     }
 
     // Shared progress counter: render() (worker thread) stores the percent

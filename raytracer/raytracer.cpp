@@ -2374,6 +2374,22 @@ public:
 
     double gamma = 2.2;
     Rgba background{0.02, 0.02, 0.03, 1.0};
+
+    // Vertical sky gradient: when enabled the miss colour blends from
+    // skyBottom (rays along -axis) to skyTop (rays along +axis) instead of
+    // the flat background.
+    bool skyGradient = false;
+    Rgba skyTop{0.35, 0.55, 0.85, 1.0};
+    Rgba skyBottom{0.85, 0.75, 0.60, 1.0};
+    double skyAx = 0.0, skyAy = 0.0, skyAz = 1.0;
+
+    // Thin-film iridescence: tints the reflected colour with the oil-slick
+    // hue sweep of an interference film (optical path difference
+    // 2*n*d*cos(theta_t) evaluated per RGB channel).
+    bool iridescence = false;
+    double iridAmount = 0.0;
+    double iridThickness = 420.0;   // nm
+    double iridIor = 1.45;
     int antiAliasing = 1;
     // Rays per Eval4 batch (script key "RTBatch"; see setBatchSize).
     unsigned batch = kDefaultBatch;
@@ -2406,6 +2422,38 @@ public:
         // World units covered by one pixel per unit of ray distance — used
         // to scale the parametric hit-acceptance radius with distance.
         const double footPerT = 2.0 * halfFov / double(height);
+
+        // ---- camera-relative lights ----------------------------------------
+        // Resolve position (point/area) or arrival direction (directional)
+        // from the FINAL camera before tracing, so a "CameraOffset" rig
+        // keeps its composition from any viewer angle. Recomputed every
+        // render — deterministic, no user state mutated permanently beyond
+        // the derived fields.
+        for (size_t li = 0; li < lights.size(); ++li)
+        {
+            Light& L = lights[li];
+            if (!L.camRelative)
+                continue;
+            QVector3D fwd(camera.target - camera.position);
+            if (fwd.length() < 1e-9) fwd = QVector3D(0, 0, -1);
+            fwd.normalize();
+            QVector3D right = QVector3D::crossProduct(fwd, camera.up);
+            if (right.length() < 1e-9) right = QVector3D(1, 0, 0);
+            right.normalize();
+            QVector3D up = QVector3D::crossProduct(right, fwd);
+            QVector3D o(L.camOffset.x(), L.camOffset.y(), L.camOffset.z());
+            const double len = o.length();
+            if (len < 1e-9) o = QVector3D(0, 0, 1);
+            else o = o * (1.0 / len);
+            // w = right*x + up*y - forward*z  (+z = behind the camera)
+            const QVector3D w = right * o.x() + up * o.y() - fwd * o.z();
+            if (L.directional)
+                L.direction = w;
+            else
+                // Orbit the look-at point at |camOffset| distance, so the
+                // attenuation geometry is stable when the camera moves.
+                L.position = camera.target + w * float(std::max(len, 1e-6));
+        }
 
         // ---- sub-pixel sample positions ------------------------------------
         int samples = antiAliasing < 1 ? 1 : antiAliasing;
@@ -2562,7 +2610,7 @@ public:
                             // (perpendicular to the light direction) when soft.
                             std::vector<Vec3> lpts;
                             {
-                                const Vec3 Lp = lightVec(li);
+                                const Vec3 Lp = effLightVec(li, best[hidx[0]].pos);
                                 lpts.push_back(Lp);
                                 if (softShadowRadius > 0.0)
                                 {
@@ -2718,7 +2766,7 @@ public:
                 {
                     shaded[j] = shadeHit(best[j], compiled, nullptr,
                                          shadowOcc.empty() ? nullptr : &shadowOcc[j],
-                                         aoScale[j]);
+                                         aoScale[j], &rays[j].d);
                     if (best[j].found && saturate(shaded[j].a) < 1.0 - 1e-6)
                         trIdx.push_back(j);
                 }
@@ -2776,10 +2824,12 @@ public:
                     for (size_t k = 0; k < trIdx.size(); ++k)
                     {
                         // Composite back-to-front (Porter-Duff "over").
-                        Vec3 col(background.r, background.g, background.b);
+                        const Rgba miss = missColor(rays[trIdx[k]].d);
+                        Vec3 col(miss.r, miss.g, miss.b);
                         for (int m = int(chains[k].size()) - 1; m >= 0; --m)
                         {
-                            const Rgba c = shadeHit(chains[k][m], compiled);
+                            const Rgba c = shadeHit(chains[k][m], compiled, nullptr,
+                                                    nullptr, 1.0, &rays[trIdx[k]].d);
                             const double a = saturate(c.a);
                             col.x = c.r * a + (1.0 - a) * col.x;
                             col.y = c.g * a + (1.0 - a) * col.y;
@@ -2815,13 +2865,29 @@ public:
                                         + (reflection.amountMax - reflection.amountMin) * w);
                     };
                     // Composite a reflected color over a base color
-                    // (metallic tint + exponent + linear blend).
+                    // (metallic tint + iridescence + exponent + linear blend).
                     auto applyReflection = [this](const Rgba& base, Rgba refl,
-                                                  double amount, const Rgba& albedo) -> Rgba
+                                                  double amount, const Rgba& albedo,
+                                                  double cosI) -> Rgba
                     {
                         if (reflection.metallic)
                         {
                             refl.r *= albedo.r; refl.g *= albedo.g; refl.b *= albedo.b;
+                        }
+                        if (iridescence && iridAmount > 0.0)
+                        {
+                            // Thin-film interference: optical path difference
+                            // of a film (index n, thickness d in nm) seen at
+                            // the reflection angle; the per-channel cosine
+                            // phase produces the oil-slick hue sweep.
+                            const double ci = saturate(std::fabs(cosI));
+                            const double st2 = (1.0 - ci * ci) / (iridIor * iridIor);
+                            const double ct = std::sqrt(std::max(0.0, 1.0 - st2));
+                            const double opd = 2.0 * iridIor * iridThickness * ct;
+                            const double twoPi = 6.283185307179586;
+                            refl.r *= 1.0 + iridAmount * std::cos(twoPi * opd / 650.0);
+                            refl.g *= 1.0 + iridAmount * std::cos(twoPi * opd / 550.0);
+                            refl.b *= 1.0 + iridAmount * std::cos(twoPi * opd / 470.0);
                         }
                         if (reflection.exponent != 1.0)
                         {
@@ -2877,12 +2943,13 @@ public:
                             std::vector<Ray> sub;
                             std::vector<int> subIdx;
                             std::vector<double> subAmt;
+                            std::vector<double> subCos;
                             std::vector<Rgba> subAlbedo;
                             for (size_t j = 0; j < n; ++j)
                             {
                                 if (!best2[j].found)
                                 {
-                                    out[j] = Rgba{background.r, background.g, background.b, 1.0};
+                                    out[j] = missColor(rr[j].d);
                                     continue;
                                 }
                                 const Hit& h = best2[j];
@@ -2899,6 +2966,7 @@ public:
                                 sub.push_back(reflectionRay(rr[j], h));
                                 subIdx.push_back(int(j));
                                 subAmt.push_back(amount);
+                                subCos.push_back(std::fabs(rr[j].d.dot(h.normal)));
                                 subAlbedo.push_back(albedo);
                             }
                             if (!sub.empty())
@@ -2906,7 +2974,8 @@ public:
                                 const std::vector<Rgba> subColors = traceReflected(sub, depth + 1);
                                 for (size_t k = 0; k < subIdx.size(); ++k)
                                     out[subIdx[k]] = applyReflection(out[subIdx[k]],
-                                                 subColors[k], subAmt[k], subAlbedo[k]);
+                                                 subColors[k], subAmt[k], subAlbedo[k],
+                                                 subCos[k]);
                             }
                             return out;
                         };
@@ -2914,6 +2983,7 @@ public:
                     std::vector<Ray> reflRays;
                     std::vector<int> reflIdx;
                     std::vector<double> reflAmt;
+                    std::vector<double> reflCos;
                     std::vector<Rgba> reflAlbedo;
                     for (int j = 0; j < nRays; ++j)
                     {
@@ -2928,6 +2998,7 @@ public:
                         reflRays.push_back(reflectionRay(rays[j], best[j]));
                         reflIdx.push_back(j);
                         reflAmt.push_back(amount);
+                        reflCos.push_back(std::fabs(rays[j].d.dot(best[j].normal)));
                         Rgba albedo{0, 0, 0, 1};
                         shadeHit(best[j], compiled, &albedo);
                         reflAlbedo.push_back(albedo);
@@ -2939,7 +3010,8 @@ public:
                         {
                             const int j = reflIdx[k];
                             shaded[j] = applyReflection(shaded[j], reflColors[k],
-                                                       reflAmt[k], reflAlbedo[k]);
+                                                       reflAmt[k], reflAlbedo[k],
+                                                       reflCos[k]);
                         }
                     }
                 }
@@ -3286,10 +3358,12 @@ private:
                   const std::vector<std::unique_ptr<CompiledSurface> >& compiled,
                   Rgba* albedoOut = nullptr,
                   const std::vector<double>* shadow = nullptr,
-                  double ambientScale = 1.0)
+                  double ambientScale = 1.0,
+                  const Vec3* missDir = nullptr)
     {
         if (!best.found)
-            return Rgba{background.r, background.g, background.b, 1.0};
+            return missDir ? missColor(*missDir)
+                           : Rgba{background.r, background.g, background.b, 1.0};
 
         // Two-sided shading: determine facing BEFORE the albedo (Flat mode
         // picks front/back colors like the viewer), then flip the normal
@@ -3334,27 +3408,80 @@ private:
             if (occ >= 1.0)
                 continue;
             const double lsun = 1.0 - occ;
-            Vec3 Lv = (lightVec(li) - best.pos).normalized();
-            double ndl = N.dot(Lv);
-            if (ndl <= 0)
-                continue;
-            // POV-Ray brilliance: sharpen the diffuse falloff (harder sheen).
-            const double ndlT = (L.brilliance > 0.0) ? std::pow(ndl, L.brilliance) : ndl;
-            Vec3 H = (Lv + V).normalized();
-            double ndh = std::max(N.dot(H), 0.0);
-            double spec = (ndh > 0 && L.shininess > 0) ? std::pow(ndh, L.shininess) : 0.0;
+            // Distance attenuation (POV-Ray attenuation{}): point/area
+            // lights with attenFactor > 0 fade with distance; directional
+            // lights (sun) never attenuate.
+            double atten = 1.0;
+            if (!L.directional && L.attenFactor > 0.0)
+            {
+                const Vec3 dl = lightVec(li) - best.pos;
+                atten = 1.0 / (1.0 + L.attenFactor * dl.length()
+                                  / std::max(L.attenDistance, 1e-9));
+            }
             // metallic=1 tints the highlight with the albedo; metallic=0
             // (dielectric — glass/plastic) keeps it white.
             const double sr = L.specularTinted ? albedo.r : 1.0;
             const double sg = L.specularTinted ? albedo.g : 1.0;
             const double sb = L.specularTinted ? albedo.b : 1.0;
-            color.r += lsun * (L.diffuse.r * albedo.r * ndlT + L.specular.r * sr * spec);
-            color.g += lsun * (L.diffuse.g * albedo.g * ndlT + L.specular.g * sg * spec);
-            color.b += lsun * (L.diffuse.b * albedo.b * ndlT + L.specular.b * sb * spec);
-            // Alpha mirrors the shader's fragColor.a: light alphas weighted
-            // by the surface color alpha (GL then clamps to [0,1]).
-            color.a += lsun * (L.diffuse.a * albedo.a * ndl
-                               + L.specular.a * albedo.a * spec);
+            // Point light: one directional sample. Area light (radius > 0):
+            // average the directional terms over a disk of L.radius around
+            // the light position (broad soft highlights); the shadow term
+            // still uses the light centre, so shadows stay as computed.
+            const Vec3 Lp = effLightVec(li, best.pos);
+            Vec3 offs[5];
+            offs[0] = Vec3(0, 0, 0);
+            int NS = 1;
+            if (L.radius > 0.0)
+            {
+                Vec3 fwd = Lp - best.pos;
+                const double fl = fwd.length();
+                if (fl > 1e-12)
+                {
+                    fwd = fwd * (1.0 / fl);
+                    const Vec3 ax = std::fabs(fwd.z) < 0.9 ? Vec3(0, 0, 1) : Vec3(1, 0, 0);
+                    const Vec3 uu = fwd.cross(ax).normalized();
+                    const Vec3 vv = fwd.cross(uu).normalized();
+                    for (int s = 1; s < 5; ++s)
+                    {
+                        const double th = s * 1.5707963267948966;
+                        offs[s] = (uu * std::cos(th) + vv * std::sin(th)) * L.radius;
+                    }
+                    NS = 5;
+                }
+            }
+            double dR = 0, dG = 0, dB = 0, dA = 0;
+            int cnt = 0;
+            for (int s = 0; s < NS; ++s)
+            {
+                Vec3 Lv = Lp + offs[s] - best.pos;
+                const double ll = Lv.length();
+                if (ll < 1e-12)
+                    continue;
+                Lv = Lv * (1.0 / ll);
+                const double ndl = N.dot(Lv);
+                if (ndl <= 0)
+                    continue;
+                // POV-Ray brilliance: sharpen the diffuse falloff.
+                const double ndlT = (L.brilliance > 0.0) ? std::pow(ndl, L.brilliance) : ndl;
+                Vec3 H = (Lv + V).normalized();
+                const double ndh = std::max(N.dot(H), 0.0);
+                const double spec = (ndh > 0 && L.shininess > 0) ? std::pow(ndh, L.shininess) : 0.0;
+                dR += L.diffuse.r * albedo.r * ndlT + L.specular.r * sr * spec;
+                dG += L.diffuse.g * albedo.g * ndlT + L.specular.g * sg * spec;
+                dB += L.diffuse.b * albedo.b * ndlT + L.specular.b * sb * spec;
+                // Alpha mirrors the shader's fragColor.a: light alphas
+                // weighted by the surface color alpha (GL then clamps).
+                dA += L.diffuse.a * albedo.a * ndl + L.specular.a * albedo.a * spec;
+                ++cnt;
+            }
+            if (cnt > 0)
+            {
+                const double inv = lsun * atten / double(cnt);
+                color.r += inv * dR;
+                color.g += inv * dG;
+                color.b += inv * dB;
+                color.a += inv * dA;
+            }
         }
         return color;
     }
@@ -3363,10 +3490,42 @@ private:
     {
         return Vec3(camera.position.x(), camera.position.y(), camera.position.z());
     }
+
+    // Miss colour for a ray direction: the flat background, or the sky
+    // gradient blend along the gradient axis when enabled.
+    Rgba missColor(const Vec3& dir) const
+    {
+        if (!skyGradient)
+            return Rgba{background.r, background.g, background.b, 1.0};
+        double len = std::sqrt(skyAx * skyAx + skyAy * skyAy + skyAz * skyAz);
+        double ux = skyAx, uy = skyAy, uz = skyAz;
+        if (len < 1e-12) { ux = 0.0; uy = 0.0; uz = 1.0; len = 1.0; }
+        ux /= len; uy /= len; uz /= len;
+        const double t = saturate(0.5 * (1.0 + dir.x * ux + dir.y * uy + dir.z * uz));
+        return Rgba{skyBottom.r + (skyTop.r - skyBottom.r) * t,
+                    skyBottom.g + (skyTop.g - skyBottom.g) * t,
+                    skyBottom.b + (skyTop.b - skyBottom.b) * t, 1.0};
+    }
     Vec3 lightVec(size_t i) const
     {
         const Light& L = lights[i];
         return Vec3(L.position.x(), L.position.y(), L.position.z());
+    }
+
+    // Effective light position for shading/shadows: point/area lights sit at
+    // their position; a directional light is placed far away along its
+    // direction from `from`, so area-disk sampling still gives the sun an
+    // angular size and shadow rays keep the right direction.
+    Vec3 effLightVec(size_t i, const Vec3& from) const
+    {
+        const Light& L = lights[i];
+        if (!L.directional)
+            return lightVec(i);
+        Vec3 dv(L.direction.x(), L.direction.y(), L.direction.z());
+        const double dl = std::sqrt(dv.x * dv.x + dv.y * dv.y + dv.z * dv.z);
+        if (dl < 1e-12) dv = Vec3(0, 0, 1);
+        else            dv = dv * (1.0 / dl);
+        return from + dv * 1e5;
     }
 };
 
@@ -3420,6 +3579,8 @@ void RayTracer::setLight(const Light& light)
 
 void RayTracer::addLight(const Light& light) { d->lights.push_back(light); }
 
+void RayTracer::clearLights() { d->lights.clear(); }
+
 Light RayTracer::light() const
 {
     return d->lights.empty() ? Light() : d->lights[0];
@@ -3435,6 +3596,32 @@ void RayTracer::clearColorOverride() { d->hasColorOverride = false; }
 
 void RayTracer::setGamma(double gamma) { d->gamma = gamma; }
 void RayTracer::setBackground(const Rgba& color) { d->background = color; }
+
+void RayTracer::setSkyGradient(const Rgba& top, const Rgba& bottom, const QVector3D& axis)
+{
+    d->skyGradient = true;
+    d->skyTop = top;
+    d->skyBottom = bottom;
+    const double l = std::sqrt(double(axis.x() * axis.x() + axis.y() * axis.y()
+                                      + axis.z() * axis.z()));
+    if (l > 1e-12) { d->skyAx = axis.x() / l; d->skyAy = axis.y() / l; d->skyAz = axis.z() / l; }
+    else           { d->skyAx = 0.0; d->skyAy = 0.0; d->skyAz = 1.0; }
+}
+
+void RayTracer::setIridescence(double amount, double thicknessNm, double ior)
+{
+    d->iridescence = amount > 0.0;
+    d->iridAmount = amount < 0.0 ? 0.0 : (amount > 1.0 ? 1.0 : amount);
+    d->iridThickness = thicknessNm > 1.0 ? thicknessNm : 420.0;
+    d->iridIor = ior > 1.0 ? ior : 1.45;
+}
+
+void RayTracer::setLightAreaRadius(double radius)
+{
+    const double r = radius > 0.0 ? radius : 0.0;
+    for (size_t i = 0; i < d->lights.size(); ++i)
+        d->lights[i].radius = r;
+}
 void RayTracer::setAntiAliasing(int samplesPerPixel) { d->antiAliasing = samplesPerPixel; }
 
 void RayTracer::setBatchSize(unsigned n)

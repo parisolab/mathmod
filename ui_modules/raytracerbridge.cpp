@@ -284,14 +284,21 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
     // "RayTrace": {
     //   "Global":     { "Batch": N, "Eval2": bool, "Samples": N },
     //   "Tracing":    { "SphereTrace": bool | [per-component] },
-    //   "Lighting":   { "Shadows": bool, "SoftRadius": R },
+    //   "Lighting":   { "Shadows": bool, "SoftRadius": R, "AreaRadius": R,
+    //                   "Lights": [ { "Type": "point|area|directional",
+    //                                 "Position": [x,y,z], "Direction": [...],
+    //                                 "CameraOffset": [x,y,z],
+    //                                 "Color": [r,g,b], "Intensity": R,
+    //                                 "Radius": R, "Attenuation": {...} } ] },
     //   "Reflection": { "Max": R, "Min": R, "Fresnel": bool, "Ior": R,
     //                   "Falloff": R, "Metallic": bool, "Exponent": R,
     //                   "Depth": N },
     //   "Camera":     { "Aperture": R, "FocusDistance": D },
     //   "Atmosphere": { "Fog": { "Color": [r,g,b], "Density": D } },
     //   "AmbientOcclusion": { "Radius": R, "Intensity": I, "Samples": N },
-    //   "Background":   { "Color": [r,g,b] } | [r,g,b],
+    //   "Iridescence":   { "Amount": 0..1, "Thickness": nm, "Ior": n },
+    //   "Background":   { "Color": [r,g,b] } | [r,g,b]
+    //                   | { "Top": [r,g,b], "Bottom": [r,g,b], "Axis": [x,y,z] },
     //   "Material":   "<MaterialList name>" | { inline material object },
     //   "Floor":      bool | { "Checker": bool } }
     // ("Material" and "Floor" are consumed by MathMod::rayTraceCurrentModel,
@@ -301,6 +308,10 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
     // are scene-level options and apply to every model kind (Iso3D, Param3D,
     // Param3D_C, ...). Per-component SphereTrace is resolved in the Iso3D
     // surface loop below.
+    // Script-driven multi-light rig ("Lighting"."Lights") — parsed here,
+    // installed once the bounding volume gives center/radius for default
+    // positions. bool = position defaulted (filled at install time).
+    std::vector<std::pair<raytracer::Light, bool> > scriptLights;
     {
         const QJsonObject rtObj      = modelJson["RayTrace"].toObject();
         const QJsonObject rtGlobal   = rtObj["Global"].toObject();
@@ -372,6 +383,107 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                     if (!shadowsExplicit)
                         rt.setShadows(true);
                 }
+            }
+            // Area light: widen every light into a disk of this world-unit
+            // radius (broad soft highlights). MathMod::rayTraceCurrentModel
+            // re-applies it after installing the viewer-driven light.
+            const QJsonValue rar = rtLighting["AreaRadius"];
+            if (rar.isDouble() && rar.toDouble() > 0.0 &&
+                !rtLighting["Lights"].isArray())
+                rt.setLightAreaRadius(rar.toDouble());
+            // Multi-light rig (POV-Ray light_source-style array). Each entry:
+            //   { "Type": "point"|"area"|"surface"|"directional"|"parallel"|"sun",
+            //     "Position": [x,y,z], "Direction": [x,y,z],
+            //     "Color": [r,g,b], "Diffuse": [...], "Specular": [...],
+            //     "Ambient": [...], "Intensity": R, "Shininess": N,
+            //     "Radius": R, "Attenuation": { "Factor": F, "Distance": D },
+            //     "CameraOffset": [x, y, z] }
+            // Color/Intensity multiply the light's diffuse+specular; a
+            // missing Position defaults to the studio key position (filled
+            // once the bounding volume is known).
+            const QJsonArray lightsArr = rtLighting["Lights"].toArray();
+            for (int li = 0; li < lightsArr.size(); ++li)
+            {
+                const QJsonObject lo = lightsArr[li].toObject();
+                raytracer::Light L;
+                L.ambient = raytracer::Rgba{0.0, 0.0, 0.0, 1.0};
+                L.diffuse = raytracer::Rgba{0.62, 0.62, 0.62, 1.0};
+                L.specular = raytracer::Rgba{0.50, 0.50, 0.50, 1.0};
+                L.shininess = 24.0;
+                bool defPos = true;
+                const QString type = lo["Type"].toString().toLower();
+                if (type == "directional" || type == "parallel" || type == "sun")
+                    L.directional = true;
+                const auto arr3 = [&lo](const char* key, float* out) -> bool
+                {
+                    const QJsonArray a = lo[key].toArray();
+                    if (a.size() < 3 || !a[0].isDouble() || !a[1].isDouble() ||
+                        !a[2].isDouble())
+                        return false;
+                    out[0] = float(a[0].toDouble()); out[1] = float(a[1].toDouble());
+                    out[2] = float(a[2].toDouble());
+                    return true;
+                };
+                float p[3] = {0, 0, 0}, dv3[3] = {0, 0, 0};
+                if (arr3("Position", p)) { L.position = QVector3D(p[0], p[1], p[2]); defPos = false; }
+                if (arr3("Direction", dv3))
+                    L.direction = QVector3D(dv3[0], dv3[1], dv3[2]);
+                // Camera-relative rig: the light tracks the render camera
+                // (+x right, +y up, +z behind the camera); point/area
+                // lights orbit the look-at point at |offset| distance.
+                float co[3] = {0, 0, 0};
+                if (arr3("CameraOffset", co))
+                {
+                    L.camRelative = true;
+                    L.camOffset = QVector3D(co[0], co[1], co[2]);
+                    defPos = false;   // position is derived at render time
+                }
+                const auto mulRgb = [&lo, &L](const char* key) -> bool
+                {
+                    const QJsonArray a = lo[key].toArray();
+                    if (a.size() < 3 || !a[0].isDouble() || !a[1].isDouble() ||
+                        !a[2].isDouble())
+                        return false;
+                    const double r = a[0].toDouble(), g = a[1].toDouble(), b = a[2].toDouble();
+                    L.diffuse.r *= r; L.diffuse.g *= g; L.diffuse.b *= b;
+                    L.specular.r *= r; L.specular.g *= g; L.specular.b *= b;
+                    return true;
+                };
+                if (!mulRgb("Color"))
+                {
+                    // Explicit Diffuse/Specular replace the defaults.
+                    const QJsonArray da = lo["Diffuse"].toArray();
+                    if (da.size() >= 3 && da[0].isDouble() && da[1].isDouble() && da[2].isDouble())
+                        L.diffuse = raytracer::Rgba{da[0].toDouble(), da[1].toDouble(),
+                                                    da[2].toDouble(), 1.0};
+                    const QJsonArray sa = lo["Specular"].toArray();
+                    if (sa.size() >= 3 && sa[0].isDouble() && sa[1].isDouble() && sa[2].isDouble())
+                        L.specular = raytracer::Rgba{sa[0].toDouble(), sa[1].toDouble(),
+                                                     sa[2].toDouble(), 1.0};
+                }
+                const QJsonValue inten = lo["Intensity"];
+                if (inten.isDouble())
+                {
+                    L.diffuse.r *= inten.toDouble(); L.diffuse.g *= inten.toDouble();
+                    L.diffuse.b *= inten.toDouble();
+                    L.specular.r *= inten.toDouble(); L.specular.g *= inten.toDouble();
+                    L.specular.b *= inten.toDouble();
+                }
+                const QJsonArray amb = lo["Ambient"].toArray();
+                if (amb.size() >= 3 && amb[0].isDouble() && amb[1].isDouble() && amb[2].isDouble())
+                    L.ambient = raytracer::Rgba{amb[0].toDouble(), amb[1].toDouble(),
+                                                amb[2].toDouble(), 1.0};
+                if (lo["Shininess"].isDouble())
+                    L.shininess = lo["Shininess"].toDouble();
+                if (lo["Radius"].isDouble())
+                    L.radius = lo["Radius"].toDouble() > 0.0 ? lo["Radius"].toDouble() : 0.0;
+                if ((type == "area" || type == "surface") && L.radius <= 0.0)
+                    L.radius = 0.25;
+                const QJsonObject att = lo["Attenuation"].toObject();
+                if (att["Factor"].isDouble())    L.attenFactor = att["Factor"].toDouble();
+                if (att["Distance"].isDouble() && att["Distance"].toDouble() > 0.0)
+                    L.attenDistance = att["Distance"].toDouble();
+                scriptLights.push_back(std::make_pair(L, defPos));
             }
         }
         // POV-Ray style mirror reflection (finish{reflection{...}} /
@@ -445,17 +557,51 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
         // Background (the colour every miss resolves to). Mirror and glossy
         // surfaces mostly reflect the upper hemisphere, so a bright background
         // is the difference between dark charcoal and convincing chrome — the
-        // tracer default is near-black.
+        // tracer default is near-black. The object form also accepts a sky
+        // gradient: { "Top": [...], "Bottom": [...], "Axis": [x,y,z] } (axis
+        // defaults to +Z); the miss colour then blends along the ray
+        // direction instead of staying flat.
         {
             const QJsonValue bgv = rtObj["Background"];
+            const auto rgb = [](const QJsonArray& a) -> bool
+            {
+                return a.size() >= 3 && a[0].isDouble() && a[1].isDouble() && a[2].isDouble();
+            };
             QJsonArray bgCol;
             if (bgv.isArray())                bgCol = bgv.toArray();
             else if (bgv.isObject())          bgCol = bgv.toObject()["Color"].toArray();
-            if (bgCol.size() >= 3 && bgCol[0].isDouble() &&
-                bgCol[1].isDouble() && bgCol[2].isDouble())
+            if (rgb(bgCol))
                 rt.setBackground(raytracer::Rgba{
                     bgCol[0].toDouble(), bgCol[1].toDouble(),
                     bgCol[2].toDouble(), 1.0});
+            if (bgv.isObject())
+            {
+                const QJsonObject bo = bgv.toObject();
+                const QJsonArray top = bo["Top"].toArray();
+                const QJsonArray bot = bo["Bottom"].toArray();
+                if (rgb(top) && rgb(bot))
+                {
+                    QVector3D axis(0.0f, 0.0f, 1.0f);
+                    const QJsonArray ax = bo["Axis"].toArray();
+                    if (ax.size() >= 3 && ax[0].isDouble() && ax[1].isDouble() && ax[2].isDouble())
+                        axis = QVector3D(float(ax[0].toDouble()), float(ax[1].toDouble()),
+                                         float(ax[2].toDouble()));
+                    rt.setSkyGradient(raytracer::Rgba{top[0].toDouble(), top[1].toDouble(),
+                                                      top[2].toDouble(), 1.0},
+                                      raytracer::Rgba{bot[0].toDouble(), bot[1].toDouble(),
+                                                      bot[2].toDouble(), 1.0},
+                                      axis);
+                }
+            }
+        }
+        // Thin-film iridescence (oil-slick hue sweep on the reflections).
+        {
+            const QJsonObject ir = rtObj["Iridescence"].toObject();
+            const QJsonValue amt = ir["Amount"];
+            if (amt.isDouble())
+                rt.setIridescence(amt.toDouble(),
+                                  ir["Thickness"].isDouble() ? ir["Thickness"].toDouble() : 420.0,
+                                  ir["Ior"].isDouble() ? ir["Ior"].toDouble() : 1.45);
         }
     }
 
@@ -782,13 +928,29 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
     cam.position = center + dir * float(dist);
     rt.setCamera(cam);
 
-    Light light;
-    light.position = center + QVector3D(0.5f, 1.0f, 0.7f).normalized() * float(radius * 2.5);
-    light.ambient = Rgba{0.16, 0.16, 0.18, 1.0};
-    light.diffuse = Rgba{0.62, 0.62, 0.62, 1.0};
-    light.specular = Rgba{0.50, 0.50, 0.50, 1.0};
-    light.shininess = 24.0;
-    rt.setLight(light);
+    if (!scriptLights.empty())
+    {
+        // Script-driven multi-light rig replaces the studio default light.
+        rt.clearLights();
+        const QVector3D keyDir = QVector3D(0.5f, 1.0f, 0.7f).normalized();
+        for (size_t si = 0; si < scriptLights.size(); ++si)
+        {
+            raytracer::Light L = scriptLights[si].first;
+            if (scriptLights[si].second && !L.directional)
+                L.position = center + keyDir * float(radius * 2.5);
+            rt.addLight(L);
+        }
+    }
+    else
+    {
+        Light light;
+        light.position = center + QVector3D(0.5f, 1.0f, 0.7f).normalized() * float(radius * 2.5);
+        light.ambient = Rgba{0.16, 0.16, 0.18, 1.0};
+        light.diffuse = Rgba{0.62, 0.62, 0.62, 1.0};
+        light.specular = Rgba{0.50, 0.50, 0.50, 1.0};
+        light.shininess = 24.0;
+        rt.setLight(light);
+    }
 
     return true;
 }
