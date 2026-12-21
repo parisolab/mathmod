@@ -118,7 +118,10 @@ flag checked between rows.</p>
       albedo tinting, <code>exponent</code> contrast, recursion
       <code>maxDepth</code>.</li>
   <li><b>Checker floor</b> (optional, emissive studio-floor trick for dark
-      materials), white/gray squares.</li>
+      materials), white/gray squares. The plane follows the viewer&rsquo;s
+      orientation: its normal is the viewer&rsquo;s screen-up direction, so it
+      rotates with the object and always reads as a floor under the model,
+      however the view is tilted.</li>
 </ul>
 <h3>Lighting &amp; camera</h3>
 <ul>
@@ -184,7 +187,10 @@ Param3D_C, Param4D&hellip;).</p>
                     "Depth": 3 },
     "Camera":     { "Aperture": 0.25, "FocusDistance": 0.0 },
     "Atmosphere": { "Fog": { "Color": [0.62, 0.66, 0.72], "Density": 0.1 } },
-    "AmbientOcclusion": { "Radius": 0.15, "Intensity": 0.9, "Samples": 8 }
+    "AmbientOcclusion": { "Radius": 0.15, "Intensity": 0.9, "Samples": 8 },
+    "Background":   { "Color": [0.72, 0.76, 0.82] },
+    "Material": "Chrome",
+    "Floor": true
 }</code></pre>
 <table>
 <tr><th>Path</th><th>Type</th><th>Default</th><th>Effect</th></tr>
@@ -238,7 +244,34 @@ Param3D_C, Param4D&hellip;).</p>
     <td>Scales the occlusion effect, clamped to [0,&nbsp;1].</td></tr>
 <tr><td><code>AmbientOcclusion.Samples</code></td><td>integer</td><td>8</td>
     <td>Hemisphere probe rays per hit, clamped to [2,&nbsp;32].</td></tr>
+<tr><td><code>Background.Color</code></td><td>[r,&nbsp;g,&nbsp;b] or bare array</td><td>[0.02, 0.02, 0.03]</td>
+    <td>The colour every miss resolves to (the tracer default is near-black).
+    Mirror and glossy surfaces mostly reflect the upper hemisphere, so a
+    bright background acts as a studio sky and is what makes chrome look
+    bright instead of dark charcoal.</td></tr>
+<tr><td><code>Material</code></td><td>string or object</td><td>&mdash;</td>
+    <td>POV-Ray-style material preset: the <code>Name</code> of a
+    <code>MaterialList</code> entry in the loaded collection (case-insensitive),
+    or an inline material object (<code>Pigment</code>/<code>Finish</code>/<code>
+    Interior</code>). Overrides the Material: selection in the Ray Tracer tab.
+    Unknown names fall back to the UI selection.</td></tr>
+<tr><td><code>Floor</code></td><td>bool or object</td><td>&mdash;</td>
+    <td>Optional checker floor plane below the model (emissive,
+    non-reflective, immune to the material color override): <code>true</code>
+    or <code>{&nbsp;"Checker": bool&nbsp;}</code>. An explicit value —
+    including <code>false</code> — overrides the checker-floor toggle in both
+    directions. The plane is perpendicular to the viewer&rsquo;s screen-up
+    direction (the viewer rotation the render camera reuses), so it rotates
+    with the object as seen in the viewer and always sits under the model on
+    screen.</td></tr>
 </table>
+<p>When a script carrying a <code>RayTrace</code> object is rendered, the
+Appearance&nbsp;&rarr;&nbsp;Ray&nbsp;Tracer tab synchronises itself to the
+object: every key it carries moves the corresponding widget (sliders, the
+Material: combo, the Floor and Shadows toggles); keys it omits leave the
+widget untouched. The <b>Generate &ldquo;RayTrace&rdquo; object&hellip;</b>
+button emits all of the above, including <code>Material</code> and
+<code>Floor</code>.</p>
 <h3>Legacy top-level keys (still supported)</h3>
 <p>The original per-block keys keep working as fallbacks — the
 <code>RayTrace</code> object takes precedence when both are present:</p>
@@ -303,6 +336,7 @@ blocks are consumed by the bridge automatically — no extra keys needed.</div>
 <tr><td><code>setDepthOfField(apertureRadius, focusDistance = 0)</code></td><td>thin-lens DOF (0 = pinhole; focusDistance &le; 0 focuses on the camera target plane).</td></tr>
 <tr><td><code>setFog(Rgba color, double density)</code></td><td>exponential distance fog on surface hits (density 0 = off; the background is not fogged).</td></tr>
 <tr><td><code>setAmbientOcclusion(radius, intensity = 1.0, samples = 8)</code></td><td>ray-traced ambient occlusion (radius 0 = off; intensity clamped [0,1], samples clamped [2,32]).</td></tr>
+<tr><td><code>setBackground(Rgba color)</code></td><td>miss colour / studio sky (default near-black; <code>RayTrace.Background.Color</code>).</td></tr>
 <tr><td><code>setProgressCounter(shared_ptr&lt;atomic&lt;int&gt;&gt;)</code></td><td>percent-done reporting during <code>render()</code>.</td></tr>
 <tr><td><code>setCancelFlag(shared_ptr&lt;atomic&lt;bool&gt;&gt;)</code></td><td>cancellation from another thread (null image returned).</td></tr>
 <tr><td><code>render(width, height)</code></td><td>render and return the <code>QImage</code> (null on error/cancel).</td></tr>

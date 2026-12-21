@@ -2445,48 +2445,105 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
         return;
     }
 
-    // Material preset (Appearance -> Ray Tracer tab): overrides the light
-    // weights, the reflection block and the surface color (its pigment).
-    // Index 0 = "None (model colors)" keeps everything above.
-    if (rayTracerMaterialIndex >= 1 &&
-        rayTracerMaterialIndex <= collection.JMaterials.size())
+    // Material preset: the script's "RayTrace"."Material" takes precedence
+    // over the Appearance -> Ray Tracer selection. It accepts a NAME string
+    // (a "MaterialList" entry of the loaded collection) or an inline material
+    // object. Index 0 = "None (model colors)" keeps everything above.
     {
-        const QJsonObject mat = collection.JMaterials[rayTracerMaterialIndex - 1]
-                                    .toObject()["Material"].toObject();
+        QJsonObject mat;
+        const QJsonValue mv = modelJson["RayTrace"].toObject()["Material"];
+        if (mv.isString())
+        {
+            const QString want = mv.toString().trimmed().toLower();
+            for (int i = 0; i < collection.JMaterials.size(); ++i)
+            {
+                const QJsonObject m = collection.JMaterials[i]
+                                          .toObject()["Material"].toObject();
+                if (m["Name"].toString().trimmed().toLower() == want)
+                { mat = m; break; }
+            }
+        }
+        else if (mv.isObject())
+            mat = mv.toObject();
+        if (mat.isEmpty() && rayTracerMaterialIndex >= 1 &&
+            rayTracerMaterialIndex <= collection.JMaterials.size())
+            mat = collection.JMaterials[rayTracerMaterialIndex - 1]
+                      .toObject()["Material"].toObject();
         applyRayTracerMaterial(*rt, mat);
     }
 
     // Optional checker floor (Appearance -> Ray Tracer tab): a large plane
-    // just below the model. It is emissive (stays bright even under dark
-    // materials like Mirror/Glass), non-reflective (the checker stays visible
-    // instead of mirroring) and immune to the material color override — it
-    // gives mirrors something to reflect instead of the dark background.
-    if (rayTracerFloor)
+    // below the model AS SEEN IN THE VIEWER — the plane normal follows the
+    // viewer's screen-up direction (the same rotation the RT camera reuses),
+    // so the checker rotates with the object and always reads as a floor
+    // instead of a wall when the view is tilted. It is emissive (stays
+    // bright even under dark materials like Mirror/Glass), non-reflective
+    // (the checker stays visible instead of mirroring) and immune to the
+    // material color override — it gives mirrors something to reflect
+    // instead of the dark background.
+    // The script's "RayTrace"."Floor" (bool, or {"Checker": bool}) overrides
+    // the UI toggle in both directions when present.
+    bool floorOn = rayTracerFloor;
+    {
+        const QJsonValue fv = modelJson["RayTrace"].toObject()["Floor"];
+        if (fv.isBool())                 floorOn = fv.toBool();
+        else if (fv.isObject())          floorOn = fv.toObject()["Checker"].toBool(true);
+    }
+    if (floorOn)
     {
         const double ex = BoxMaxX - BoxMinX, ey = BoxMaxY - BoxMinY, ez = BoxMaxZ - BoxMinZ;
         const double E = qMax(ex, qMax(ey, ez));
         if (E > 1e-9)
         {
-            const double cx = (BoxMinX + BoxMaxX) / 2, cy = (BoxMinY + BoxMaxY) / 2;
-            const double floorZ = BoxMinZ - qMax(0.02 * ez, 0.005 * E);
+            // Viewer's screen-up in model space (inverse of the viewer
+            // rotation — the same mapping the RT camera uses below).
+            const QQuaternion invRot = rotation.conjugated();
+            QVector3D up = invRot.rotatedVector(QVector3D(0.0f, 1.0f, 0.0f));
+            if (up.length() < 1e-6) up = QVector3D(0.0f, 0.0f, 1.0f);
+            up.normalize();
+
+            const QVector3D cen(float((BoxMinX + BoxMaxX) / 2),
+                                float((BoxMinY + BoxMaxY) / 2),
+                                float((BoxMinZ + BoxMaxZ) / 2));
+            // Half extent of the model box projected on the floor normal,
+            // then a small margin so the plane sits just under the model.
+            const double halfUp = std::fabs(ex * up.x()) + std::fabs(ey * up.y()) + std::fabs(ez * up.z());
+            const double margin = qMax(0.02 * halfUp, 0.005 * E);
+            const QVector3D org = cen - up * float(halfUp + margin);
+
+            // Two orthonormal in-plane axes for the checker grid.
+            const QVector3D ref = std::fabs(up.z()) < 0.9
+                                ? QVector3D(0.0f, 0.0f, 1.0f) : QVector3D(1.0f, 0.0f, 0.0f);
+            const QVector3D axT = QVector3D::crossProduct(up, ref).normalized();
+            const QVector3D axB = QVector3D::crossProduct(up, axT).normalized();
             const double cell = E / 8.0;
+
             raytracer::Surface floor;
             floor.kind = raytracer::Surface::Implicit;
-            floor.implicitExpr = QString("z-(%1)").arg(floorZ, 0, 'f', 6).toStdString();
+            // Signed distance to the tilted plane: (p - org) . up.
+            floor.implicitExpr =
+                ("((x-(" + QString::number(double(org.x()), 'f', 6) + "))*(" + QString::number(double(up.x()), 'f', 6)
+               + ")+(y-("  + QString::number(double(org.y()), 'f', 6) + "))*(" + QString::number(double(up.y()), 'f', 6)
+               + ")+(z-("  + QString::number(double(org.z()), 'f', 6) + "))*(" + QString::number(double(up.z()), 'f', 6) + ")").toStdString();
             floor.hasBound = true;
-            floor.boundCenter = QVector3D(float(cx), float(cy), float(floorZ));
+            floor.boundCenter = org;
             floor.boundRadius = float(8.5 * E);
-            floor.hasBox = true;
-            floor.boxMin = QVector3D(float(cx - 8 * E), float(cy - 8 * E), float(floorZ - 0.02 * E));
-            floor.boxMax = QVector3D(float(cx + 8 * E), float(cy + 8 * E), float(floorZ + 0.02 * E));
+            // No hasBox: the plane is tilted, a thin axis-aligned slab does
+            // not contain it — the bounding sphere clips the scan instead.
             // Build by concatenation, NOT QString::arg: the formula ends with
             // the literal modulo operator "%2", and arg() would replace every
             // "%2" placeholder (all instances of the lowest marker) — which
             // destroyed the operator and made the texture fail to parse.
             const QString cellS = QString::number(cell, 'f', 6);
+            auto proj = [&](const QVector3D& a)
+            {
+                return "((x-(" + QString::number(double(org.x()), 'f', 6) + "))*(" + QString::number(double(a.x()), 'f', 6)
+                     + ")+(y-("  + QString::number(double(org.y()), 'f', 6) + "))*(" + QString::number(double(a.y()), 'f', 6)
+                     + ")+(z-("  + QString::number(double(org.z()), 'f', 6) + "))*(" + QString::number(double(a.z()), 'f', 6) + "))";
+            };
             const std::string chk =
-                ("(int(abs(x-(" + QString::number(cx, 'f', 4) + "))/(" + cellS + "))"
-                 "+int(abs(y-(" + QString::number(cy, 'f', 4) + "))/(" + cellS + ")))" + "%2").toStdString();
+                ("(int(abs(" + proj(axT).toStdString() + ")/(" + cellS.toStdString() + "))"
+                 "+int(abs(" + proj(axB).toStdString() + ")/(" + cellS.toStdString() + ")))" + "%2");
             // Matte-white / gray checker: the parity expression returns 0/1,
             // so map it linearly per channel — 0 -> gray square, 1 -> matte
             // white square — instead of pure black/white.

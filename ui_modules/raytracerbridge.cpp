@@ -290,7 +290,12 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
     //                   "Depth": N },
     //   "Camera":     { "Aperture": R, "FocusDistance": D },
     //   "Atmosphere": { "Fog": { "Color": [r,g,b], "Density": D } },
-    //   "AmbientOcclusion": { "Radius": R, "Intensity": I, "Samples": N } }
+    //   "AmbientOcclusion": { "Radius": R, "Intensity": I, "Samples": N },
+    //   "Background":   { "Color": [r,g,b] } | [r,g,b],
+    //   "Material":   "<MaterialList name>" | { inline material object },
+    //   "Floor":      bool | { "Checker": bool } }
+    // ("Material" and "Floor" are consumed by MathMod::rayTraceCurrentModel,
+    //  not here: they decorate the scene rather than configure the tracer.)
     // The legacy top-level keys (RTBatch / RTSphereTrace / RTShadows / Eval2)
     // keep working as fallbacks; the RayTrace object takes precedence. These
     // are scene-level options and apply to every model kind (Iso3D, Param3D,
@@ -436,6 +441,21 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                                        inten.isDouble() ? inten.toDouble() : 1.0,
                                        smp.isDouble() ? int(smp.toDouble()) : 8);
             }
+        }
+        // Background (the colour every miss resolves to). Mirror and glossy
+        // surfaces mostly reflect the upper hemisphere, so a bright background
+        // is the difference between dark charcoal and convincing chrome — the
+        // tracer default is near-black.
+        {
+            const QJsonValue bgv = rtObj["Background"];
+            QJsonArray bgCol;
+            if (bgv.isArray())                bgCol = bgv.toArray();
+            else if (bgv.isObject())          bgCol = bgv.toObject()["Color"].toArray();
+            if (bgCol.size() >= 3 && bgCol[0].isDouble() &&
+                bgCol[1].isDouble() && bgCol[2].isDouble())
+                rt.setBackground(raytracer::Rgba{
+                    bgCol[0].toDouble(), bgCol[1].toDouble(),
+                    bgCol[2].toDouble(), 1.0});
         }
     }
 

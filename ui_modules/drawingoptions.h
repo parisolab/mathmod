@@ -309,6 +309,7 @@ public slots:
     // Ray tracer page: reset-to-defaults + "RayTrace" object generator.
     void on_rtResetButton_clicked();
     void on_rtGenerateButton_clicked();
+    void syncRayTracerTabFromScript();
     void on_xyhorizontalScrollBar2_valueChanged(int);
     void on_xzhorizontalScrollBar2_valueChanged(int);
     void on_yzhorizontalScrollBar2_valueChanged(int);

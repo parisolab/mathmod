@@ -632,6 +632,147 @@ void DrawingOptions::on_rtResetButton_clicked()
     MathmodRef->rayTracerAO = 0;
 }
 
+// Pull the current script's "RayTrace" object into the Appearance -> Ray
+// Tracer tab so the widgets show what the script will render. Only the
+// fields the object carries are touched; a script without "RayTrace" leaves
+// the tab as it is. Slider widgets write through to the MathMod members via
+// their connections, but the members are set explicitly too: a setValue that
+// does not change the widget emits no signal, which would leave a member
+// out of sync (same pattern as on_rtResetButton_clicked).
+void DrawingOptions::syncRayTracerTabFromScript()
+{
+    if (!MathmodRef)
+        return;
+    const QJsonObject rt =
+        MathmodRef->RootObjet.CurrentJsonObject["RayTrace"].toObject();
+    if (rt.isEmpty())
+        return;
+
+    const auto clamp = [](int v, int lo, int hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    };
+
+    // Global: batch size + anti-aliasing samples per side.
+    const QJsonObject glob = rt["Global"].toObject();
+    if (glob["Batch"].isDouble())
+    {
+        const int b = clamp(int(glob["Batch"].toDouble() + 0.5), 16, 1024);
+        ui.rtBatchSlider->setValue(b);
+        MathmodRef->rayTracerBatch = b;
+    }
+    if (glob["Samples"].isDouble())
+    {
+        const int s = clamp(int(glob["Samples"].toDouble() + 0.5), 1, 4);
+        ui.rtSamplesSlider->setValue(s);
+        MathmodRef->rayTracerSamples = s;
+    }
+
+    // Reflection block (sliders are scaled: Max/Min/Ior x100, Falloff and
+    // Exponent x10 — the same scales the widgets use).
+    const QJsonObject refl = rt["Reflection"].toObject();
+    if (refl["Max"].isDouble())
+    {
+        const int v = clamp(int(refl["Max"].toDouble() * 100 + 0.5), 0, 100);
+        ui.rtReflMaxSlider->setValue(v); MathmodRef->rayTracerReflMax = v;
+    }
+    if (refl["Min"].isDouble())
+    {
+        const int v = clamp(int(refl["Min"].toDouble() * 100 + 0.5), 0, 100);
+        ui.rtReflMinSlider->setValue(v); MathmodRef->rayTracerReflMin = v;
+    }
+    if (refl["Fresnel"].isBool())
+    {
+        const bool v = refl["Fresnel"].toBool();
+        ui.rtFresnelCheck->setChecked(v); MathmodRef->rayTracerFresnel = v;
+    }
+    if (refl["Ior"].isDouble())
+    {
+        const int v = clamp(int(refl["Ior"].toDouble() * 100 + 0.5), 100, 250);
+        ui.rtIorSlider->setValue(v); MathmodRef->rayTracerIor = v;
+    }
+    if (refl["Falloff"].isDouble())
+    {
+        const int v = clamp(int(refl["Falloff"].toDouble() * 10 + 0.5), 1, 80);
+        ui.rtFalloffSlider->setValue(v); MathmodRef->rayTracerFalloff = v;
+    }
+    if (refl["Metallic"].isBool())
+    {
+        const bool v = refl["Metallic"].toBool();
+        ui.rtMetallicCheck->setChecked(v); MathmodRef->rayTracerMetallic = v;
+    }
+    if (refl["Exponent"].isDouble())
+    {
+        const int v = clamp(int(refl["Exponent"].toDouble() * 10 + 0.5), 2, 50);
+        ui.rtReflExpSlider->setValue(v); MathmodRef->rayTracerReflExp = v;
+    }
+    if (refl["Depth"].isDouble())
+    {
+        const int v = clamp(int(refl["Depth"].toDouble() + 0.5), 1, 8);
+        ui.rtReflDepthSlider->setValue(v); MathmodRef->rayTracerReflDepth = v;
+    }
+
+    // Material preset (a name — the combo holds the MaterialList names).
+    const QJsonValue mv = rt["Material"];
+    if (mv.isString())
+    {
+        const QString name = mv.toString().trimmed();
+        int idx = ui.comboBoxRayTracerMaterial->findText(name, Qt::MatchExactly);
+        if (idx < 0)
+            idx = ui.comboBoxRayTracerMaterial->findText(name, Qt::MatchContains);
+        if (idx >= 0)
+        {
+            ui.comboBoxRayTracerMaterial->setCurrentIndex(idx);
+            MathmodRef->rayTracerMaterialIndex = idx;
+            MathmodRef->setViewerMaterial(idx);
+        }
+    }
+
+    // Checker floor (bool or {"Checker": bool}).
+    const QJsonValue fv = rt["Floor"];
+    if (fv.isBool() || fv.isObject())
+    {
+        const bool v = fv.isBool() ? fv.toBool()
+                                   : fv.toObject()["Checker"].toBool(true);
+        ui.rtFloorCheck->setChecked(v);
+        MathmodRef->rayTracerFloor = v;
+    }
+
+    // Lighting: shadows + soft-shadow radius.
+    const QJsonObject lighting = rt["Lighting"].toObject();
+    if (lighting["Shadows"].isBool())
+    {
+        const bool v = lighting["Shadows"].toBool();
+        ui.rtShadowsCheck->setChecked(v); MathmodRef->rayTracerShadows = v;
+    }
+    if (lighting["SoftRadius"].isDouble())
+    {
+        const int v = clamp(int(lighting["SoftRadius"].toDouble() * 100 + 0.5), 0, 100);
+        ui.rtSoftSlider->setValue(v); MathmodRef->rayTracerSoftShadows = v;
+    }
+
+    // Camera: depth of field aperture.
+    if (rt["Camera"].toObject()["Aperture"].isDouble())
+    {
+        const int v = clamp(int(rt["Camera"].toObject()["Aperture"].toDouble() * 100 + 0.5), 0, 50);
+        ui.rtApertureSlider->setValue(v); MathmodRef->rayTracerAperture = v;
+    }
+
+    // Atmosphere: fog density.
+    const QJsonValue dens = rt["Atmosphere"].toObject()["Fog"].toObject()["Density"];
+    if (dens.isDouble())
+    {
+        const int v = clamp(int(dens.toDouble() * 100 + 0.5), 0, 50);
+        ui.rtFogSlider->setValue(v); MathmodRef->rayTracerFog = v;
+    }
+
+    // Ambient occlusion (the tab carries the radius only).
+    if (rt["AmbientOcclusion"].toObject()["Radius"].isDouble())
+    {
+        const int v = clamp(int(rt["AmbientOcclusion"].toObject()["Radius"].toDouble() * 100 + 0.5), 0, 50);
+        ui.rtAOSlider->setValue(v); MathmodRef->rayTracerAO = v;
+    }
+}
+
 void DrawingOptions::on_rtGenerateButton_clicked()
 {
     if (!MathmodRef)
@@ -689,6 +830,19 @@ void DrawingOptions::on_rtGenerateButton_clicked()
         ao["Intensity"] = 1.0;
         ao["Samples"] = 8;
         root["AmbientOcclusion"] = ao;
+    }
+    // Checker floor and material preset (both are script-readable keys —
+    // see MathMod::rayTraceCurrentModel).
+    if (MathmodRef->rayTracerFloor)
+        root["Floor"] = true;
+    if (MathmodRef->rayTracerMaterialIndex >= 1 &&
+        MathmodRef->rayTracerMaterialIndex <= MathmodRef->collection.JMaterials.size())
+    {
+        const QString matName = MathmodRef->collection.JMaterials[
+                MathmodRef->rayTracerMaterialIndex - 1]
+                .toObject()["Material"].toObject()["Name"].toString();
+        if (!matName.isEmpty())
+            root["Material"] = matName;
     }
     if (root.isEmpty())
     {
@@ -796,6 +950,9 @@ void DrawingOptions::UpdateScriptEditorAndTreeObject()
     // A new model was (re)rendered: drop any previous compound selection so
     // the viewer does not keep highlighting a component of the previous mesh.
     MathmodRef->setSelectedComponent(UINT_MAX);
+    // Pull the script's "RayTrace" object (when present) into the
+    // Appearance -> Ray Tracer tab so the widgets show what will render.
+    syncRayTracerTabFromScript();
     // Update the current Tree Object:
     if (ShowCurrentObjectTree)
         UpdateTreeObject();

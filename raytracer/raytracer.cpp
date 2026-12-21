@@ -2294,6 +2294,34 @@ static void batchTraceParametric(const CompiledSurface& cs,
     marchParametricFallback(cs, rays, hits, maxSteps, threshold, footPerT);
 }
 
+// Origin offset for a sub-ray spawned FROM a hit (shadow, AO probe,
+// reflection). The offset must exceed the hit-acceptance shell of the
+// surface the ray starts on, otherwise the marcher registers an instant
+// hit at the ray's own tMin — the parametric fallback marcher accepts
+// anything within max(threshold, bRadius*1e-3) of the surface, which is an
+// order of magnitude larger than the generic 1e-4 offset: every shadow ray
+// then "hits" the surface it was spawned from (full self-shadowing) and
+// reflection rays mirror the very point they left (dark mirrors). Implicit
+// surfaces march with a tiny acceptance threshold, so they keep the small
+// generic offset.
+static double subRayOffset(const Hit& h,
+                           const std::vector<std::unique_ptr<CompiledSurface> >& compiled,
+                           double hitThreshold)
+{
+    const double eps = 1e-4 * (1.0 + h.pos.length());
+    if (h.surface >= 0 && size_t(h.surface) < compiled.size())
+    {
+        const CompiledSurface& cs = *compiled[h.surface];
+        if (cs.kind == Surface::Parametric && cs.paramSurf)
+        {
+            const double shell = std::max(hitThreshold,
+                                          double(cs.paramSurf->bRadius) * 1e-3);
+            return std::max(eps, 3.0 * shell);
+        }
+    }
+    return eps;
+}
+
 } // end of the anonymous namespace
 
 /*****************************************************************************
@@ -2562,7 +2590,7 @@ public:
                                 const Hit& h = best[hidx[k]];
                                 Vec3 Vv = (eyeVec() - h.pos).normalized();
                                 Vec3 Nn = (h.normal.dot(Vv) < 0) ? -h.normal : h.normal;
-                                const double eps = 1e-4 * (1.0 + h.pos.length());
+                                const double eps = subRayOffset(h, compiled, paramThreshold);
                                 const Vec3 org = h.pos + Nn * eps;
                                 for (size_t s = 0; s < NS; ++s)
                                 {
@@ -2628,7 +2656,7 @@ public:
                             const Hit& h = best[hidx[k]];
                             Vec3 Vv = (eyeVec() - h.pos).normalized();
                             Vec3 Nn = (h.normal.dot(Vv) < 0) ? -h.normal : h.normal;
-                            const double eps = 1e-4 * (1.0 + h.pos.length());
+                            const double eps = subRayOffset(h, compiled, paramThreshold);
                             const Vec3 org = h.pos + Nn * eps;
                             const Vec3 ax = std::fabs(Nn.z) < 0.9
                                          ? Vec3(0, 0, 1) : Vec3(1, 0, 0);
@@ -2808,14 +2836,16 @@ public:
                     };
                     // Reflection ray from a hit: mirror direction about the
                     // normal, origin offset along the ray-facing side so the
-                    // scan cannot re-detect the same surface.
-                    auto reflectionRay = [](const Ray& r, const Hit& h) -> Ray
+                    // scan cannot re-detect the same surface. The offset must
+                    // clear the surface's hit-acceptance shell (subRayOffset)
+                    // or the mirror reflects the very point it left.
+                    auto reflectionRay = [&](const Ray& r, const Hit& h) -> Ray
                     {
                         Vec3 N = h.normal.normalized();
                         if (r.d.dot(N) > 0)
                             N = -N;                      // face the incoming ray
                         const Vec3 R = r.d - N * (2.0 * r.d.dot(N));
-                        const double eps = 1e-4 * (1.0 + h.pos.length());
+                        const double eps = subRayOffset(h, compiled, paramThreshold);
                         Ray r2;
                         r2.o = h.pos + N * eps;
                         r2.d = R;
