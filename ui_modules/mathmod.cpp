@@ -2505,9 +2505,10 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
             const QVector3D cen(float((BoxMinX + BoxMaxX) / 2),
                                 float((BoxMinY + BoxMaxY) / 2),
                                 float((BoxMinZ + BoxMaxZ) / 2));
-            // Half extent of the model box projected on the floor normal,
-            // then a small margin so the plane sits just under the model.
-            const double halfUp = std::fabs(ex * up.x()) + std::fabs(ey * up.y()) + std::fabs(ez * up.z());
+            // HALF extent of the model box projected on the floor normal
+            // (half of each axis extent, summed by absolute value), then a
+            // small margin so the plane sits just under the model.
+            const double halfUp = 0.5 * (std::fabs(ex * up.x()) + std::fabs(ey * up.y()) + std::fabs(ez * up.z()));
             const double margin = qMax(0.02 * halfUp, 0.005 * E);
             const QVector3D org = cen - up * float(halfUp + margin);
 
@@ -2524,7 +2525,7 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
             floor.implicitExpr =
                 ("((x-(" + QString::number(double(org.x()), 'f', 6) + "))*(" + QString::number(double(up.x()), 'f', 6)
                + ")+(y-("  + QString::number(double(org.y()), 'f', 6) + "))*(" + QString::number(double(up.y()), 'f', 6)
-               + ")+(z-("  + QString::number(double(org.z()), 'f', 6) + "))*(" + QString::number(double(up.z()), 'f', 6) + ")").toStdString();
+               + ")+(z-("  + QString::number(double(org.z()), 'f', 6) + "))*(" + QString::number(double(up.z()), 'f', 6) + "))").toStdString();
             floor.hasBound = true;
             floor.boundCenter = org;
             floor.boundRadius = float(8.5 * E);
@@ -2577,14 +2578,6 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
         cam.up = up;
         cam.fovDegrees = 60.0;             // same vertical FOV as the viewer
         rt->setCamera(cam);
-        // TEMP: log the render camera so a thin-tip render can be reproduced.
-        if (FILE* dbg = fopen("/tmp/mathmod_rt_camera.txt", "w"))
-        {
-            fprintf(dbg, "CAM pos=(%.6f,%.6f,%.6f) dir=(%.6f,%.6f,%.6f) up=(%.6f,%.6f,%.6f) fov=%.1f\n",
-                    cam.position.x(), cam.position.y(), cam.position.z(),
-                    dir.x(), dir.y(), dir.z(), up.x(), up.y(), up.z(), cam.fovDegrees);
-            fclose(dbg);
-        }
 
         // Match the viewer's shading: the Appearance panel's ambient /
         // diffuse / specular colors and shininess drive the ray tracer's
