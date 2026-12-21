@@ -122,6 +122,17 @@ flag checked between rows.</p>
       orientation: its normal is the viewer&rsquo;s screen-up direction, so it
       rotates with the object and always reads as a floor under the model,
       however the view is tilted.</li>
+  <li><b>Sky gradient</b> (<code>RayTrace.Background.Top/Bottom</code>): the
+      miss colour blends along a gradient axis, giving mirrors a horizon and
+      scenes a dusk/day atmosphere.</li>
+  <li><b>Thin-film iridescence</b> (<code>RayTrace.Iridescence</code>):
+      oil-slick hue sweep on reflections &mdash; soap bubbles, beetle shells.</li>
+  <li><b>Area lights</b> (<code>RayTrace.Lighting.AreaRadius</code>): lights
+      widened into disks for broad softbox-style highlights.</li>
+  <li><b>Multi-light rigs</b> (<code>RayTrace.Lighting.Lights</code>):
+      POV-Ray <code>light_source</code>-style arrays — any number of lights,
+      each with its own color, intensity, shininess, source type (point /
+      area / directional sun) and distance attenuation.</li>
 </ul>
 <h3>Lighting &amp; camera</h3>
 <ul>
@@ -181,7 +192,11 @@ Param3D_C, Param4D&hellip;).</p>
 <pre><code>"RayTrace": {
     "Global":     { "Batch": 256, "Eval2": false, "Samples": 4 },
     "Tracing":    { "SphereTrace": true },
-    "Lighting":   { "Shadows": true, "SoftRadius": 0.3 },
+    "Lighting":   { "Shadows": true, "SoftRadius": 0.3, "AreaRadius": 0.6,
+                    "Lights": [ { "Type": "area", "Position": [3, -2, 3],
+                                  "CameraOffset": [1.2, 0.8, 1.5],
+                                  "Color": [1.0, 0.72, 0.42], "Intensity": 0.9,
+                                  "Radius": 0.5 } ] },
     "Reflection": { "Max": 0.8, "Min": 0.0, "Fresnel": true, "Ior": 1.5,
                     "Falloff": 1.0, "Metallic": false, "Exponent": 1.0,
                     "Depth": 3 },
@@ -189,9 +204,15 @@ Param3D_C, Param4D&hellip;).</p>
     "Atmosphere": { "Fog": { "Color": [0.62, 0.66, 0.72], "Density": 0.1 } },
     "AmbientOcclusion": { "Radius": 0.15, "Intensity": 0.9, "Samples": 8 },
     "Background":   { "Color": [0.72, 0.76, 0.82] },
+    "Iridescence": { "Amount": 0.9, "Thickness": 480, "Ior": 1.33 },
     "Material": "Chrome",
     "Floor": true
-}</code></pre>
+}
+
+"Background" may also be a sky gradient:
+    "Background":   { "Top": [0.16, 0.20, 0.42], "Bottom": [0.95, 0.55, 0.30],
+                      "Axis": [0, 0, 1] }
+</code></pre>
 <table>
 <tr><th>Path</th><th>Type</th><th>Default</th><th>Effect</th></tr>
 <tr><td><code>Global.Batch</code></td><td>integer</td><td>128</td>
@@ -249,6 +270,49 @@ Param3D_C, Param4D&hellip;).</p>
     Mirror and glossy surfaces mostly reflect the upper hemisphere, so a
     bright background acts as a studio sky and is what makes chrome look
     bright instead of dark charcoal.</td></tr>
+<tr><td><code>Background.Top</code> / <code>.Bottom</code> / <code>.Axis</code></td><td>[r,&nbsp;g,&nbsp;b] / [r,&nbsp;g,&nbsp;b] / [x,&nbsp;y,&nbsp;z]</td><td>&mdash; / &mdash; / [0,0,1]</td>
+    <td><b>Sky gradient</b>: the object form with Top+Bottom replaces the flat
+    colour &mdash; the miss colour blends from Bottom (rays along &minus;Axis) to
+    Top (rays along +Axis) as the ray direction sweeps across the sky. Gives
+    mirrors a horizon to bounce and scenes a natural dusk/day atmosphere.</td></tr>
+<tr><td><code>Iridescence.Amount</code></td><td>double 0&ndash;1</td><td>0 (off)</td>
+    <td><b>Thin-film iridescence</b>: tints reflected colours with the
+    oil-slick hue sweep of a thin interference film (soap bubble, beetle
+    shell). Physically-inspired: the optical path difference
+    2&middot;Ior&middot;Thickness&middot;cos&theta; is evaluated per RGB channel
+    (650/550/470&nbsp;nm).</td></tr>
+<tr><td><code>Iridescence.Thickness</code></td><td>double (nm)</td><td>420</td>
+    <td>Film thickness in nanometres &mdash; larger values shift the hue bands.</td></tr>
+<tr><td><code>Iridescence.Ior</code></td><td>double</td><td>1.45</td>
+    <td>Film index of refraction (soap water &asymp;&nbsp;1.33).</td></tr>
+<tr><td><code>Lighting.AreaRadius</code></td><td>double (world units)</td><td>0 (point light)</td>
+    <td><b>Area light</b>: widens every light into a disk of this radius; the
+    diffuse/specular terms are averaged over 5 samples on the disk, producing
+    broad soft highlights like a studio softbox. Shadows keep using the light
+    centre (combine with SoftRadius for penumbrae). Ignored when an explicit
+    <code>Lights</code> rig is present.</td></tr>
+<tr><td><code>Lighting.Lights</code></td><td>array of light objects</td><td>&mdash;</td>
+    <td><b>Multi-light rig</b> (POV-Ray <code>light_source</code>-style):
+    replaces the default/viewer light with any number of custom lights. Each
+    entry: <code>Type</code> (<code>point</code> | <code>area</code> /
+    <code>surface</code> | <code>directional</code> / <code>parallel</code> /
+    <code>sun</code>), <code>Position</code> [x,y,z] (defaults to the studio
+    key position), <code>Direction</code> [x,y,z] (directional lights),
+    <code>Color</code> [r,g,b] (multiplies diffuse+specular),
+    <code>Diffuse</code>/<code>Specular</code>/<code>Ambient</code> explicit
+    colors, <code>Intensity</code>, <code>Shininess</code>, <code>Radius</code>
+    (area disk), and <code>Attenuation</code>
+    <code>{Factor, Distance}</code> — distance falloff
+    1/(1+Factor&middot;d/Distance); 0 = no falloff, directional lights never
+    attenuate. <code>CameraOffset</code> [x,&nbsp;y,&nbsp;z] makes the light
+    <b>camera-relative</b> (camera space: +x right, +y up, +z behind the
+    camera): point/area lights orbit the look-at point at |offset|
+    distance, directional lights arrive from the offset direction, and the
+    rig is re-resolved against the render camera every frame — so the
+    lighting composition survives any viewer rotation (this is how the
+    examples in <code>raytracer-realism.js</code> stay lit from any angle).
+    In MathMod a script rig takes precedence over the viewer's
+    Appearance-panel light.</td></tr>
 <tr><td><code>Material</code></td><td>string or object</td><td>&mdash;</td>
     <td>POV-Ray-style material preset: the <code>Name</code> of a
     <code>MaterialList</code> entry in the loaded collection (case-insensitive),
@@ -337,6 +401,10 @@ blocks are consumed by the bridge automatically — no extra keys needed.</div>
 <tr><td><code>setFog(Rgba color, double density)</code></td><td>exponential distance fog on surface hits (density 0 = off; the background is not fogged).</td></tr>
 <tr><td><code>setAmbientOcclusion(radius, intensity = 1.0, samples = 8)</code></td><td>ray-traced ambient occlusion (radius 0 = off; intensity clamped [0,1], samples clamped [2,32]).</td></tr>
 <tr><td><code>setBackground(Rgba color)</code></td><td>miss colour / studio sky (default near-black; <code>RayTrace.Background.Color</code>).</td></tr>
+<tr><td><code>setSkyGradient(Rgba top, Rgba bottom, QVector3D axis)</code></td><td>vertical sky gradient for the miss colour (<code>RayTrace.Background.Top/Bottom/Axis</code>).</td></tr>
+<tr><td><code>setIridescence(amount, thicknessNm = 420, ior = 1.45)</code></td><td>thin-film iridescence tint on reflections (<code>RayTrace.Iridescence</code>).</td></tr>
+<tr><td><code>setLightAreaRadius(double)</code></td><td>area-light radius applied to every light (<code>RayTrace.Lighting.AreaRadius</code>; also <code>Light::radius</code>).</td></tr>
+<tr><td><code>addLight(const Light&amp;)</code> / <code>clearLights()</code></td><td>multi-light rigs: append lights and/or remove all (<code>RayTrace.Lighting.Lights</code>). Per-light propagation: <code>directional</code>+<code>direction</code> (sun) and <code>attenFactor</code>/<code>attenDistance</code> distance falloff. Camera-relative rigs: <code>camRelative</code>+<code>camOffset</code> — resolved against the render camera at <code>render()</code> time (w = right&middot;x + up&middot;y &minus; forward&middot;z; +z = behind the camera).</td></tr>
 <tr><td><code>setProgressCounter(shared_ptr&lt;atomic&lt;int&gt;&gt;)</code></td><td>percent-done reporting during <code>render()</code>.</td></tr>
 <tr><td><code>setCancelFlag(shared_ptr&lt;atomic&lt;bool&gt;&gt;)</code></td><td>cancellation from another thread (null image returned).</td></tr>
 <tr><td><code>render(width, height)</code></td><td>render and return the <code>QImage</code> (null on error/cancel).</td></tr>
