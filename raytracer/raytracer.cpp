@@ -2457,6 +2457,11 @@ public:
 
         // ---- sub-pixel sample positions ------------------------------------
         int samples = antiAliasing < 1 ? 1 : antiAliasing;
+        // Depth of field averages over the pixel's rays: a single ray per
+        // pixel with an aperture is pure lens noise (one jittered origin per
+        // pixel). Guarantee at least 2x2 when DOF is on.
+        if (apertureRadius > 0.0 && samples < 4)
+            samples = 4;
         std::vector<double> sub;
         if (samples >= 2)
         {
@@ -2556,12 +2561,23 @@ public:
                                 continue;
                             }
                             const Vec3 fp = eye + dir0 * focusDist;
-                            const double h1 = rtHash01((unsigned long long)(px) * 131ull
-                                                       + (unsigned long long)(sy) * 17ull
-                                                       + (unsigned long long)(sx) * 7ull + 1ull);
-                            const double h2 = rtHash01((unsigned long long)(px) * 977ull
-                                                       + (unsigned long long)(sy) * 31ull
-                                                       + (unsigned long long)(sx) * 13ull + 999ull);
+                            // Stratified lens sampling: the pixel's rays tile
+                            // the aperture disk (each sample gets its own
+                            // stratum, jittered by a per-pixel hash) instead
+                            // of i.i.d. draws. I.i.d. hashing clusters the
+                            // lens points per pixel at grazing silhouettes —
+                            // the sawtooth "comb" fringes that did not average
+                            // out even at 36 samples (Mobius_Silk). Tiling the
+                            // disk guarantees full coverage and clean edges
+                            // at 2x2 and above.
+                            const unsigned side2 = unsigned(sub.size());
+                            const unsigned nsub = side2 * side2;
+                            const unsigned k = unsigned(sy) * side2 + unsigned(sx);
+                            const double pseed = rtHash01((unsigned long long)(px) * 131ull
+                                                          + (unsigned long long)(py) * 1201ull + 1ull);
+                            const double h1 = (double(k) + pseed) / double(nsub);
+                            const double h2 = std::fmod(double(k) * 0.6180339887498949
+                                                        + pseed * 7.0, 1.0);
                             const double rr = apertureRadius * std::sqrt(h1);
                             const double th = 6.283185307179586 * h2;
                             const Vec3 org = eye + right * (rr * std::cos(th))
