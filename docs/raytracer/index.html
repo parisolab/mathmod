@@ -249,7 +249,11 @@ Param3D_C, Param4D&hellip;).</p>
     values are the base; the whole block overrides the UI when present.</td></tr>
 <tr><td><code>Camera.Aperture</code></td><td>double</td><td>0</td>
     <td>Thin-lens depth-of-field radius; 0 = pinhole. An explicit value
-    (even 0) overrides the UI toggle.</td></tr>
+    (even 0) overrides the UI toggle. The lens disk is sampled with
+    <b>stratified (Jacobian) sampling</b> — each pixel's rays tile the
+    aperture so silhouettes stay clean — and DOF automatically guarantees at
+    least 2&times;2 rays per pixel (a single jittered ray per pixel would be
+    pure lens noise).</td></tr>
 <tr><td><code>Camera.FocusDistance</code></td><td>double</td><td>0</td>
     <td>Focal distance; &le;&nbsp;0 or missing &rarr; the camera target
     plane.</td></tr>
