@@ -26,8 +26,8 @@
 
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QVector3D>
 #include "../json_parser/nlohmann/json.hpp"
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <string>
@@ -232,6 +232,53 @@ std::string mstr(const nlohmann::json& j, const char* k)
     return (j.is_object() && j.contains(k) && j[k].is_string())
            ? j[k].get<std::string>() : std::string();
 }
+// Value-level lenient bool: real booleans, numbers (!= 0), and the string
+// forms "true"/"1"/"yes" (the script JSON is type-lenient; QJson's toBool
+// silently ignored non-booleans — these getters keep that forgiving spirit).
+bool mv_bool(const nlohmann::json& v, bool& out)
+{
+    if (v.is_boolean()) { out = v.get<bool>(); return true; }
+    if (v.is_number())  { out = v.get<int>() != 0; return true; }
+    if (v.is_string())
+    {
+        std::string t = v.get<std::string>();
+        for (auto& ch : t) ch = (char)std::tolower((unsigned char)ch);
+        out = (t == "true" || t == "1" || t == "yes");
+        return true;
+    }
+    return false;
+}
+bool mbool(const nlohmann::json& j, const char* k, bool& out)
+{
+    return j.is_object() && j.contains(k) && mv_bool(j[k], out);
+}
+// Sub-object / sub-array accessors: never throw, never insert — a missing or
+// wrongly-typed key yields a shared empty object/array.
+const nlohmann::json& jobj(const nlohmann::json& j, const char* k)
+{
+    static const nlohmann::json kEmpty = nlohmann::json::object();
+    return (j.is_object() && j.contains(k) && j[k].is_object()) ? j[k] : kEmpty;
+}
+const nlohmann::json& jarr(const nlohmann::json& j, const char* k)
+{
+    static const nlohmann::json kEmpty = nlohmann::json::array();
+    return (j.is_object() && j.contains(k) && j[k].is_array()) ? j[k] : kEmpty;
+}
+// Lenient [r,g,b] / [x,y,z] triple.
+bool rgb3(const nlohmann::json& v, double& r, double& g, double& b)
+{
+    if (!v.is_array() || v.size() < 3) return false;
+    if (!v[0].is_number() || !v[1].is_number() || !v[2].is_number())
+        return false;
+    r = v[0].get<double>(); g = v[1].get<double>(); b = v[2].get<double>();
+    return true;
+}
+std::string mlower(const std::string& s)
+{
+    std::string o = s;
+    for (auto& ch : o) ch = (char)std::tolower((unsigned char)ch);
+    return o;
+}
 } // namespace
 
 static void applyScriptMaterial(const nlohmann::json& mat, raytracer::Surface& s)
@@ -308,42 +355,45 @@ static void applyScriptMaterial(const nlohmann::json& mat, raytracer::Surface& s
 // Parse one per-component procedural slot (the raw Texture/Pigment JSON
 // block held by the viewer) into ray-tracer shading. Returns false when the
 // slot is unusable.
-static bool slotToShading(const QJsonObject& slot, bool isPigment, raytracer::Shading& sh)
+static std::string mmSqueeze(const std::string& s)
+{
+    std::string o;
+    for (char ch : s)
+        if (ch != '\n' && ch != '\t' && ch != ' ')
+            o += ch;
+    return o;
+}
+
+static bool slotToShading(const nlohmann::json& slot, bool isPigment,
+                          raytracer::Shading& sh)
 {
     if (!isPigment)
     {
         sh.mode = raytracer::Shading::Texture;
-        const QJsonArray colors = slot["Colors"].toArray();
-        QString joined;
-        for (const QJsonValue& cv : colors)
+        std::string joined;
+        for (const nlohmann::json& cv : jarr(slot, "Colors"))
         {
-            QString s = cv.toString();
+            std::string s = cv.is_string() ? cv.get<std::string>() : std::string();
             joined += s + ";";
-            const int eq = s.indexOf('=');       // strip the "R=" style prefix
-            if (eq >= 0) s = s.mid(eq + 1);
-            s = s.trimmed();
-            if (!s.isEmpty()) sh.texture.push_back(s.toStdString());
+            const size_t eq = s.find('=');     // strip the "R=" style prefix
+            if (eq != std::string::npos) s = s.substr(eq + 1);
+            s = mmTrim(s);
+            if (!s.empty()) sh.texture.push_back(s);
         }
         // HSV textures: same detection as DrawingOptions::LoadTexture.
-        if (joined.contains("H=")) sh.hsv = true;
+        if (joined.find("H=") != std::string::npos) sh.hsv = true;
     }
     else
     {
         sh.mode = raytracer::Shading::Pigment;
-        QString g = slot["Gradient"].toString();
-        g.replace("\n", "").replace("\t", "").replace(" ", "");
-        sh.gradient = g.toStdString();
-        const QJsonArray colors = slot["Colors"].toArray();
-        for (const QJsonValue& cv : colors)
-        {
-            const QJsonArray vrgba = cv.toObject()["Color"].toObject()["Vrgba"].toArray();
-            for (const QJsonValue& vv : vrgba)
-                sh.stops.push_back(vv.toString().toStdString());
-        }
+        sh.gradient = mmSqueeze(mstr(slot, "Gradient"));
+        for (const nlohmann::json& cv : jarr(slot, "Colors"))
+            for (const nlohmann::json& vv : jarr(jobj(cv, "Color"), "Vrgba"))
+                if (vv.is_string())
+                    sh.stops.push_back(vv.get<std::string>());
     }
-    QString noiseStr = slot["Noise"].toString();
-    noiseStr.replace("\n", "").replace("\t", "").replace(" ", "");
-    if (!noiseStr.isEmpty()) sh.noise = noiseStr.toStdString();
+    const std::string noiseStr = mmSqueeze(mstr(slot, "Noise"));
+    if (!noiseStr.empty()) sh.noise = noiseStr;
     if (isPigment)
         return !sh.gradient.empty() && sh.stops.size() >= 5;
     return !sh.texture.empty();
@@ -381,7 +431,7 @@ static raytracer::Shading componentShading(MathMod* viewer, uint component,
         }
         if (ci < uint(viewer->m_componentTextures.size())
             && !viewer->m_componentTextures[ci].json.isEmpty()
-            && slotToShading(viewer->m_componentTextures[ci].json,
+            && slotToShading(mmJson(viewer->m_componentTextures[ci].json),
                              viewer->m_componentTextures[ci].isPigment, sh))
             return sh;
     }
@@ -424,10 +474,13 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                 const raytracer::Vec3& meshMax,
                 MathMod* viewer)
 {
-    const bool isPariso = modelJson.contains("ParIso") && modelJson["ParIso"].isArray();
-    const bool isIso = modelJson.contains("Iso3D") && modelJson["Iso3D"].isObject();
-    const bool isParC = modelJson.contains("Param3D_C") && modelJson["Param3D_C"].isObject();
-    const bool isPar = (modelJson.contains("Param3D") && modelJson["Param3D"].isObject()) || isParC;
+    // Phase 2a: the script JSON crosses the GUI boundary ONCE (QJsonObject ->
+    // nlohmann) and the whole parsing body below is Qt-free.
+    const nlohmann::json J = mmJson(modelJson);
+    const bool isPariso = J.contains("ParIso") && J["ParIso"].is_array();
+    const bool isIso = J.contains("Iso3D") && J["Iso3D"].is_object();
+    const bool isParC = J.contains("Param3D_C") && J["Param3D_C"].is_object();
+    const bool isPar = (J.contains("Param3D") && J["Param3D"].is_object()) || isParC;
 
     if (isPariso)
     { error = "ParIso (mixed implicit+parametric) models are not supported by the ray tracer yet."; return false; }
@@ -552,8 +605,8 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
     // Finish/Metal/Glass keys). Index-aligned with the model components.
     // Converted to nlohmann once at the GUI edge (phase 2a).
     const nlohmann::json scriptMaterials =
-        modelJson.contains("Materials") ? mmJson(modelJson["Materials"].toArray())
-                                        : nlohmann::json::array();
+        (J.contains("Materials") && J["Materials"].is_array())
+        ? J["Materials"] : nlohmann::json::array();
     // Script-driven multi-light rig ("Lighting"."Lights") — parsed here,
     // installed once the bounding volume gives center/radius for default
     // positions. bool = position defaulted (filled at install time).
@@ -565,70 +618,71 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
     double rtGlassFadeD = 0.0;   // 0 = tracer default
     double rtGlassFadeP = 0.0;
     {
-        const QJsonObject rtObj      = modelJson["RayTrace"].toObject();
-        const QJsonObject rtGlobal   = rtObj["Global"].toObject();
-        const QJsonObject rtLighting = rtObj["Lighting"].toObject();
-        const QJsonObject rtCamera   = rtObj["Camera"].toObject();
-        const QJsonObject rtFog      = rtObj["Atmosphere"].toObject()["Fog"].toObject();
+        const nlohmann::json& rtObj      = jobj(J, "RayTrace");
+        const nlohmann::json& rtGlobal   = jobj(rtObj, "Global");
+        const nlohmann::json& rtLighting = jobj(rtObj, "Lighting");
+        const nlohmann::json& rtCamera   = jobj(rtObj, "Camera");
+        const nlohmann::json& rtFog      = jobj(jobj(rtObj, "Atmosphere"), "Fog");
 
         // Batch mode (Eval2 vs Eval4) — shared with the viewer path.
         {
-            bool ev2 = rtGlobal["Eval2"].toBool();
-            if (!ev2) ev2 = modelJson["Iso3D"].toObject()["Eval2"].toBool();
-            if (!ev2) ev2 = modelJson["Param3D"].toObject()["Eval2"].toBool();
-            if (!ev2) ev2 = modelJson["Param3D_C"].toObject()["Eval2"].toBool();
-            if (!ev2) ev2 = modelJson["Param4D"].toObject()["Eval2"].toBool();
-            if (!ev2) ev2 = modelJson["Param4D_C"].toObject()["Eval2"].toBool();
+            bool ev2 = false;
+            mbool(rtGlobal, "Eval2", ev2);
+            if (!ev2) mbool(jobj(J, "Iso3D"), "Eval2", ev2);
+            if (!ev2) mbool(jobj(J, "Param3D"), "Eval2", ev2);
+            if (!ev2) mbool(jobj(J, "Param3D_C"), "Eval2", ev2);
+            if (!ev2) mbool(jobj(J, "Param4D"), "Eval2", ev2);
+            if (!ev2) mbool(jobj(J, "Param4D_C"), "Eval2", ev2);
             mmpswitch::setBatchMode(ev2 ? mmpswitch::BATCH_EVAL2
                                         : mmpswitch::BATCH_EVAL4);
         }
         // Batch size (rays per batched evaluation; default 128, clamped to
         // [1, 1024] inside setBatchSize).
         {
-            QJsonValue bv = rtGlobal["Batch"];
-            if (!bv.isDouble()) bv = modelJson["Iso3D"].toObject()["RTBatch"];
-            if (!bv.isDouble()) bv = modelJson["Param3D"].toObject()["RTBatch"];
-            if (!bv.isDouble()) bv = modelJson["Param3D_C"].toObject()["RTBatch"];
-            if (!bv.isDouble()) bv = modelJson["Param4D"].toObject()["RTBatch"];
-            if (!bv.isDouble()) bv = modelJson["Param4D_C"].toObject()["RTBatch"];
-            if (bv.isDouble())
-                rt.setBatchSize(unsigned(bv.toDouble() < 1 ? 1
-                                         : (bv.toDouble() > 1024 ? 1024
-                                            : llround(bv.toDouble()))));
+            double bvv = 0.0;
+            bool haveB = mnum(rtGlobal, "Batch", bvv);
+            if (!haveB) haveB = mnum(jobj(J, "Iso3D"), "RTBatch", bvv);
+            if (!haveB) haveB = mnum(jobj(J, "Param3D"), "RTBatch", bvv);
+            if (!haveB) haveB = mnum(jobj(J, "Param3D_C"), "RTBatch", bvv);
+            if (!haveB) haveB = mnum(jobj(J, "Param4D"), "RTBatch", bvv);
+            if (!haveB) haveB = mnum(jobj(J, "Param4D_C"), "RTBatch", bvv);
+            if (haveB)
+                rt.setBatchSize(unsigned(bvv < 1 ? 1
+                                         : (bvv > 1024 ? 1024
+                                            : llround(bvv))));
         }
         // Glass/transmission: true, or an object with the optional keys
         // Ior, FadeDistance, FadePower (POV interior fade) and Glow.
         {
-            const QJsonValue gjv = rtObj["Glass"];
-            rtGlass = gjv.isBool() ? gjv.toBool() : gjv.isObject();
-            if (gjv.isObject())
+            const nlohmann::json gjv =
+                (rtObj.is_object() && rtObj.contains("Glass"))
+                ? rtObj["Glass"] : nlohmann::json();
+            bool gb = false;
+            rtGlass = mv_bool(gjv, gb) ? gb : gjv.is_object();
+            if (gjv.is_object())
             {
-                const QJsonObject go = gjv.toObject();
-                const QJsonValue iv = go["Ior"];
-                if (iv.isDouble() && iv.toDouble() > 1.0)
-                    rtGlassIor = iv.toDouble();
-                const QJsonValue fv = go["FadeDistance"];
-                if (fv.isDouble() && fv.toDouble() > 0.0)
-                    rtGlassFadeD = fv.toDouble();
-                const QJsonValue pw = go["FadePower"];
-                if (pw.isDouble() && pw.toDouble() > 0.1)
-                    rtGlassFadeP = pw.toDouble();
-                const QJsonValue gv = go["Glow"];
-                if (gv.isDouble())
-                    rt.setGlassGlow(gv.toDouble());
+                const nlohmann::json& go = gjv;
+                double v;
+                if (mnum(go, "Ior", v) && v > 1.0)
+                    rtGlassIor = v;
+                if (mnum(go, "FadeDistance", v) && v > 0.0)
+                    rtGlassFadeD = v;
+                if (mnum(go, "FadePower", v) && v > 0.1)
+                    rtGlassFadeP = v;
+                if (mnum(go, "Glow", v))
+                    rt.setGlassGlow(v);
                 // Direct dielectric specular weight (POV phong).
-                const QJsonValue sv = go["Spec"];
-                if (sv.isDouble())
-                    rt.setGlassSpec(sv.toDouble());
+                if (mnum(go, "Spec", v))
+                    rt.setGlassSpec(v);
             }
         }
         // Anti-aliasing samples per side (1..8 -> side² rays per pixel; the
         // UI slider covers 1..4). Overrides the UI value when present.
         {
-            const QJsonValue smp = rtGlobal["Samples"];
-            if (smp.isDouble())
+            double smp;
+            if (mnum(rtGlobal, "Samples", smp))
             {
-                int side = int(llround(smp.toDouble()));
+                int side = int(llround(smp));
                 side = side < 1 ? 1 : (side > 8 ? 8 : side);
                 rt.setAntiAliasing(unsigned(side) * unsigned(side));
             }
@@ -638,37 +692,36 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
         // the legacy RTShadows key keeps its enable-only behaviour. A
         // positive SoftRadius implies shadows unless Shadows says otherwise.
         {
-            QJsonValue sv = rtLighting["Shadows"];
-            const bool shadowsExplicit = sv.isBool();
+            bool svb = false;
+            const bool shadowsExplicit = mbool(rtLighting, "Shadows", svb);
             if (shadowsExplicit)
-                rt.setShadows(sv.toBool());
+                rt.setShadows(svb);
             else
             {
-                sv = modelJson["Iso3D"].toObject()["RTShadows"];
-                if (!sv.isBool()) sv = modelJson["Param3D"].toObject()["RTShadows"];
-                if (!sv.isBool()) sv = modelJson["Param3D_C"].toObject()["RTShadows"];
-                if (!sv.isBool()) sv = modelJson["Param4D"].toObject()["RTShadows"];
-                if (!sv.isBool()) sv = modelJson["Param4D_C"].toObject()["RTShadows"];
-                if (sv.isBool() && sv.toBool())
-                    rt.setShadows(true);
+                // Legacy keys keep their enable-only behaviour: the FIRST
+                // present value wins (even when false).
+                if      (mbool(jobj(J, "Iso3D"), "RTShadows", svb)) { if (svb) rt.setShadows(true); }
+                else if (mbool(jobj(J, "Param3D"), "RTShadows", svb)) { if (svb) rt.setShadows(true); }
+                else if (mbool(jobj(J, "Param3D_C"), "RTShadows", svb)) { if (svb) rt.setShadows(true); }
+                else if (mbool(jobj(J, "Param4D"), "RTShadows", svb)) { if (svb) rt.setShadows(true); }
+                else if (mbool(jobj(J, "Param4D_C"), "RTShadows", svb)) { if (svb) rt.setShadows(true); }
             }
-            const QJsonValue sr = rtLighting["SoftRadius"];
-            if (sr.isDouble())
+            double srv;
+            if (mnum(rtLighting, "SoftRadius", srv) && srv > 0.0)
             {
-                if (sr.toDouble() > 0.0)
-                {
-                    rt.setSoftShadows(sr.toDouble());
-                    if (!shadowsExplicit)
-                        rt.setShadows(true);
-                }
+                rt.setSoftShadows(srv);
+                if (!shadowsExplicit)
+                    rt.setShadows(true);
             }
             // Area light: widen every light into a disk of this world-unit
             // radius (broad soft highlights). MathMod::rayTraceCurrentModel
             // re-applies it after installing the viewer-driven light.
-            const QJsonValue rar = rtLighting["AreaRadius"];
-            if (rar.isDouble() && rar.toDouble() > 0.0 &&
-                !rtLighting["Lights"].isArray())
-                rt.setLightAreaRadius(rar.toDouble());
+            double rar;
+            const bool lightsIsArray =
+                rtLighting.is_object() && rtLighting.contains("Lights")
+                && rtLighting["Lights"].is_array();
+            if (mnum(rtLighting, "AreaRadius", rar) && rar > 0.0 && !lightsIsArray)
+                rt.setLightAreaRadius(rar);
             // Multi-light rig (POV-Ray light_source-style array). Each entry:
             //   { "Type": "point"|"area"|"surface"|"directional"|"parallel"|"sun",
             //     "Position": [x,y,z], "Direction": [x,y,z],
@@ -679,27 +732,24 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             // Color/Intensity multiply the light's diffuse+specular; a
             // missing Position defaults to the studio key position (filled
             // once the bounding volume is known).
-            const QJsonArray lightsArr = rtLighting["Lights"].toArray();
-            for (int li = 0; li < lightsArr.size(); ++li)
+            for (const nlohmann::json& lo : jarr(rtLighting, "Lights"))
             {
-                const QJsonObject lo = lightsArr[li].toObject();
                 raytracer::Light L;
                 L.ambient = raytracer::Rgba{0.0, 0.0, 0.0, 1.0};
                 L.diffuse = raytracer::Rgba{0.62, 0.62, 0.62, 1.0};
                 L.specular = raytracer::Rgba{0.50, 0.50, 0.50, 1.0};
                 L.shininess = 24.0;
                 bool defPos = true;
-                const QString type = lo["Type"].toString().toLower();
+                const std::string type = mlower(mstr(lo, "Type"));
                 if (type == "directional" || type == "parallel" || type == "sun")
                     L.directional = true;
                 const auto arr3 = [&lo](const char* key, float* out) -> bool
                 {
-                    const QJsonArray a = lo[key].toArray();
-                    if (a.size() < 3 || !a[0].isDouble() || !a[1].isDouble() ||
-                        !a[2].isDouble())
+                    double r = 0.0, g = 0.0, b = 0.0;
+                    if (!rgb3(jarr(lo, key), r, g, b))
                         return false;
-                    out[0] = float(a[0].toDouble()); out[1] = float(a[1].toDouble());
-                    out[2] = float(a[2].toDouble());
+                    out[0] = float(r); out[1] = float(g);
+                    out[2] = float(b);
                     return true;
                 };
                 float p[3] = {0, 0, 0}, dv3[3] = {0, 0, 0};
@@ -718,11 +768,9 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                 }
                 const auto mulRgb = [&lo, &L](const char* key) -> bool
                 {
-                    const QJsonArray a = lo[key].toArray();
-                    if (a.size() < 3 || !a[0].isDouble() || !a[1].isDouble() ||
-                        !a[2].isDouble())
+                    double r, g, b;
+                    if (!rgb3(jarr(lo, key), r, g, b))
                         return false;
-                    const double r = a[0].toDouble(), g = a[1].toDouble(), b = a[2].toDouble();
                     L.diffuse.r *= r; L.diffuse.g *= g; L.diffuse.b *= b;
                     L.specular.r *= r; L.specular.g *= g; L.specular.b *= b;
                     return true;
@@ -730,37 +778,38 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                 if (!mulRgb("Color"))
                 {
                     // Explicit Diffuse/Specular replace the defaults.
-                    const QJsonArray da = lo["Diffuse"].toArray();
-                    if (da.size() >= 3 && da[0].isDouble() && da[1].isDouble() && da[2].isDouble())
-                        L.diffuse = raytracer::Rgba{da[0].toDouble(), da[1].toDouble(),
-                                                    da[2].toDouble(), 1.0};
-                    const QJsonArray sa = lo["Specular"].toArray();
-                    if (sa.size() >= 3 && sa[0].isDouble() && sa[1].isDouble() && sa[2].isDouble())
-                        L.specular = raytracer::Rgba{sa[0].toDouble(), sa[1].toDouble(),
-                                                     sa[2].toDouble(), 1.0};
+                    double dr, dg, db;
+                    if (rgb3(jarr(lo, "Diffuse"), dr, dg, db))
+                        L.diffuse = raytracer::Rgba{dr, dg, db, 1.0};
+                    double sr2, sg2, sb2;
+                    if (rgb3(jarr(lo, "Specular"), sr2, sg2, sb2))
+                        L.specular = raytracer::Rgba{sr2, sg2, sb2, 1.0};
                 }
-                const QJsonValue inten = lo["Intensity"];
-                if (inten.isDouble())
+                double inten;
+                if (mnum(lo, "Intensity", inten))
                 {
-                    L.diffuse.r *= inten.toDouble(); L.diffuse.g *= inten.toDouble();
-                    L.diffuse.b *= inten.toDouble();
-                    L.specular.r *= inten.toDouble(); L.specular.g *= inten.toDouble();
-                    L.specular.b *= inten.toDouble();
+                    L.diffuse.r *= inten; L.diffuse.g *= inten;
+                    L.diffuse.b *= inten;
+                    L.specular.r *= inten; L.specular.g *= inten;
+                    L.specular.b *= inten;
                 }
-                const QJsonArray amb = lo["Ambient"].toArray();
-                if (amb.size() >= 3 && amb[0].isDouble() && amb[1].isDouble() && amb[2].isDouble())
-                    L.ambient = raytracer::Rgba{amb[0].toDouble(), amb[1].toDouble(),
-                                                amb[2].toDouble(), 1.0};
-                if (lo["Shininess"].isDouble())
-                    L.shininess = lo["Shininess"].toDouble();
-                if (lo["Radius"].isDouble())
-                    L.radius = lo["Radius"].toDouble() > 0.0 ? lo["Radius"].toDouble() : 0.0;
+                double ar, ag, ab;
+                if (rgb3(jarr(lo, "Ambient"), ar, ag, ab))
+                    L.ambient = raytracer::Rgba{ar, ag, ab, 1.0};
+                double sv2;
+                if (mnum(lo, "Shininess", sv2))
+                    L.shininess = sv2;
+                double rad2;
+                if (mnum(lo, "Radius", rad2))
+                    L.radius = rad2 > 0.0 ? rad2 : 0.0;
                 if ((type == "area" || type == "surface") && L.radius <= 0.0)
                     L.radius = 0.25;
-                const QJsonObject att = lo["Attenuation"].toObject();
-                if (att["Factor"].isDouble())    L.attenFactor = att["Factor"].toDouble();
-                if (att["Distance"].isDouble() && att["Distance"].toDouble() > 0.0)
-                    L.attenDistance = att["Distance"].toDouble();
+                const nlohmann::json& att = jobj(lo, "Attenuation");
+                double fct, dst;
+                if (mnum(att, "Factor", fct))
+                    L.attenFactor = fct;
+                if (mnum(att, "Distance", dst) && dst > 0.0)
+                    L.attenDistance = dst;
                 scriptLights.push_back(std::make_pair(L, defPos));
             }
         }
@@ -769,21 +818,22 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
         // values (applied before buildScene) are the base. The whole block
         // overrides the UI reflection settings when present.
         {
-            const QJsonObject rr = rtObj["Reflection"].toObject();
-            if (!rr.isEmpty())
+            const nlohmann::json& rr = jobj(rtObj, "Reflection");
+            if (!rr.empty())
             {
                 auto c01 = [](double v) { return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v); };
                 Reflection refl = rt.reflection();
-                if (rr["Max"].isDouble())      refl.amountMax = c01(rr["Max"].toDouble());
-                if (rr["Min"].isDouble())      refl.amountMin = c01(rr["Min"].toDouble());
-                if (rr["Fresnel"].isBool())    refl.fresnel = rr["Fresnel"].toBool();
-                if (rr["Ior"].isDouble())      refl.ior = rr["Ior"].toDouble();
-                if (rr["Falloff"].isDouble())  refl.falloff = rr["Falloff"].toDouble();
-                if (rr["Metallic"].isBool())   refl.metallic = rr["Metallic"].toBool();
-                if (rr["Exponent"].isDouble()) refl.exponent = rr["Exponent"].toDouble();
-                if (rr["Depth"].isDouble())
+                double v; bool b;
+                if (mnum(rr, "Max", v))        refl.amountMax = c01(v);
+                if (mnum(rr, "Min", v))        refl.amountMin = c01(v);
+                if (mbool(rr, "Fresnel", b))   refl.fresnel = b;
+                if (mnum(rr, "Ior", v))        refl.ior = v;
+                if (mnum(rr, "Falloff", v))    refl.falloff = v;
+                if (mbool(rr, "Metallic", b))  refl.metallic = b;
+                if (mnum(rr, "Exponent", v))   refl.exponent = v;
+                if (mnum(rr, "Depth", v))
                 {
-                    const int dp = int(llround(rr["Depth"].toDouble()));
+                    const int dp = int(llround(v));
                     refl.maxDepth = dp < 1 ? 1 : (dp > 8 ? 8 : dp);
                 }
                 rt.setReflection(refl);
@@ -793,43 +843,40 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
         // missing -> the camera target plane). An explicit Aperture (even 0)
         // overrides the UI toggle.
         {
-            const QJsonValue ap = rtCamera["Aperture"];
-            const QJsonValue fd = rtCamera["FocusDistance"];
-            if (ap.isDouble())
-                rt.setDepthOfField(ap.toDouble(),
-                                   fd.isDouble() ? fd.toDouble() : 0.0);
+            double ap, fd = 0.0;
+            if (mnum(rtCamera, "Aperture", ap))
+                rt.setDepthOfField(ap,
+                                   mnum(rtCamera, "FocusDistance", fd) ? fd : 0.0);
         }
         // Exponential distance fog (color defaults to a neutral haze; an
         // explicit Density — including 0 — overrides the UI toggle).
         {
-            const QJsonValue dens = rtFog["Density"];
-            if (dens.isDouble())
+            double dens;
+            if (mnum(rtFog, "Density", dens))
             {
                 Rgba fogCol{0.62, 0.66, 0.72, 1.0};
-                const QJsonValue col = rtFog["Color"];
-                if (col.isArray() && col.toArray().size() >= 3)
+                double cr, cg, cb;
+                if (rgb3(jarr(rtFog, "Color"), cr, cg, cb))
                 {
-                    const QJsonArray ca = col.toArray();
-                    fogCol.r = ca.at(0).toDouble();
-                    fogCol.g = ca.at(1).toDouble();
-                    fogCol.b = ca.at(2).toDouble();
+                    fogCol.r = cr;
+                    fogCol.g = cg;
+                    fogCol.b = cb;
                 }
-                rt.setFog(fogCol, dens.toDouble());
+                rt.setFog(fogCol, dens);
             }
         }
         // Ambient occlusion (an explicit Radius — even 0 — overrides the UI
         // toggle; Intensity defaults to 1, Samples to 8, both clamped in the
         // setter).
         {
-            const QJsonObject rtAO = rtObj["AmbientOcclusion"].toObject();
-            const QJsonValue rad = rtAO["Radius"];
-            if (rad.isDouble())
+            const nlohmann::json& rtAO = jobj(rtObj, "AmbientOcclusion");
+            double rad;
+            if (mnum(rtAO, "Radius", rad))
             {
-                const QJsonValue inten = rtAO["Intensity"];
-                const QJsonValue smp = rtAO["Samples"];
-                rt.setAmbientOcclusion(rad.toDouble(),
-                                       inten.isDouble() ? inten.toDouble() : 1.0,
-                                       smp.isDouble() ? int(smp.toDouble()) : 8);
+                double inten = 1.0, smp = 8.0;
+                mnum(rtAO, "Intensity", inten);
+                mnum(rtAO, "Samples", smp);
+                rt.setAmbientOcclusion(rad, inten, int(smp));
             }
         }
         // Background (the colour every miss resolves to). Mirror and glossy
@@ -840,76 +887,74 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
         // defaults to +Z); the miss colour then blends along the ray
         // direction instead of staying flat.
         {
-            const QJsonValue bgv = rtObj["Background"];
-            const auto rgb = [](const QJsonArray& a) -> bool
+            const nlohmann::json bgv =
+                (rtObj.is_object() && rtObj.contains("Background"))
+                ? rtObj["Background"] : nlohmann::json();
             {
-                return a.size() >= 3 && a[0].isDouble() && a[1].isDouble() && a[2].isDouble();
-            };
-            QJsonArray bgCol;
-            if (bgv.isArray())                bgCol = bgv.toArray();
-            else if (bgv.isObject())          bgCol = bgv.toObject()["Color"].toArray();
-            if (rgb(bgCol))
-                rt.setBackground(raytracer::Rgba{
-                    bgCol[0].toDouble(), bgCol[1].toDouble(),
-                    bgCol[2].toDouble(), 1.0});
-            if (bgv.isObject())
+                // Flat colour: a bare array, or { "Color": [...] }.
+                const nlohmann::json bgCol =
+                    bgv.is_array() ? bgv : jarr(bgv, "Color");
+                double r, g, b;
+                if (rgb3(bgCol, r, g, b))
+                    rt.setBackground(raytracer::Rgba{r, g, b, 1.0});
+            }
+            if (bgv.is_object())
             {
-                const QJsonObject bo = bgv.toObject();
-                const QJsonArray top = bo["Top"].toArray();
-                const QJsonArray bot = bo["Bottom"].toArray();
-                if (rgb(top) && rgb(bot))
+                const nlohmann::json& bo = bgv;
+                double tr, tg, tb, br2, bg2, bb;
+                if (rgb3(jarr(bo, "Top"), tr, tg, tb)
+                    && rgb3(jarr(bo, "Bottom"), br2, bg2, bb))
                 {
                     raytracer::Vec3 axis(0.0, 0.0, 1.0);
-                    const QJsonArray ax = bo["Axis"].toArray();
-                    if (ax.size() >= 3 && ax[0].isDouble() && ax[1].isDouble() && ax[2].isDouble())
-                        axis = raytracer::Vec3(ax[0].toDouble(), ax[1].toDouble(),
-                                         float(ax[2].toDouble()));
-                    rt.setSkyGradient(raytracer::Rgba{top[0].toDouble(), top[1].toDouble(),
-                                                      top[2].toDouble(), 1.0},
-                                      raytracer::Rgba{bot[0].toDouble(), bot[1].toDouble(),
-                                                      bot[2].toDouble(), 1.0},
+                    double ax, ay, az;
+                    if (rgb3(jarr(bo, "Axis"), ax, ay, az))
+                        axis = raytracer::Vec3(ax, ay, float(az));
+                    rt.setSkyGradient(raytracer::Rgba{tr, tg, tb, 1.0},
+                                      raytracer::Rgba{br2, bg2, bb, 1.0},
                                       axis);
                     // Blend sharpening (POV sky_sphere look).
-                    if (bo["GradientPower"].isDouble())
-                        rt.setSkyGradientPower(bo["GradientPower"].toDouble());
+                    double gp;
+                    if (mnum(bo, "GradientPower", gp))
+                        rt.setSkyGradientPower(gp);
                 }
                 // Procedural clouds over the gradient (0..1).
-                const QJsonValue cv = bo["Clouds"];
-                if (cv.isDouble())
-                    rt.setSkyClouds(cv.toDouble());
+                double cv;
+                if (mnum(bo, "Clouds", cv))
+                    rt.setSkyClouds(cv);
                 // HDR sun disc: { "Direction": [x,y,z], "Color": [r,g,b],
                 //                 "Angle": deg, "Feather": deg }.
-                const QJsonObject so = bo["Sun"].toObject();
-                const QJsonArray sd = so["Direction"].toArray();
-                if (sd.size() >= 3 && sd[0].isDouble() && sd[1].isDouble() && sd[2].isDouble())
+                const nlohmann::json& so = jobj(bo, "Sun");
+                double sd0, sd1, sd2;
+                if (rgb3(jarr(so, "Direction"), sd0, sd1, sd2))
                 {
-                    const QJsonArray sc = so["Color"].toArray();
                     raytracer::Rgba scol{1, 1, 1, 1};
-                    if (sc.size() >= 3 && sc[0].isDouble() && sc[1].isDouble() && sc[2].isDouble())
-                        scol = raytracer::Rgba{sc[0].toDouble(), sc[1].toDouble(),
-                                               sc[2].toDouble(), 1};
-                    rt.setSun(raytracer::Vec3(sd[0].toDouble(), sd[1].toDouble(),
-                                              sd[2].toDouble()),
-                              scol,
-                              so["Angle"].toDouble(1.0),
-                              so["Feather"].toDouble(0.5));
+                    double sr3, sg3, sb3;
+                    if (rgb3(jarr(so, "Color"), sr3, sg3, sb3))
+                        scol = raytracer::Rgba{sr3, sg3, sb3, 1};
+                    double ang = 1.0, fea = 0.5;
+                    mnum(so, "Angle", ang);
+                    mnum(so, "Feather", fea);
+                    rt.setSun(raytracer::Vec3(sd0, sd1, sd2), scol, ang, fea);
                 }
             }
         }
         // Tone mapping: "Global"."ToneMapping": "none"|"reinhard"|"filmic".
         {
-            const QString tm = rtGlobal["ToneMapping"].toString().toLower();
+            const std::string tm = mlower(mstr(rtGlobal, "ToneMapping"));
             if (tm == "reinhard")      rt.setToneMapping(1);
             else if (tm == "filmic" || tm == "aces") rt.setToneMapping(2);
         }
         // Thin-film iridescence (oil-slick hue sweep on the reflections).
         {
-            const QJsonObject ir = rtObj["Iridescence"].toObject();
-            const QJsonValue amt = ir["Amount"];
-            if (amt.isDouble())
-                rt.setIridescence(amt.toDouble(),
-                                  ir["Thickness"].isDouble() ? ir["Thickness"].toDouble() : 420.0,
-                                  ir["Ior"].isDouble() ? ir["Ior"].toDouble() : 1.45);
+            const nlohmann::json& ir = jobj(rtObj, "Iridescence");
+            double amt;
+            if (mnum(ir, "Amount", amt))
+            {
+                double th = 420.0, irIor = 1.45;
+                mnum(ir, "Thickness", th);
+                mnum(ir, "Ior", irIor);
+                rt.setIridescence(amt, th, irIor);
+            }
         }
     }
 
@@ -929,14 +974,19 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
         // sphereTrace. (Scene-level options — batch, shadows, DOF, fog — are
         // read from the "RayTrace" object at model level, above.)
         bool rtSphereAll = false;
-        QJsonArray rtSphereArr;
+        nlohmann::json rtSphereArr = nlohmann::json::array();
         {
-            QJsonValue v = modelJson["RayTrace"].toObject()["Tracing"]
-                                     .toObject()["SphereTrace"];
-            if (!v.isBool() && !v.isArray())
-                v = modelJson["Iso3D"].toObject()["RTSphereTrace"];
-            if (v.isBool()) rtSphereAll = v.toBool();
-            else if (v.isArray()) rtSphereArr = v.toArray();
+            const nlohmann::json rtJ = jobj(J, "RayTrace");
+            nlohmann::json v = jobj(jobj(rtJ, "Tracing"), "SphereTrace");
+            if (!v.is_boolean() && !v.is_array())
+            {
+                const nlohmann::json& isoJ = jobj(J, "Iso3D");
+                if (isoJ.contains("RTSphereTrace"))
+                    v = isoJ["RTSphereTrace"];
+            }
+            bool b = false;
+            if (mv_bool(v, b)) rtSphereAll = b;
+            else if (v.is_array()) rtSphereArr = v;
         }
         for (uint i = 0; i < n && i < imt->ImplicitStructs.size(); ++i)
         {
@@ -951,8 +1001,10 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             s.shading = componentShading(viewer, i, shading, true,
                                          hasMeshBounds, meshMin, meshMax);
             s.colorComponent = int(i);
-            s.sphereTrace = rtSphereAll
-                || (int(i) < rtSphereArr.size() && rtSphereArr.at(int(i)).toBool());
+            bool perComp = false;
+            if (int(i) < int(rtSphereArr.size()))
+                mv_bool(rtSphereArr[size_t(i)], perComp);
+            s.sphereTrace = rtSphereAll || perComp;
             // Mirror the viewer's CND triangle-block toggles (both blocks are
             // drawn by default).
             if (viewer)

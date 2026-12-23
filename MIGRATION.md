@@ -110,12 +110,25 @@ preset table). The GUI converts QJson→nlohmann once at the edge
 (`mnum`/`mstr`, `jnum`/`jbool`/`jstr`, `jgetstr`) guard every read —
 mandatory, because GUI-built JSON carries string-typed numbers/bools.
 
-Not done (deliberately): the bridge's remaining **RayTrace-option parsing**
-(~180 QJson sites: Lighting/Lights, Glass, Global, Background, Camera,
-Floor, Atmosphere, AmbientOcclusion, Iridescence). This is GUI-internal
-glue — converting it shrinks Qt's footprint further but carries regression
-risk against the working app for modest gain. Trigger it as a dedicated
-pass when wanted.
+**Update (same session): the bridge's RayTrace-option parsing is now also
+nlohmann.** The whole `buildScene` parsing body (Glass, Global, Lighting/
+Lights, Camera, Atmosphere/Fog, AmbientOcclusion, Background/sky/Sun,
+Iridescence, Reflection, ToneMapping, SphereTrace, legacy RT* fallbacks)
+speaks nlohmann with the lenient getters (`mnum`/`mstr`/`mbool`/`mv_bool`,
+`jobj`/`jarr`, `rgb3`). The script JSON crosses the GUI boundary exactly
+once (`mmJson(modelJson)` at the top of `buildScene`); the only Qt left in
+the bridge is the boundary itself (the `QJsonObject`/`QString&` parameters,
+the `mmJson` converter, and the viewer `QImage` texture path).
+
+**uicontrolserver.cpp (TCP control protocol) — JSON layer converted.**
+`stateSnapshot`, `dispatchAction` (all ~30 actions), `handleRequest`,
+`errJson`, and `findSliderIndex` now speak nlohmann (`jstr`/`jnum`/`jint`/
+`jlower`/`jparseInt` lenient getters; `qj()` converts the GUI's
+`CurrentJsonObject` once at the boundary). QJsonObject refs 24→2,
+QJsonDocument 16→3, QJsonValue/QJsonParseError →0. What remains Qt is all
+boundary: QTcpSocket transport, QByteArray HTTP framing, and widget
+manipulation (QComboBox/QScrollBar/... — the server's job is to drive the
+GUI).
 
 ### 2b — native AppKit PoC (DONE)
 

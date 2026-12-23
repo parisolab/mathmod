@@ -22,10 +22,13 @@
 
 #include <QHash>
 #include <QHostAddress>
-#include <QJsonObject>
 #include <QObject>
 #include <QTcpServer>
 #include <QTcpSocket>
+
+#include "../json_parser/nlohmann/json.hpp"
+
+#include <string>
 
 class DrawingOptions;
 
@@ -105,9 +108,10 @@ public:
     quint16 port() const { return m_port; }
 
     /** UI snapshot as a JSON object. Call on the GUI thread. */
-    QJsonObject stateSnapshot() const;
+    nlohmann::json stateSnapshot() const;
     /** Execute an action and return its result JSON. Call on the GUI thread. */
-    QJsonObject dispatchAction(const QString &action, const QJsonObject &params);
+    nlohmann::json dispatchAction(const std::string &action,
+                                  const nlohmann::json &params);
 
 private slots:
     void onNewConnection();
@@ -117,7 +121,7 @@ private slots:
 private:
     void handleRequest(QTcpSocket *socket, const QByteArray &request);
     void writeResponse(QTcpSocket *socket, int code, const QByteArray &body);
-    int findSliderIndex(const QString &name) const;
+    int findSliderIndex(const std::string &name) const;
 
     DrawingOptions *m_win;
     QTcpServer m_server;

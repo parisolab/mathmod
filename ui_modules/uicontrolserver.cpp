@@ -32,6 +32,11 @@
 #include <QScrollBar>
 #include <QTextEdit>
 
+#include "../json_parser/nlohmann/json.hpp"
+
+#include <cstdlib>
+#include <string>
+
 namespace
 {
 const int kDefaultPort = 61234;
@@ -52,12 +57,68 @@ quint16 resolvePort()
     return kDefaultPort;
 }
 
-QJsonObject errJson(const QString &msg)
+// Error result. The control protocol is hand-written / driven by external
+// scripts, so JSON params may carry numeric strings; QJson's toInt()/toDouble()
+// silently returned 0 for those. The lenient getters below keep that forgiving
+// spirit (see MIGRATION.md: nlohmann's get<T>() throws on a type mismatch).
+nlohmann::json errJson(const std::string &msg)
 {
-    QJsonObject o;
+    nlohmann::json o = nlohmann::json::object();
     o["status"] = "error";
     o["error"] = msg;
     return o;
+}
+
+std::string jstr(const nlohmann::json &j, const char *k)
+{
+    return (j.is_object() && j.contains(k) && j[k].is_string())
+           ? j[k].get<std::string>() : std::string();
+}
+
+bool jnum(const nlohmann::json &j, const char *k, double &out)
+{
+    if (!(j.is_object() && j.contains(k)))
+        return false;
+    const nlohmann::json &v = j[k];
+    if (v.is_number()) { out = v.get<double>(); return true; }
+    if (v.is_string())
+    {
+        const std::string &s = v.get<std::string>();
+        char *end = nullptr;
+        const double d = std::strtod(s.c_str(), &end);
+        if (end && end != s.c_str()) { out = d; return true; }
+    }
+    return false;
+}
+
+bool jint(const nlohmann::json &j, const char *k, int &out)
+{
+    double d;
+    if (jnum(j, k, d)) { out = int(d); return true; }
+    return false;
+}
+
+std::string jlower(const std::string &s)
+{
+    std::string o = s;
+    for (auto &ch : o) ch = (char)std::tolower((unsigned char)ch);
+    return o;
+}
+
+// Parse a std::string as a whole integer (the combo-by-number actions).
+bool jparseInt(const std::string &s, int &out)
+{
+    if (s.empty()) return false;
+    char *end = nullptr;
+    const long v = std::strtol(s.c_str(), &end, 10);
+    if (end && end != s.c_str() && *end == '\0') { out = int(v); return true; }
+    return false;
+}
+
+// GUI-state QJsonObject -> nlohmann (converted once at the boundary).
+nlohmann::json qj(const QJsonObject &o)
+{
+    return nlohmann::json::parse(QJsonDocument(o).toJson(QJsonDocument::Compact));
 }
 } // namespace
 
@@ -112,7 +173,7 @@ void UiControlServer::onSocketReadyRead()
     if (buf.size() > kMaxPendingBytes)
     {
         writeResponse(socket, 413,
-                      QJsonDocument(errJson("request too large")).toJson(QJsonDocument::Compact));
+                      QByteArray::fromStdString(errJson("request too large").dump()));
         m_pending.remove(socket);
         socket->disconnectFromHost();
         return;
@@ -195,103 +256,106 @@ void UiControlServer::handleRequest(QTcpSocket *socket,
 
     if (method == "GET" && (path == "/" || path == "/health"))
     {
-        QJsonObject info;
+        nlohmann::json info = nlohmann::json::object();
         info["app"] = "MathMod";
         info["ok"] = true;
         info["port"] = int(m_port);
-        writeResponse(socket, 200, QJsonDocument(info).toJson(QJsonDocument::Compact));
+        writeResponse(socket, 200, QByteArray::fromStdString(info.dump()));
         return;
     }
 
     if (method == "GET" && path == "/state")
     {
         writeResponse(socket, 200,
-                      QJsonDocument(stateSnapshot()).toJson(QJsonDocument::Compact));
+                      QByteArray::fromStdString(stateSnapshot().dump()));
         return;
     }
 
     if (method == "POST" && path == "/action")
     {
-        QJsonParseError err;
-        const QJsonObject req =
-            QJsonDocument::fromJson(body, &err).object();
-        if (err.error != QJsonParseError::NoError)
+        // Non-throwing parse: a malformed body yields a discarded value.
+        const nlohmann::json req = nlohmann::json::parse(
+            body.constData(), body.constData() + body.size(), nullptr, false);
+        if (req.is_discarded())
         {
             writeResponse(socket, 400,
-                          QJsonDocument(errJson("invalid JSON body: " + err.errorString()))
-                              .toJson(QJsonDocument::Compact));
+                          QByteArray::fromStdString(
+                              errJson("invalid JSON body").dump()));
             return;
         }
-        const QString action = req["action"].toString();
-        if (action.isEmpty())
+        const std::string action = jstr(req, "action");
+        if (action.empty())
         {
             writeResponse(socket, 400,
-                          QJsonDocument(errJson("missing \"action\" field"))
-                              .toJson(QJsonDocument::Compact));
+                          QByteArray::fromStdString(
+                              errJson("missing \"action\" field").dump()));
             return;
         }
-        const QJsonObject params = req["params"].toObject();
-        QJsonObject result = dispatchAction(action, params);
-        const bool ok = result.value("status").toString() != "error";
+        const nlohmann::json params =
+            (req.is_object() && req.contains("params") && req["params"].is_object())
+            ? req["params"] : nlohmann::json::object();
+        const nlohmann::json result = dispatchAction(action, params);
+        const bool ok = !(result.is_object() && result.contains("status")
+                          && result["status"].is_string()
+                          && result["status"].get<std::string>() == "error");
         writeResponse(socket, ok ? 200 : 400,
-                      QJsonDocument(result).toJson(QJsonDocument::Compact));
+                      QByteArray::fromStdString(result.dump()));
         return;
     }
 
     writeResponse(socket, 404,
-                  QJsonDocument(errJson("unknown endpoint or method"))
-                      .toJson(QJsonDocument::Compact));
+                  QByteArray::fromStdString(
+                      errJson("unknown endpoint or method").dump()));
 }
 
 // ---------------------------------------------------------------------------
 // /state
 // ---------------------------------------------------------------------------
 
-QJsonObject UiControlServer::stateSnapshot() const
+nlohmann::json UiControlServer::stateSnapshot() const
 {
     DrawingOptions *win = m_win;
-    QJsonObject st;
+    nlohmann::json st = nlohmann::json::object();
     st["app"] = "MathMod";
-    st["window_title"] = win->windowTitle();
+    st["window_title"] = win->windowTitle().toStdString();
 
     // Model combo ("choice"): item 0 is the "Examples (N)" header row.
-    QJsonArray models;
+    nlohmann::json models = nlohmann::json::array();
     for (int i = 0; i < win->ui.choice->count(); ++i)
-        models.append(win->ui.choice->itemText(i));
+        models.push_back(win->ui.choice->itemText(i).toStdString());
     st["models"] = models;
-    st["current_model"] = win->ui.choice->currentText();
+    st["current_model"] = win->ui.choice->currentText().toStdString();
 
-    st["script_editor"] = win->ui.ScriptEditor->toPlainText();
+    st["script_editor"] = win->ui.ScriptEditor->toPlainText().toStdString();
 
     // Model sliders (C1..C20 groups that are active, i.e. not explicitly
     // hidden by HideSliders()). isHidden() rather than isVisible() because
     // the group boxes live inside a tab page that may not be the current
     // one (isVisible() would then report false even for active sliders).
-    QJsonArray sliders;
+    nlohmann::json sliders = nlohmann::json::array();
     const int nb = win->MathmodRef->IsoObjet->masterthread->Nb_Sliders;
     for (int i = 0; i < 20 && i < int(nb); ++i)
     {
         if (win->SliderArray[i].SliderGroupeBox->isHidden())
             continue;
-        QJsonObject s;
-        s["name"] =
-            QString::fromStdString(win->MathmodRef->IsoObjet->masterthread->SliderNames[i]);
+        nlohmann::json s = nlohmann::json::object();
+        s["name"] = win->MathmodRef->IsoObjet->masterthread->SliderNames[i];
         s["value"] = win->SliderArray[i].SliderScrollBar->value();
         s["min"] = win->SliderArray[i].SliderScrollBar->minimum();
         s["max"] = win->SliderArray[i].SliderScrollBar->maximum();
-        sliders.append(s);
+        sliders.push_back(s);
     }
     st["sliders"] = sliders;
 
     // Parameters list box (item 0 is the header row).
-    QJsonArray parameters;
+    nlohmann::json parameters = nlohmann::json::array();
     for (int i = 1; i < win->ui.ParametersList->count(); ++i)
-        parameters.append(win->ui.ParametersList->itemText(i));
+        parameters.push_back(win->ui.ParametersList->itemText(i).toStdString());
     st["parameters"] = parameters;
 
-    st["message"] = win->MathmodRef->infoText();
-    st["iso_message"] = QString::fromStdString(win->MathmodRef->IsoObjet->message);
-    st["par_message"] = QString::fromStdString(win->MathmodRef->ParObjet->message);
+    st["message"] = win->MathmodRef->infoText().toStdString();
+    st["iso_message"] = win->MathmodRef->IsoObjet->message;
+    st["par_message"] = win->MathmodRef->ParObjet->message;
     st["computing_iso"] = win->MathmodRef->IsoObjet->isRunning();
     st["computing_par"] = win->MathmodRef->ParObjet->isRunning();
     st["progress"] = win->ui.progressBar->value();
@@ -300,24 +364,24 @@ QJsonObject UiControlServer::stateSnapshot() const
     st["t_min"] = win->ui.TimeStepScrollBar->minimum();
     st["t_max"] = win->ui.TimeStepScrollBar->maximum();
 
-    QJsonObject threads;
+    nlohmann::json threads = nlohmann::json::object();
     threads["value"] = win->ui.ThreadNumberScrollBar->value();
     threads["min"] = win->ui.ThreadNumberScrollBar->minimum();
     threads["max"] = win->ui.ThreadNumberScrollBar->maximum();
     st["threads"] = threads;
 
-    QJsonObject viewport;
+    nlohmann::json viewport = nlohmann::json::object();
     viewport["xgrid"] = int(win->MathmodRef->Xgrid);
     viewport["ygrid"] = int(win->MathmodRef->Ygrid);
     viewport["zgrid"] = int(win->MathmodRef->Zgrid);
     viewport["ugrid"] = int(win->MathmodRef->Ugrid);
     viewport["vgrid"] = int(win->MathmodRef->Vgrid);
-    viewport["box_min"] = QJsonArray({win->MathmodRef->BoxMinX,
-                                      win->MathmodRef->BoxMinY,
-                                      win->MathmodRef->BoxMinZ});
-    viewport["box_max"] = QJsonArray({win->MathmodRef->BoxMaxX,
-                                      win->MathmodRef->BoxMaxY,
-                                      win->MathmodRef->BoxMaxZ});
+    viewport["box_min"] = nlohmann::json::array(
+        {double(win->MathmodRef->BoxMinX), double(win->MathmodRef->BoxMinY),
+         double(win->MathmodRef->BoxMinZ)});
+    viewport["box_max"] = nlohmann::json::array(
+        {double(win->MathmodRef->BoxMaxX), double(win->MathmodRef->BoxMaxY),
+         double(win->MathmodRef->BoxMaxZ)});
     // Middle-button camera pan (screen-space, rotation-independent).
     viewport["pan_x"] = win->MathmodRef->panX;
     viewport["pan_y"] = win->MathmodRef->panY;
@@ -325,42 +389,45 @@ QJsonObject UiControlServer::stateSnapshot() const
     st["viewport"] = viewport;
 
     // Component combo boxes and the current model's component names.
-    st["iso_component"] = win->ui.IsoComponent->currentText();
-    st["param_component"] = win->ui.ParamComponent->currentText();
-    QJsonArray components;
-    const QJsonObject cur = win->MathmodRef->RootObjet.CurrentJsonObject;
-    const QJsonObject surf =
-        cur["Iso3D"].isObject() ? cur["Iso3D"].toObject()
-        : cur["Param3D"].isObject() ? cur["Param3D"].toObject()
-        : cur["Param4D"].isObject() ? cur["Param4D"].toObject()
-        : cur["Param3D_C"].isObject() ? cur["Param3D_C"].toObject()
-        : cur["Param4D_C"].isObject() ? cur["Param4D_C"].toObject()
-        : QJsonObject();
-    const QJsonArray compArray = surf["Component"].toArray();
-    for (const QJsonValue &v : compArray)
-        components.append(v.toString());
+    st["iso_component"] = win->ui.IsoComponent->currentText().toStdString();
+    st["param_component"] = win->ui.ParamComponent->currentText().toStdString();
+    nlohmann::json components = nlohmann::json::array();
+    const nlohmann::json cur = qj(win->MathmodRef->RootObjet.CurrentJsonObject);
+    const nlohmann::json surf =
+        cur.contains("Iso3D") && cur["Iso3D"].is_object() ? cur["Iso3D"]
+        : cur.contains("Param3D") && cur["Param3D"].is_object() ? cur["Param3D"]
+        : cur.contains("Param4D") && cur["Param4D"].is_object() ? cur["Param4D"]
+        : cur.contains("Param3D_C") && cur["Param3D_C"].is_object() ? cur["Param3D_C"]
+        : cur.contains("Param4D_C") && cur["Param4D_C"].is_object() ? cur["Param4D_C"]
+        : nlohmann::json::object();
+    const nlohmann::json compArray =
+        surf.contains("Component") && surf["Component"].is_array()
+        ? surf["Component"] : nlohmann::json::array();
+    for (const nlohmann::json &v : compArray)
+        if (v.is_string())
+            components.push_back(v.get<std::string>());
     st["components"] = components;
 
     // Multi-component selection (names, in global order).
-    QJsonArray selectedNames;
+    nlohmann::json selectedNames = nlohmann::json::array();
     const auto &sel = win->MathmodRef->selectedComponents();
     for (uint g = 0; g < sel.size(); g++)
     {
         if (!sel[g]) continue;
-        const QString n = win->componentNameForGlobalIndex(g);
-        if (!n.isEmpty()) selectedNames.append(n);
+        const std::string n = win->componentNameForGlobalIndex(g).toStdString();
+        if (!n.empty()) selectedNames.push_back(n);
     }
     st["selected_components"] = selectedNames;
 
     // The shared Colors/Textures Component combo target ("All", "Selected"
     // or a component name).
     st["color_component_target"] =
-        win->ui.comboBoxColorComponent->currentText();
+        win->ui.comboBoxColorComponent->currentText().toStdString();
 
     // Predefined slider sets (item 0 is the "Predefined Sets (N)" header).
-    QJsonArray sets;
+    nlohmann::json sets = nlohmann::json::array();
     for (int i = 1; i < win->ui.PredefinedSets->count(); ++i)
-        sets.append(win->ui.PredefinedSets->itemText(i));
+        sets.push_back(win->ui.PredefinedSets->itemText(i).toStdString());
     st["predefined_sets"] = sets;
 
     // View toggles (1 = on, -1 = off).
@@ -376,26 +443,26 @@ QJsonObject UiControlServer::stateSnapshot() const
     st["param_grid_min"] = win->ui.linecolumn_2->minimum();
     st["param_grid_max"] = win->ui.linecolumn_2->maximum();
 
-    st["scale"] = QJsonArray({win->MathmodRef->factx,
-                               win->MathmodRef->facty,
-                               win->MathmodRef->factz});
+    st["scale"] = nlohmann::json::array(
+        {double(win->MathmodRef->factx), double(win->MathmodRef->facty),
+         double(win->MathmodRef->factz)});
 
     // Undo/redo history of model states.
-    QJsonObject history;
+    nlohmann::json history = nlohmann::json::object();
     history["index"] = win->MathmodRef->RootObjet.IndexCurrentJsonObject;
     history["size"] = win->MathmodRef->RootObjet.PreviousJsonObject.size();
     st["undo_history"] = history;
 
     // Visible top-level windows (main window + dialogs).
-    QJsonArray windows;
+    nlohmann::json windows = nlohmann::json::array();
     const QList<QWidget *> topLevel = qApp->topLevelWidgets();
     for (QWidget *w : topLevel)
     {
         if (!w->isVisible())
             continue;
-        windows.append(w->objectName().isEmpty()
-                           ? QString(w->metaObject()->className())
-                           : w->objectName());
+        windows.push_back(w->objectName().isEmpty()
+                          ? std::string(w->metaObject()->className())
+                          : w->objectName().toStdString());
     }
     st["windows"] = windows;
 
@@ -406,35 +473,34 @@ QJsonObject UiControlServer::stateSnapshot() const
 // /action
 // ---------------------------------------------------------------------------
 
-int UiControlServer::findSliderIndex(const QString &name) const
+int UiControlServer::findSliderIndex(const std::string &name) const
 {
     const int nb = m_win->MathmodRef->IsoObjet->masterthread->Nb_Sliders;
     for (int i = 0; i < nb && i < 20; ++i)
     {
-        if (QString::fromStdString(
-                m_win->MathmodRef->IsoObjet->masterthread->SliderNames[i]) == name)
+        if (m_win->MathmodRef->IsoObjet->masterthread->SliderNames[i] == name)
             return i;
     }
     return -1;
 }
 
-QJsonObject UiControlServer::dispatchAction(const QString &action,
-                                            const QJsonObject &params)
+nlohmann::json UiControlServer::dispatchAction(const std::string &action,
+                                               const nlohmann::json &params)
 {
     DrawingOptions *win = m_win;
-    QJsonObject out;
+    nlohmann::json out = nlohmann::json::object();
 
     if (action == "select_model")
     {
-        const QString wanted = params["name"].toString();
-        if (wanted.isEmpty())
+        const std::string wanted = jstr(params, "name");
+        if (wanted.empty())
             return errJson("params.name is required");
         QComboBox *cb = win->ui.choice;
-        int idx = cb->findText(wanted);
+        int idx = cb->findText(QString::fromStdString(wanted));
         if (idx < 0)
         {
             for (int i = 0; i < cb->count(); ++i)
-                if (cb->itemText(i).compare(wanted, Qt::CaseInsensitive) == 0)
+                if (cb->itemText(i).compare(QString::fromStdString(wanted), Qt::CaseInsensitive) == 0)
                 {
                     idx = i;
                     break;
@@ -442,17 +508,17 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
         }
         if (idx < 0)
         {
-            QJsonObject e = errJson("model not found: " + wanted);
-            QJsonArray avail;
+            nlohmann::json e = errJson("model not found: " + wanted);
+            nlohmann::json avail = nlohmann::json::array();
             for (int i = 0; i < cb->count(); ++i)
-                avail.append(cb->itemText(i));
+                avail.push_back(cb->itemText(i).toStdString());
             e["models"] = avail;
             return e;
         }
         cb->setCurrentIndex(idx);
         win->on_choice_activated(cb->itemText(idx));
         out["status"] = "ok";
-        out["selected"] = cb->itemText(idx);
+        out["selected"] = cb->itemText(idx).toStdString();
         return out;
     }
 
@@ -473,20 +539,19 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
 
     if (action == "set_slider")
     {
-        const QString name = params["name"].toString();
-        if (name.isEmpty() || !params.contains("value"))
+        const std::string name = jstr(params, "name");
+        if (name.empty() || !params.contains("value"))
             return errJson("params.name and params.value are required");
-        const QJsonValue v = params["value"];
-        const int iv = v.isDouble() ? int(v.toDouble()) : v.toString().toInt();
+        int iv = 0;
+        jint(params, "value", iv);
         const int idx = findSliderIndex(name);
         if (idx < 0)
         {
-            QJsonObject e = errJson("slider not found: " + name);
-            QJsonArray names;
+            nlohmann::json e = errJson("slider not found: " + name);
+            nlohmann::json names = nlohmann::json::array();
             const int nb = win->MathmodRef->IsoObjet->masterthread->Nb_Sliders;
             for (int i = 0; i < nb && i < 20; ++i)
-                names.append(QString::fromStdString(
-                    win->MathmodRef->IsoObjet->masterthread->SliderNames[i]));
+                names.push_back(win->MathmodRef->IsoObjet->masterthread->SliderNames[i]);
             e["sliders"] = names;
             return e;
         }
@@ -501,7 +566,7 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
     {
         if (!params.contains("value"))
             return errJson("params.value is required");
-        const int iv = params["value"].toInt();
+        int iv = 0; jint(params, "value", iv);
         win->ui.TimeStepScrollBar->setValue(iv);
         out["status"] = "ok";
         out["t"] = win->ui.TimeStepScrollBar->value();
@@ -512,7 +577,7 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
     {
         if (!params.contains("value"))
             return errJson("params.value is required");
-        const int iv = params["value"].toInt();
+        int iv = 0; jint(params, "value", iv);
         win->ui.ThreadNumberScrollBar->setValue(iv);
         out["status"] = "ok";
         out["threads"] = win->ui.ThreadNumberScrollBar->value();
@@ -521,7 +586,7 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
 
     if (action == "fill_editor")
     {
-        const QString text = params["text"].toString();
+        const QString text = QString::fromStdString(jstr(params, "text"));
         if (text.isEmpty())
             return errJson("params.text is required");
         win->ui.ScriptEditor->setPlainText(text);
@@ -532,29 +597,29 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
 
     if (action == "load_file")
     {
-        const QString path = params["path"].toString();
+        const QString path = QString::fromStdString(jstr(params, "path"));
         if (path.isEmpty() || !QFile::exists(path))
             return errJson("params.path is required and the file must exist");
         if (!win->LoadCollectionFileDirect(path))
-            return errJson("failed to load collection file: " + path);
+            return errJson(("failed to load collection file: " + path).toStdString());
         out["status"] = "ok";
-        out["file"] = path;
+        out["file"] = path.toStdString();
         out["model_count"] = win->ui.choice->count() - 1; // minus "Examples" row
         return out;
     }
 
     if (action == "screenshot")
     {
-        QString path = params["path"].toString();
+        QString path = QString::fromStdString(jstr(params, "path"));
         if (path.isEmpty())
             path = QDir::tempPath() + "/mathmod_ui_screenshot.png";
         const QImage img = win->MathmodRef->Copyscreenshot();
         if (img.isNull())
             return errJson("screenshot failed (GL framebuffer unavailable)");
         if (!img.save(path, "PNG"))
-            return errJson("failed to write screenshot to: " + path);
+            return errJson(("failed to write screenshot to: " + path).toStdString());
         out["status"] = "ok";
-        out["path"] = path;
+        out["path"] = path.toStdString();
         out["width"] = img.width();
         out["height"] = img.height();
         return out;
@@ -562,7 +627,7 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
 
     if (action == "open_dialog")
     {
-        const QString which = params["which"].toString();
+        const std::string which = jstr(params, "which");
         if (which == "editor")
             win->editorwin();
         else if (which == "select_options")
@@ -627,7 +692,7 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
 
     if (action == "render_mode")
     {
-        const QString mode = params["mode"].toString().toLower();
+        const std::string mode = jlower(jstr(params, "mode"));
         if (mode == "triangles")
             win->MathmodRef->slot_triangles_clicked();
         else if (mode == "normals")
@@ -689,21 +754,22 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
 
     if (action == "select_component")
     {
-        const QString wanted = params["name"].toString();
-        const QString side = params["side"].toString().toLower(); // "" | "iso" | "param"
-        const QString modeRaw = params["mode"].toString().toLower(); // "" | "replace" | "add" | "toggle"
-        const QString mode = modeRaw.isEmpty() ? "replace" : modeRaw;
-        if (wanted.isEmpty())
+        const std::string wanted = jstr(params, "name");
+        const std::string side = jlower(jstr(params, "side")); // "" | "iso" | "param"
+        const std::string modeRaw = jlower(jstr(params, "mode")); // "" | "replace" | "add" | "toggle"
+        const std::string mode = modeRaw.empty() ? "replace" : modeRaw;
+        if (wanted.empty())
             return errJson("params.name (component name or index) is required");
         if (mode != "replace" && mode != "add" && mode != "toggle")
             return errJson("params.mode must be 'replace', 'add' or 'toggle'");
         QComboBox *isoCb = win->ui.IsoComponent;
         QComboBox *parCb = win->ui.ParamComponent;
-        auto findByText = [](QComboBox *cb, const QString &t) -> int {
-            int i = cb->findText(t);
+        auto findByText = [](QComboBox *cb, const std::string &t) -> int {
+            const QString qs = QString::fromStdString(t);
+            int i = cb->findText(qs);
             if (i < 0)
                 for (int k = 0; k < cb->count(); ++k)
-                    if (cb->itemText(k).compare(t, Qt::CaseInsensitive) == 0)
+                    if (cb->itemText(k).compare(qs, Qt::CaseInsensitive) == 0)
                     {
                         i = k;
                         break;
@@ -728,8 +794,8 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
         // 2) by numeric index
         if (idx < 0)
         {
-            bool okNum = false;
-            const int iv = wanted.toInt(&okNum);
+            int iv = 0;
+            const bool okNum = jparseInt(wanted, iv);
             if (okNum)
             {
                 if (side == "param" && iv >= 0 && iv < parCb->count())
@@ -756,17 +822,18 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
         }
         if (idx < 0)
         {
-            QJsonObject e = errJson("component not found: " + wanted);
-            QJsonArray avail;
+            nlohmann::json e = errJson("component not found: " + wanted);
+            nlohmann::json avail = nlohmann::json::array();
             for (int i = 0; i < isoCb->count(); ++i)
-                avail.append("iso:" + isoCb->itemText(i));
+                avail.push_back(("iso:" + isoCb->itemText(i)).toStdString());
             for (int i = 0; i < parCb->count(); ++i)
-                avail.append("param:" + parCb->itemText(i));
+                avail.push_back(("param:" + parCb->itemText(i)).toStdString());
             e["components"] = avail;
             return e;
         }
         const auto &ci = win->MathmodRef->LocalScene.componentsinfos;
-        const bool pariso = win->MathmodRef->RootObjet.CurrentJsonObject["ParIso"].isArray();
+        const nlohmann::json curJ = qj(win->MathmodRef->RootObjet.CurrentJsonObject);
+        const bool pariso = curJ.contains("ParIso") && curJ["ParIso"].is_array();
         const uint globalIndex = isoSide
             ? (pariso ? (uint(ci.NbComponentsType[0]) + uint(idx)) : uint(idx))
             : uint(idx);
@@ -780,12 +847,12 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
         }
         else
         {
-            win->selectCompoundWithMode(globalIndex, mode);
+            win->selectCompoundWithMode(globalIndex, QString::fromStdString(mode));
         }
         out["status"] = "ok";
         out["side"] = isoSide ? "iso" : "param";
         out["index"] = idx;
-        out["component"] = (isoSide ? isoCb : parCb)->itemText(idx);
+        out["component"] = (isoSide ? isoCb : parCb)->itemText(idx).toStdString();
         out["mode"] = mode;
         return out;
     }
@@ -803,56 +870,58 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
     {
         // A model's top-level object carries exactly one surface block
         // (ParIso models wrap theirs in a "ParIso" array and use the iso side).
-        const QJsonObject &cur = win->MathmodRef->RootObjet.CurrentJsonObject;
-        const bool parSide = cur["Param3D"].isObject() || cur["Param4D"].isObject()
-                             || cur["Param3D_C"].isObject() || cur["Param4D_C"].isObject();
+        const nlohmann::json cur = qj(win->MathmodRef->RootObjet.CurrentJsonObject);
+        const bool parSide = (cur.contains("Param3D") && cur["Param3D"].is_object())
+                          || (cur.contains("Param4D") && cur["Param4D"].is_object())
+                          || (cur.contains("Param3D_C") && cur["Param3D_C"].is_object())
+                          || (cur.contains("Param4D_C") && cur["Param4D_C"].is_object());
         if (parSide)
             win->on_ShowParComp_clicked();
         else
             win->on_ShowIsoComp_clicked();
         out["status"] = "ok";
         // Button text is "Hide" while the component is visible.
-        out["iso_button"] = win->ui.ShowIsoComp->text();
-        out["param_button"] = win->ui.ShowParComp->text();
+        out["iso_button"] = win->ui.ShowIsoComp->text().toStdString();
+        out["param_button"] = win->ui.ShowParComp->text().toStdString();
         return out;
     }
 
     if (action == "apply_slider_set")
     {
-        const QString wanted = params["name"].toString();
+        const std::string wanted = jstr(params, "name");
         QComboBox *cb = win->ui.PredefinedSets;
         int idx = -1;
-        if (!wanted.isEmpty())
+        if (!wanted.empty())
         {
-            idx = cb->findText(wanted);
+            idx = cb->findText(QString::fromStdString(wanted));
             if (idx < 0)
                 for (int i = 0; i < cb->count(); ++i)
-                    if (cb->itemText(i).compare(wanted, Qt::CaseInsensitive) == 0)
+                    if (cb->itemText(i).compare(QString::fromStdString(wanted), Qt::CaseInsensitive) == 0)
                     {
                         idx = i;
                         break;
                     }
             if (idx < 0) // maybe a 1-based set number
             {
-                bool okNum = false;
-                const int n = wanted.toInt(&okNum);
+                int n = 0;
+                const bool okNum = jparseInt(wanted, n);
                 if (okNum && n >= 1 && n < cb->count())
                     idx = n;
             }
         }
         if (idx <= 0)
         {
-            QJsonObject e = errJson("slider set not found: " + wanted +
+            nlohmann::json e = errJson("slider set not found: " + wanted +
                                     " (combo index 0 is the list header)");
-            QJsonArray avail;
+            nlohmann::json avail = nlohmann::json::array();
             for (int i = 1; i < cb->count(); ++i)
-                avail.append(cb->itemText(i));
+                avail.push_back(cb->itemText(i).toStdString());
             e["sets"] = avail;
             return e;
         }
         win->on_PredefinedSets_activated(idx);
         out["status"] = "ok";
-        out["set"] = cb->itemText(idx);
+        out["set"] = cb->itemText(idx).toStdString();
         return out;
     }
 
@@ -860,7 +929,7 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
     {
         if (!params.contains("value"))
             return errJson("params.value is required");
-        const int iv = params["value"].toInt();
+        int iv = 0; jint(params, "value", iv);
         win->ui.xyzg->setValue(iv); // triggers on_xyzg_valueChanged
         out["status"] = "ok";
         out["iso_grid"] = win->ui.xyzg->value();
@@ -874,7 +943,7 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
     {
         if (!params.contains("value"))
             return errJson("params.value is required");
-        const int iv = params["value"].toInt();
+        int iv = 0; jint(params, "value", iv);
         win->ui.linecolumn_2->setValue(iv); // sets both u and v resolution
         out["status"] = "ok";
         out["param_grid"] = win->ui.linecolumn_2->value();
@@ -896,15 +965,16 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
     {
         if (!params.contains("x") || !params.contains("y") || !params.contains("z"))
             return errJson("params.x, params.y and params.z are required");
-        const double fx = params["x"].toDouble();
-        const double fy = params["y"].toDouble();
-        const double fz = params["z"].toDouble();
+        double fx = 0.0, fy = 0.0, fz = 0.0;
+        jnum(params, "x", fx);
+        jnum(params, "y", fy);
+        jnum(params, "z", fz);
         win->ui.lineEditSx->setText(QString::number(fx));
         win->ui.lineEditSy->setText(QString::number(fy));
         win->ui.lineEditSz->setText(QString::number(fz));
         win->on_ScaleButton_clicked();
         out["status"] = "ok";
-        out["scale"] = QJsonArray({win->MathmodRef->factx,
+        out["scale"] = nlohmann::json::array({win->MathmodRef->factx,
                                     win->MathmodRef->facty,
                                     win->MathmodRef->factz});
         return out;
@@ -943,8 +1013,9 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
     {
         if (!params.contains("x") || !params.contains("y"))
             return errJson("params.x and params.y are required");
-        const double px = params["x"].toDouble();
-        const double py = params["y"].toDouble();
+        double px = 0.0, py = 0.0;
+        jnum(params, "x", px);
+        jnum(params, "y", py);
         MathMod *mm = win->MathmodRef;
         mm->panX = float(px);
         mm->panY = float(py);
@@ -958,8 +1029,8 @@ QJsonObject UiControlServer::dispatchAction(const QString &action,
         return out;
     }
 
-    QJsonObject e = errJson("unknown action: " + action);
-    e["actions"] = QJsonArray({"select_model", "run", "stop", "set_slider",
+    nlohmann::json e = errJson("unknown action: " + action);
+    e["actions"] = nlohmann::json::array({"select_model", "run", "stop", "set_slider",
                                "set_t", "set_threads", "fill_editor",
                                "load_file", "screenshot", "open_dialog",
                                "toggle_object_tree", "animate", "morph",
