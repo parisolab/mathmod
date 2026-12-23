@@ -672,6 +672,7 @@ struct CompiledSurface
     double glassIor = 1.5;
     double glassFadeDist = 1.5;
     double glassFadePower = 2.0;
+    double glassGlow = 0.0;   // per-surface inner glow; 0 = tracer default
 
     // POV-style per-surface material overrides (see Surface).
     bool hasTint = false;
@@ -680,6 +681,8 @@ struct CompiledSurface
     bool hasShininess = false;
     double shininess = 80.0;
     bool isMetal = false;
+    // Subsurface translucency weight (honey/jelly/wax); 0 = off.
+    double subsurface = 0.0;
     bool hasBumps = false;
     double bumpAmount = 0.3;
     double bumpScale = 1.0;
@@ -3226,7 +3229,9 @@ public:
                                 // nearly black).
                                 Rgba alb{0, 0, 0, 1};
                                 const Rgba lit = shadeHit(best[gIdx[k]], compiled, &alb);
-                                const double kGlow = glassGlow;
+                                const CompiledSurface& gcs = *compiled[best[gIdx[k]].surface];
+                                const double kGlow = gcs.glassGlow > 0.0 ? gcs.glassGlow
+                                                                         : glassGlow;
                                 shaded[gIdx[k]] = Rgba{c.r + kGlow * lit.r,
                                                        c.g + kGlow * lit.g,
                                                        c.b + kGlow * lit.b, 1.0};
@@ -3709,12 +3714,14 @@ public:
             cs->glassIor = s.glassIor;
             cs->glassFadeDist = s.glassFadeDist;
             cs->glassFadePower = s.glassFadePower;
+            cs->glassGlow = s.glassGlow;
             cs->hasTint = s.hasTint;
             cs->tint = s.tint;
             cs->shadingScale = s.shadingScale;
             cs->hasShininess = s.hasShininess;
             cs->shininess = s.shininess;
             cs->isMetal = s.isMetal;
+            cs->subsurface = s.subsurface;
             cs->hasBumps = s.hasBumps;
             cs->bumpAmount = s.bumpAmount;
             cs->bumpScale = s.bumpScale;
@@ -4024,6 +4031,10 @@ private:
                 }
             }
             double dR = 0, dG = 0, dB = 0, dA = 0;
+            // Subsurface transmit accumulates separately: it must survive
+            // the object's OWN shadow — light bleeding through honey/jelly
+            // passes through the very volume that casts the shadow.
+            double dSR = 0, dSG = 0, dSB = 0;
             int cnt = 0;
             for (int s = 0; s < NS; ++s)
             {
@@ -4033,18 +4044,41 @@ private:
                     continue;
                 Lv = Lv * (1.0 / ll);
                 const double ndl = N.dot(Lv);
-                if (ndl <= 0)
-                    continue;
-                // POV-Ray brilliance: sharpen the diffuse falloff.
-                const double ndlT = (L.brilliance > 0.0) ? std::pow(ndl, L.brilliance) : ndl;
+                // Subsurface translucency (honey/jelly/wax): the diffuse
+                // lobe wraps past the terminator, and light on the far
+                // side BLEEDS through the body with a squared-albedo
+                // tint — the deep amber/red glow of thick translucent
+                // material lit from behind.
+                double fd = 0.0, ft = 0.0;   // front diffuse / transmit weights
+                if (cs.subsurface > 0.0)
+                {
+                    const double w = cs.subsurface;
+                    fd = std::max(ndl, 0.0) / (1.0 + w);
+                    ft = w * std::max(-ndl, 0.0) / (1.0 + w);
+                }
+                else
+                {
+                    if (ndl <= 0)
+                        continue;
+                    // POV-Ray brilliance: sharpen the diffuse falloff.
+                    fd = (L.brilliance > 0.0) ? std::pow(ndl, L.brilliance) : ndl;
+                }
                 Vec3 H = (Lv + V).normalized();
                 // finish { phong_size }: per-surface specular exponent.
                 const double sh = cs.hasShininess ? cs.shininess : L.shininess;
                 const double ndh = std::max(N.dot(H), 0.0);
                 const double spec = (ndh > 0 && sh > 0) ? std::pow(ndh, sh) : 0.0;
-                dR += L.diffuse.r * albedo.r * ndlT + L.specular.r * sr * spec;
-                dG += L.diffuse.g * albedo.g * ndlT + L.specular.g * sg * spec;
-                dB += L.diffuse.b * albedo.b * ndlT + L.specular.b * sb * spec;
+                // Transmitted light takes an extra albedo multiplication
+                // (squared albedo): channels the body absorbs least
+                // dominate the bleed — amber honey, red jelly.
+                const double tr = albedo.r * albedo.r, tg = albedo.g * albedo.g,
+                              tb = albedo.b * albedo.b;
+                dR += L.diffuse.r * albedo.r * fd + L.specular.r * sr * spec;
+                dG += L.diffuse.g * albedo.g * fd + L.specular.g * sg * spec;
+                dB += L.diffuse.b * albedo.b * fd + L.specular.b * sb * spec;
+                dSR += L.diffuse.r * tr * ft;
+                dSG += L.diffuse.g * tg * ft;
+                dSB += L.diffuse.b * tb * ft;
                 // Alpha mirrors the shader's fragColor.a: light alphas
                 // weighted by the surface color alpha (GL then clamps).
                 dA += L.diffuse.a * albedo.a * ndl + L.specular.a * albedo.a * spec;
@@ -4059,6 +4093,17 @@ private:
                 const double occL = 0.3333 * (saturate(occV.x) + saturate(occV.y)
                                               + saturate(occV.z));
                 color.a += (1.0 - occL) * invA * dA;
+                // Transmitted light: the shadow may dim it (the light path
+                // through the body is longer than a straight shot) but
+                // never erase it — otherwise a backlit jelly/honey blob
+                // renders with a black camera-facing side.
+                if (dSR != 0.0 || dSG != 0.0 || dSB != 0.0)
+                {
+                    const double subOcc = 1.0 - occL * (1.0 - 0.85 * cs.subsurface);
+                    color.r += subOcc * invA * dSR;
+                    color.g += subOcc * invA * dSG;
+                    color.b += subOcc * invA * dSB;
+                }
             }
         }
         return color;

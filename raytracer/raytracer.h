@@ -168,6 +168,11 @@ struct Surface
     // 0 = use the tracer default (setGlassFadeDistance/Power).
     double glassFadeDist = 0.0;
     double glassFadePower = 0.0;
+    // Per-surface inner glow (0 = tracer default setGlassGlow). Honey and
+    // jelly want more than clear glass: a fraction of the lit body added
+    // to the transmission gives the waxy luminous look. Script key
+    // "Materials"[]."Glass"."Glow".
+    double glassGlow = 0.0;
 
     // --- POV-style per-surface material overrides (script "Materials") ----
     // pigment: replaces the surface's shaded albedo.
@@ -182,6 +187,14 @@ struct Surface
     // Metal: mirror reflection (Fresnel clamped) tinted by the pigment,
     // with the diffuse body suppressed by shadingScale.
     bool isMetal = false;
+    // Subsurface translucency (0..1): the hallmark of honey, jelly, wax
+    // and amber. The diffuse lobe wraps past the terminator —
+    // fd = max(N.L,0)/(1+w) — and back-facing light BLEEDS through the
+    // body with a squared-albedo tint, ft = w*max(-N.L,0)/(1+w), giving
+    // the reddish/amber glow of thick translucent material. Script key
+    // "Materials"."Subsurface" (0 = off). Shiny preset: pair with a
+    // high Phong size for the sticky/waxy surface glint.
+    double subsurface = 0.0;
     // normal { bumps amount scale }: perturbs the shading normal along the
     // gradient of a bump function (built-in turbulence, or bumpExpr with
     // variables x,y,z,t); bumpScale scales the pattern coordinates.

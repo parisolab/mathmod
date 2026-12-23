@@ -136,6 +136,39 @@ static void applyPovPreset(const QString& rawName, raytracer::Surface& s)
         metalPreset(0.80, 0.52, 0.28, 0.32, 120);
     else if (n.compare("Soft_Silver", Qt::CaseInsensitive) == 0)
         metalPreset(0.82, 0.82, 0.85, 0.30, 25);
+    // Honey/jelly/amber presets: TINTED GLASS with a waxy inner glow —
+    // the real recipe for these materials. Beer-Lambert absorption
+    // (fade colour = the pigment) gives thickness-dependent depth (thin
+    // edges glow bright, thick cores go deep) and chord-aware coloured
+    // shadows; the subsurface term adds the soft internal glow that pure
+    // glass lacks; Glow > default keeps the body luminous. Wax stays a
+    // pure diffuse-SSS material (real wax is opaque).
+    // Override the colour with an explicit "Pigment" to recolour.
+    else if (n.compare("Honey", Qt::CaseInsensitive) == 0)
+    {   s.hasTint = true; s.tint = Rgba{0.92, 0.55, 0.08, 1};
+        s.glass = true; s.glassIor = 1.47;
+        s.glassFadeDist = 0.55; s.glassFadePower = 2.0;
+        s.glassGlow = 0.35;
+        s.subsurface = 0.5;
+        s.hasShininess = true; s.shininess = 90; }
+    else if (n.compare("Jelly", Qt::CaseInsensitive) == 0)
+    {   s.hasTint = true; s.tint = Rgba{0.88, 0.08, 0.14, 1};
+        s.glass = true; s.glassIor = 1.41;   // gelatin
+        s.glassFadeDist = 0.65; s.glassFadePower = 2.0;
+        s.glassGlow = 0.4;
+        s.subsurface = 0.6;
+        s.hasShininess = true; s.shininess = 70; }
+    else if (n.compare("Amber", Qt::CaseInsensitive) == 0)
+    {   s.hasTint = true; s.tint = Rgba{0.80, 0.42, 0.08, 1};
+        s.glass = true; s.glassIor = 1.55;
+        s.glassFadeDist = 0.45; s.glassFadePower = 2.0;
+        s.glassGlow = 0.25;
+        s.subsurface = 0.35;
+        s.hasShininess = true; s.shininess = 120; }
+    else if (n.compare("Wax", Qt::CaseInsensitive) == 0)
+    {   s.hasTint = true; s.tint = Rgba{0.93, 0.87, 0.75, 1};
+        s.subsurface = 0.95;
+        s.hasShininess = true; s.shininess = 8; }
 }
 
 static void applyScriptMaterial(const QJsonObject& mat, raytracer::Surface& s)
@@ -144,6 +177,12 @@ static void applyScriptMaterial(const QJsonObject& mat, raytracer::Surface& s)
     if (mat.isEmpty())
         return;
     applyPovPreset(mat["Name"].toString(), s);
+    // Subsurface translucency weight (0..1) — explicit key, overrides
+    // any preset value.
+    const QJsonValue ssv = mat["Subsurface"];
+    if (ssv.isDouble())
+        s.subsurface = ssv.toDouble() < 0.0 ? 0.0
+                     : (ssv.toDouble() > 1.0 ? 1.0 : ssv.toDouble());
     // Explicit keys (override / extend the preset).
     const QJsonArray rgb = mat["Pigment"].toObject()["Rgb"].toArray();
     if (rgb.size() >= 3 && rgb[0].isDouble() && rgb[1].isDouble() && rgb[2].isDouble())
@@ -182,6 +221,8 @@ static void applyScriptMaterial(const QJsonObject& mat, raytracer::Surface& s)
             s.glassFadeDist = go["FadeDistance"].toDouble();
         if (go["FadePower"].isDouble() && go["FadePower"].toDouble() > 0.1)
             s.glassFadePower = go["FadePower"].toDouble();
+        if (go["Glow"].isDouble())
+            s.glassGlow = go["Glow"].toDouble();
     }
 }
 
