@@ -155,6 +155,15 @@ flag checked between rows.</p>
       POV-Ray <code>light_source</code>-style arrays — any number of lights,
       each with its own color, intensity, shininess, source type (point /
       area / directional sun) and distance attenuation.</li>
+  <li><b>Subsurface translucency</b> (<code>Materials.Subsurface</code>):
+      the diffuse lobe wraps past the terminator and back-facing light
+      bleeds through the body with a squared-albedo tint. The
+      <code>Honey</code>/<code>Jelly</code>/<code>Amber</code> presets
+      combine it with <b>tinted glass</b> (Beer-Lambert absorption, inner
+      <code>Glow</code>, coloured shadows, gelatin/honey IORs) — the full
+      recipe for see-through sticky materials; <code>Wax</code> stays pure
+      diffuse SSS (wax is opaque). Backlight to see the through-glow
+      (<code>Honey_Drop.js</code>, <code>Jelly_Cube.js</code>).</li>
 </ul>
 <h3>Lighting &amp; camera</h3>
 <ul>
@@ -335,6 +344,8 @@ Param3D_C, Param4D&hellip;).</p>
     (see <code>Red_Glass_Pyramid.js</code>). <code>"Spec": R</code> weights
     the additive white dielectric highlight (POV <code>finish{phong}</code> —
     un-tinted, independent of Fresnel and absorption; default 1, 0 disables).
+    <code>"Glow": R</code> (per-surface inner glow; 0 = the global
+    <code>RayTrace.Glass.Glow</code>) keeps waxy materials luminous.
     Tip: a zero channel in the
     fade colour (e.g. G=B=0 for ruby) removes that channel from the
     transmission entirely &mdash; any blue leak turns the glass magenta.</td></tr>
@@ -366,6 +377,7 @@ Param3D_C, Param4D&hellip;).</p>
     explicit keys: <code>Pigment.Rgb</code> (flat color),
     <code>Normal.Bumps/Scale/Expr</code> (bump-mapped normals &mdash;
     POV <code>normal{bumps}</code>, custom expression in x,y,z,t),
+    <code>Subsurface: 0..1</code> (translucency &mdash; see below),
     <code>Finish.PhongSize/Ambient/Diffuse</code>, <code>Metal</code>
     (tinted mirror body), <code>Glass</code> (per-component glass with
     Ior/FadeDistance/FadePower). Built-in presets: BumpYellow, Jade,
