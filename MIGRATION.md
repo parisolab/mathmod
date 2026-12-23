@@ -161,7 +161,20 @@ Two macOS gotchas discovered and fixed (documented in the source):
    0xAARRGGBB (memory B,G,R,A) — swap R/B while copying, or colors invert
    (sky pink, amber glass blue).
 
-The OpenGL *viewer* port (QOpenGLWidget → NSOpenGLView/Metal) is the
-following milestone — it is the large piece (meshing, shaders, interaction).
+**Phase 3 started — `mm_native` is now a script viewer.** It loads a real
+MathMod JSON script (`--script model.json`), parses it with nlohmann, builds
+Iso3D implicit surfaces and/or Param3D parametric surfaces (incl. Param3D_C
+complex mode), applies the script's `Texture.Colors` procedural channels and
+`RayTrace.Glass`, auto-frames the camera from the bounding sphere (or honors
+`RayTrace.Camera`), and renders through the fully Qt-free engine. The windowed
+mode adds **mouse-drag orbit** with **background re-rendering** (worker thread
++ mutex-protected result slot + 100 ms poll timer — no Qt, no main-thread
+blocking). Headless mode: `--render out.png`.
+
+    mm_native/mm_native --script model.json       # window + orbit
+    mm_native/mm_native --script model.json --render out.png
+
+The full interactive *mesh* viewer (QOpenGLWidget → NSOpenGLView/Metal, with
+the pariso mesher) remains the large Phase-3 milestone after this.
 
 ### 2c — this document (DONE)
