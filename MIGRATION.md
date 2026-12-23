@@ -1,0 +1,144 @@
+# MathMod Migration Guide — Qt-free engine (Phase 1 complete)
+
+**Date:** December 2027 · **Status:** Phase 1 done, verified by full app test session.
+
+## Goal
+
+Limit Qt to the GUI layer only, so the math engine (parser, ray tracer,
+geometry) can be reused in a native (AppKit/SwiftUI) or non-Qt application
+without dragging Qt along.
+
+## Current architecture
+
+| Layer | Qt status | Notes |
+|---|---|---|
+| `mathmodparser/` | ✅ zero Qt | pure C++ (was already) |
+| `raytracer/` | ✅ zero Qt | own `Vec3`, `MmImage`, `std::mutex`, `std::thread` |
+| `pariso/` (geometry engine) | ✅ zero Qt | `MmThread` threading, `std::string`, nlohmann JSON |
+| `json_parser/` | ✅ engine structs Qt-free | `jcollection` stays Qt **on purpose** (GUI-side container) |
+| GUI (`ui_modules/`, `main.cpp`) | 🟡 Qt | widgets, QOpenGLWidget viewer, GUI-internal signals |
+
+## Key replacements (Phase 1)
+
+### Threading — `MmThread` (pariso/parisoobject.h)
+
+`ParisoObject` and `WorkerThread` used to be `QThread` subclasses. They now
+inherit `MmThread`:
+
+```cpp
+void start();               // spawns std::thread running run()
+void wait();                // joins
+bool isRunning() const;     // atomic flag
+virtual void run() {}       // the work
+std::function<void()> onFinished;   // replaces QThread::finished
+```
+
+Workers also carry `std::function<void(int)> onProgress` (replaces
+`mySignal(int)`). `Iso3D`/`Par3D` carry `onError(int)` and
+`onMessage(const std::string&)` (replace `ErrorSignal`/`UpdateMessageSignal`).
+
+**GUI marshaling (main.cpp):** the engine invokes callbacks on its worker
+threads; every handler wraps the GUI call in
+`QMetaObject::invokeMethod(..., Qt::QueuedConnection)` — exactly what the
+old Qt auto-connection did. **Any new callback must do the same.**
+
+### Strings — `std::string` everywhere in the engine
+
+`QString` → `std::string`, `QStringList` → `std::vector<std::string>`.
+GUI boundaries convert with `QString::fromStdString(...)` /
+`.toStdString()`. Helper: `mmReplaceAll()` in `pariso/commun.h` (the
+`QString::replace` equivalent used by the `$X$` substitution blocks).
+
+`QElapsedTimer` → `MmElapsedTimer` (chrono-based, same `restart()`/`elapsed()`
+API, in `pariso/commun.h`).
+
+### Vectors/images — `raytracer::Vec3`, `raytracer::MmImage`
+
+- `Vec3`: public double-precision vector (members `x,y,z`, `dot/cross/
+  length/normalized/lerp`, operators). Was `QVector3D` in the API.
+- `MmImage`: `{int width, height; std::vector<unsigned> pixels;}` with
+  `0xAARRGGBB` row-major pixels — **byte-identical to
+  `QImage::Format_RGB32`**, so the GUI wraps it with one `memcpy`:
+  ```cpp
+  QImage q(img.width, img.height, QImage::Format_RGB32);
+  memcpy(q.bits(), img.pixels.data(), size_t(img.width)*img.height*4);
+  ```
+- `RTPreview` uses `std::mutex` + `MmImage`.
+
+### JSON — nlohmann/json (vendored v3.11.3 at `json_parser/nlohmann/json.hpp`)
+
+Engine JSON consumers (`json_parser` read paths, `GenOperation::loadOperation`)
+speak `nlohmann::json`. The GUI converts once at the boundary:
+
+```cpp
+// ui_modules/drawingoptions.cpp / parametersoptions.cpp
+static nlohmann::json mmToJson(const QJsonObject& o);   // object
+static nlohmann::json mmToJsonA(const QJsonArray& a);  // array
+```
+
+**Lenient accessors are mandatory** in engine JSON code: the GUI builds
+some JSON with *string-typed* numbers/bools (the Equation generator appends
+scale values as strings). Qt's `QJsonValue::toDouble()` tolerated that;
+nlohmann's `get<double>()` **throws**. Use the `jnum`/`jbool`/`jstr`
+helpers in `pariso/parisoobject.cpp` and `jgetstr` in `json_parser/*.cpp`
+for any new engine JSON reading.
+
+### Intentionally still Qt
+
+- `jcollection` (json_parser/parisodef.h): the GUI's model/texture/material
+  lists; its `QJsonArray` members feed the GUI loaders directly. Documented
+  in the header.
+- The bridge (`ui_modules/raytracerbridge.cpp`) and all widget code.
+
+## Testing checklist after engine changes
+
+1. Execute a script — progress bar moves, status text updates
+2. Scale / Thickness / Twist operations (Equation generator)
+3. Ray-trace render + progressive preview + image-textured model
+4. Examples/collection list + sliders
+
+## Phase 2 status
+
+### 2a — GUI-side JSON → nlohmann (PARTIAL, by design)
+
+Done: the **engine-feeding JSON path is fully nlohmann** —
+`json_parser` (jiso/jpar), `GenOperation::loadOperation`, and the bridge's
+**Materials/Texture parsing** (`applyScriptMaterial`, `applyPovPreset`,
+preset table). The GUI converts QJson→nlohmann once at the edge
+(`mmJson` overloads in `raytracerbridge.cpp`, `mmToJson`/`mmToJsonA` in
+`drawingoptions.cpp`/`parametersoptions.cpp`). Lenient getters
+(`mnum`/`mstr`, `jnum`/`jbool`/`jstr`, `jgetstr`) guard every read —
+mandatory, because GUI-built JSON carries string-typed numbers/bools.
+
+Not done (deliberately): the bridge's remaining **RayTrace-option parsing**
+(~180 QJson sites: Lighting/Lights, Glass, Global, Background, Camera,
+Floor, Atmosphere, AmbientOcclusion, Iridescence). This is GUI-internal
+glue — converting it shrinks Qt's footprint further but carries regression
+risk against the working app for modest gain. Trigger it as a dedicated
+pass when wanted.
+
+### 2b — native AppKit PoC (DONE)
+
+`mm_native/main.mm`: the Qt-free ray tracer rendering inside a plain AppKit
+window — **zero Qt**. Build:
+
+    clang++ -std=c++17 -fobjc-arc -O2 mm_native/main.mm \
+      raytracer/raytracer.cpp mathmodparser/mmp_parse.cc \
+      mathmodparser/mmp_vm.cc -I. -framework AppKit \
+      -framework CoreGraphics -o mm_native/mm_native
+
+    mm_native/mm_native                    # opens a window
+    mm_native/mm_native --render out.png   # headless PNG
+
+Two macOS gotchas discovered and fixed (documented in the source):
+1. `NSBitmapImageRep initWithBitmapDataPlanes:&planes` does **not** update
+   the out-parameter on recent macOS — the allocated buffer is only
+   reachable via `[rep bitmapData]`.
+2. That rep expects memory bytes **R,G,B,A**; MmImage words are
+   0xAARRGGBB (memory B,G,R,A) — swap R/B while copying, or colors invert
+   (sky pink, amber glass blue).
+
+The OpenGL *viewer* port (QOpenGLWidget → NSOpenGLView/Metal) is the
+following milestone — it is the large piece (meshing, shaders, interaction).
+
+### 2c — this document (DONE)

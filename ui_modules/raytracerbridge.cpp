@@ -25,7 +25,9 @@
 #include "../pariso/parisoobject.h"
 
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QVector3D>
+#include "../json_parser/nlohmann/json.hpp"
 #include <cmath>
 #include <cstdlib>
 #include <string>
@@ -95,11 +97,41 @@ static raytracer::MmImage qimageToMm(const QImage& im)
     return out;
 }
 
-static void applyPovPreset(const QString& rawName, raytracer::Surface& s)
+// ---- engine-JSON boundary helpers (phase 2a: the material path feeds
+// engine structs, so it speaks nlohmann; the QJson conversion happens once
+// at the GUI edge). --------------------------------------------------------
+static nlohmann::json mmJson(const QJsonObject& o)
+{
+    return nlohmann::json::parse(QJsonDocument(o).toJson(QJsonDocument::Compact));
+}
+
+static nlohmann::json mmJson(const QJsonArray& a)
+{
+    return nlohmann::json::parse(QJsonDocument(a).toJson(QJsonDocument::Compact));
+}
+
+static std::string mmTrim(const std::string& s)
+{
+    size_t a = 0, b = s.size();
+    while (a < b && std::isspace((unsigned char)s[a])) ++a;
+    while (b > a && std::isspace((unsigned char)s[b - 1])) --b;
+    return s.substr(a, b - a);
+}
+
+static bool mmIEq(const std::string& a, const char* b)
+{
+    size_t i = 0;
+    for (; a[i] && b[i]; ++i)
+        if (std::tolower((unsigned char)a[i]) != std::tolower((unsigned char)b[i]))
+            return false;
+    return a[i] == '\0' && b[i] == '\0';
+}
+
+static void applyPovPreset(const std::string& rawName, raytracer::Surface& s)
 {
     using namespace raytracer;
-    const QString n = rawName.trimmed();
-    if (n.isEmpty())
+    const std::string n = mmTrim(rawName);
+    if (n.empty())
         return;
     // Glass presets: the pigment IS the interior fade colour.
     auto glassPreset = [&s](double r, double g, double b, double fadeDist)
@@ -115,41 +147,41 @@ static void applyPovPreset(const QString& rawName, raytracer::Surface& s)
         s.hasTint = true; s.tint = Rgba{r, g, b, 1.0};
         s.shadingScale = body; s.hasShininess = true; s.shininess = shine;
     };
-    if (n.compare("BumpYellow", Qt::CaseInsensitive) == 0)
+    if (mmIEq(n, "BumpYellow"))
     {   // starter.pov: pigment Yellow + normal { bumps 0.3 scale 0.1 }
         s.hasTint = true; s.tint = Rgba{1, 1, 0, 1};
         s.hasBumps = true; s.bumpAmount = 0.3; s.bumpScale = 0.1;
         s.hasShininess = true; s.shininess = 60;
     }
-    else if (n.compare("Jade", Qt::CaseInsensitive) == 0)
+    else if (mmIEq(n, "Jade"))
     {   // Jade + finish { phong .5 phong_size 20 }
         s.hasTint = true; s.tint = Rgba{0.22, 0.55, 0.40, 1};
         s.hasShininess = true; s.shininess = 20;
     }
-    else if (n.compare("PinkAlabaster", Qt::CaseInsensitive) == 0)
+    else if (mmIEq(n, "PinkAlabaster"))
     {   s.hasTint = true; s.tint = Rgba{0.92, 0.78, 0.75, 1};
         s.hasShininess = true; s.shininess = 10; }
-    else if (n.compare("NBglass", Qt::CaseInsensitive) == 0)
+    else if (mmIEq(n, "NBglass"))
         glassPreset(0.90, 0.93, 0.97, 1.5);
-    else if (n.compare("Ruby_Glass", Qt::CaseInsensitive) == 0)
+    else if (mmIEq(n, "Ruby_Glass"))
         glassPreset(0.85, 0.05, 0.10, 1.0);
-    else if (n.compare("Yellow_Glass", Qt::CaseInsensitive) == 0)
+    else if (mmIEq(n, "Yellow_Glass"))
         glassPreset(0.95, 0.80, 0.15, 1.0);
-    else if (n.compare("Vicks_Bottle_Glass", Qt::CaseInsensitive) == 0)
+    else if (mmIEq(n, "Vicks_Bottle_Glass"))
         glassPreset(0.70, 0.90, 0.72, 1.2);
-    else if (n.compare("Silver_Metal", Qt::CaseInsensitive) == 0)
+    else if (mmIEq(n, "Silver_Metal"))
         metalPreset(0.76, 0.76, 0.76, 0.28, 200);
-    else if (n.compare("Gold_Metal", Qt::CaseInsensitive) == 0)
+    else if (mmIEq(n, "Gold_Metal"))
         metalPreset(1.00, 0.78, 0.30, 0.32, 150);
-    else if (n.compare("Copper_Metal", Qt::CaseInsensitive) == 0)
+    else if (mmIEq(n, "Copper_Metal"))
         metalPreset(0.92, 0.52, 0.30, 0.32, 150);
-    else if (n.compare("Polished_Chrome", Qt::CaseInsensitive) == 0)
+    else if (mmIEq(n, "Polished_Chrome"))
         metalPreset(0.90, 0.90, 0.92, 0.22, 300);
-    else if (n.compare("New_Brass", Qt::CaseInsensitive) == 0)
+    else if (mmIEq(n, "New_Brass"))
         metalPreset(0.88, 0.70, 0.30, 0.32, 150);
-    else if (n.compare("Bright_Bronze", Qt::CaseInsensitive) == 0)
+    else if (mmIEq(n, "Bright_Bronze"))
         metalPreset(0.80, 0.52, 0.28, 0.32, 120);
-    else if (n.compare("Soft_Silver", Qt::CaseInsensitive) == 0)
+    else if (mmIEq(n, "Soft_Silver"))
         metalPreset(0.82, 0.82, 0.85, 0.30, 25);
     // Honey/jelly/amber presets: TINTED GLASS with a waxy inner glow —
     // the real recipe for these materials. Beer-Lambert absorption
@@ -159,85 +191,117 @@ static void applyPovPreset(const QString& rawName, raytracer::Surface& s)
     // glass lacks; Glow > default keeps the body luminous. Wax stays a
     // pure diffuse-SSS material (real wax is opaque).
     // Override the colour with an explicit "Pigment" to recolour.
-    else if (n.compare("Honey", Qt::CaseInsensitive) == 0)
+    else if (mmIEq(n, "Honey"))
     {   s.hasTint = true; s.tint = Rgba{0.92, 0.55, 0.08, 1};
         s.glass = true; s.glassIor = 1.47;
         s.glassFadeDist = 0.55; s.glassFadePower = 2.0;
         s.glassGlow = 0.35;
         s.subsurface = 0.5;
         s.hasShininess = true; s.shininess = 90; }
-    else if (n.compare("Jelly", Qt::CaseInsensitive) == 0)
+    else if (mmIEq(n, "Jelly"))
     {   s.hasTint = true; s.tint = Rgba{0.88, 0.08, 0.14, 1};
         s.glass = true; s.glassIor = 1.41;   // gelatin
         s.glassFadeDist = 0.65; s.glassFadePower = 2.0;
         s.glassGlow = 0.4;
         s.subsurface = 0.6;
         s.hasShininess = true; s.shininess = 70; }
-    else if (n.compare("Amber", Qt::CaseInsensitive) == 0)
+    else if (mmIEq(n, "Amber"))
     {   s.hasTint = true; s.tint = Rgba{0.80, 0.42, 0.08, 1};
         s.glass = true; s.glassIor = 1.55;
         s.glassFadeDist = 0.45; s.glassFadePower = 2.0;
         s.glassGlow = 0.25;
         s.subsurface = 0.35;
         s.hasShininess = true; s.shininess = 120; }
-    else if (n.compare("Wax", Qt::CaseInsensitive) == 0)
+    else if (mmIEq(n, "Wax"))
     {   s.hasTint = true; s.tint = Rgba{0.93, 0.87, 0.75, 1};
         s.subsurface = 0.95;
         s.hasShininess = true; s.shininess = 8; }
 }
 
-static void applyScriptMaterial(const QJsonObject& mat, raytracer::Surface& s)
+// Lenient nlohmann getters (the GUI's material JSON may carry numeric
+// strings — see MIGRATION.md: nlohmann's get<T>() throws on a type
+// mismatch, so every read is guarded).
+namespace {
+bool mnum(const nlohmann::json& j, const char* k, double& out)
+{
+    return j.is_object() && j.contains(k) && j[k].is_number()
+           && (out = j[k].get<double>(), true);
+}
+std::string mstr(const nlohmann::json& j, const char* k)
+{
+    return (j.is_object() && j.contains(k) && j[k].is_string())
+           ? j[k].get<std::string>() : std::string();
+}
+} // namespace
+
+static void applyScriptMaterial(const nlohmann::json& mat, raytracer::Surface& s)
 {
     using namespace raytracer;
-    if (mat.isEmpty())
+    if (!mat.is_object() || mat.empty())
         return;
-    applyPovPreset(mat["Name"].toString(), s);
+    applyPovPreset(mstr(mat, "Name"), s);
     // Subsurface translucency weight (0..1) — explicit key, overrides
     // any preset value.
-    const QJsonValue ssv = mat["Subsurface"];
-    if (ssv.isDouble())
-        s.subsurface = ssv.toDouble() < 0.0 ? 0.0
-                     : (ssv.toDouble() > 1.0 ? 1.0 : ssv.toDouble());
-    // Explicit keys (override / extend the preset).
-    const QJsonArray rgb = mat["Pigment"].toObject()["Rgb"].toArray();
-    if (rgb.size() >= 3 && rgb[0].isDouble() && rgb[1].isDouble() && rgb[2].isDouble())
-    {   s.hasTint = true;
-        s.tint = Rgba{rgb[0].toDouble(), rgb[1].toDouble(), rgb[2].toDouble(), 1.0}; }
-    const QJsonObject nor = mat["Normal"].toObject();
-    if (nor["Bumps"].isDouble())
-    {   s.hasBumps = true; s.bumpAmount = nor["Bumps"].toDouble(); }
-    if (nor["Scale"].isDouble() && nor["Scale"].toDouble() > 0.0)
-        s.bumpScale = nor["Scale"].toDouble();
-    if (nor["Expr"].isString() && !nor["Expr"].toString().trimmed().isEmpty())
-        s.bumpExpr = nor["Expr"].toString().trimmed().toStdString();
-    const QJsonObject fin = mat["Finish"].toObject();
-    if (fin["PhongSize"].isDouble() && fin["PhongSize"].toDouble() > 0.0)
-    {   s.hasShininess = true; s.shininess = fin["PhongSize"].toDouble(); }
-    if (fin.contains("Ambient") || fin.contains("Diffuse"))
     {
-        const double a = fin["Ambient"].toDouble(0.0);
-        const double d = fin["Diffuse"].toDouble(0.0);
-        const double sc = 0.5 * (a + d);
-        if (sc > 0.0 || fin.contains("Diffuse"))
-            s.shadingScale = qBound(0.0, sc, 4.0);
+        double v;
+        if (mnum(mat, "Subsurface", v))
+            s.subsurface = v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
     }
-    if (mat["Metal"].isBool())
-        s.isMetal = mat["Metal"].toBool();
-    const QJsonValue gjv = mat["Glass"];
-    if (gjv.isBool() && gjv.toBool())
+    // Explicit keys (override / extend the preset).
+    if (mat.contains("Pigment") && mat["Pigment"].is_object()
+        && mat["Pigment"].contains("Rgb") && mat["Pigment"]["Rgb"].is_array()
+        && mat["Pigment"]["Rgb"].size() >= 3
+        && mat["Pigment"]["Rgb"][0].is_number()
+        && mat["Pigment"]["Rgb"][1].is_number()
+        && mat["Pigment"]["Rgb"][2].is_number())
+    {   s.hasTint = true;
+        s.tint = Rgba{mat["Pigment"]["Rgb"][0].get<double>(),
+                      mat["Pigment"]["Rgb"][1].get<double>(),
+                      mat["Pigment"]["Rgb"][2].get<double>(), 1.0}; }
+    const nlohmann::json nor = mat.contains("Normal") ? mat["Normal"] : nlohmann::json::object();
+    {
+        double v;
+        if (mnum(nor, "Bumps", v))
+        {   s.hasBumps = true; s.bumpAmount = v; }
+        if (mnum(nor, "Scale", v) && v > 0.0)
+            s.bumpScale = v;
+        const std::string ex = mmTrim(mstr(nor, "Expr"));
+        if (!ex.empty())
+            s.bumpExpr = ex;
+    }
+    const nlohmann::json fin = mat.contains("Finish") ? mat["Finish"] : nlohmann::json::object();
+    {
+        double v;
+        if (mnum(fin, "PhongSize", v) && v > 0.0)
+        {   s.hasShininess = true; s.shininess = v; }
+        double a = 0.0, d = 0.0;
+        const bool hasA = mnum(fin, "Ambient", a);
+        const bool hasD = mnum(fin, "Diffuse", d);
+        if (hasA || hasD)
+        {
+            const double sc = 0.5 * (a + d);
+            if (sc > 0.0 || hasD)
+                s.shadingScale = sc < 0.0 ? 0.0 : (sc > 4.0 ? 4.0 : sc);
+        }
+    }
+    if (mat.contains("Metal") && mat["Metal"].is_boolean())
+        s.isMetal = mat["Metal"].get<bool>();
+    const nlohmann::json gjv = mat.contains("Glass") ? mat["Glass"] : nlohmann::json();
+    if (gjv.is_boolean() && gjv.get<bool>())
         s.glass = true;
-    const QJsonObject go = mat["Glass"].toObject();
-    if (!go.isEmpty())
+    const nlohmann::json go = gjv.is_object() ? gjv : nlohmann::json::object();
+    if (!go.empty())
     {
         s.glass = true;
-        if (go["Ior"].isDouble() && go["Ior"].toDouble() > 1.0)
-            s.glassIor = go["Ior"].toDouble();
-        if (go["FadeDistance"].isDouble() && go["FadeDistance"].toDouble() > 0.0)
-            s.glassFadeDist = go["FadeDistance"].toDouble();
-        if (go["FadePower"].isDouble() && go["FadePower"].toDouble() > 0.1)
-            s.glassFadePower = go["FadePower"].toDouble();
-        if (go["Glow"].isDouble())
-            s.glassGlow = go["Glow"].toDouble();
+        double v;
+        if (mnum(go, "Ior", v) && v > 1.0)
+            s.glassIor = v;
+        if (mnum(go, "FadeDistance", v) && v > 0.0)
+            s.glassFadeDist = v;
+        if (mnum(go, "FadePower", v) && v > 0.1)
+            s.glassFadePower = v;
+        if (mnum(go, "Glow", v))
+            s.glassGlow = v;
     }
 }
 
@@ -486,7 +550,10 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
     // Script "Materials" array: POV-style per-component materials
     // (textures.inc-style presets by Name, or explicit Pigment/Normal/
     // Finish/Metal/Glass keys). Index-aligned with the model components.
-    const QJsonArray scriptMaterials = modelJson["Materials"].toArray();
+    // Converted to nlohmann once at the GUI edge (phase 2a).
+    const nlohmann::json scriptMaterials =
+        modelJson.contains("Materials") ? mmJson(modelJson["Materials"].toArray())
+                                        : nlohmann::json::array();
     // Script-driven multi-light rig ("Lighting"."Lights") — parsed here,
     // installed once the bounding volume gives center/radius for default
     // positions. bool = position defaulted (filled at install time).
@@ -985,8 +1052,8 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             }
             if (rtGlass) { s.glass = true; s.glassIor = rtGlassIor;
                            s.glassFadeDist = rtGlassFadeD; s.glassFadePower = rtGlassFadeP; }
-            if (int(i) < scriptMaterials.size())
-                applyScriptMaterial(scriptMaterials[int(i)].toObject(), s);
+            if (int(i) < (int)scriptMaterials.size())
+                applyScriptMaterial(scriptMaterials[int(i)], s);
             rt.addSurface(s);
             ++surfaceCount;
         }
@@ -1017,8 +1084,8 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                                           | (viewer->LocalScene.cndoptions[1] ? 2 : 0));
             if (rtGlass) { s.glass = true; s.glassIor = rtGlassIor;
                            s.glassFadeDist = rtGlassFadeD; s.glassFadePower = rtGlassFadeP; }
-            if (int(i) < scriptMaterials.size())
-                applyScriptMaterial(scriptMaterials[int(i)].toObject(), s);
+            if (int(i) < (int)scriptMaterials.size())
+                applyScriptMaterial(scriptMaterials[int(i)], s);
             rt.addSurface(s);
             ++surfaceCount;
         }
