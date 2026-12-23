@@ -290,8 +290,8 @@ QJsonObject UiControlServer::stateSnapshot() const
     st["parameters"] = parameters;
 
     st["message"] = win->MathmodRef->infoText();
-    st["iso_message"] = win->MathmodRef->IsoObjet->message;
-    st["par_message"] = win->MathmodRef->ParObjet->message;
+    st["iso_message"] = QString::fromStdString(win->MathmodRef->IsoObjet->message);
+    st["par_message"] = QString::fromStdString(win->MathmodRef->ParObjet->message);
     st["computing_iso"] = win->MathmodRef->IsoObjet->isRunning();
     st["computing_par"] = win->MathmodRef->ParObjet->isRunning();
     st["progress"] = win->ui.progressBar->value();

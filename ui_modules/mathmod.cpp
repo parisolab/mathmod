@@ -1065,19 +1065,19 @@ else
 
    if(LocalScene.typedrawing == 1)
    {
-       IsoObjet->message = labelinfos + IsoObjet->message;
+       IsoObjet->message = (labelinfos + QString::fromStdString(IsoObjet->message)).toStdString();
        IsoObjet->emitUpdateMessageSignal();
        IsoObjet->message = "";
    }
    else if(LocalScene.typedrawing == -1)
         {
-           ParObjet->message = labelinfos + ParObjet->message;
+           ParObjet->message = (labelinfos + QString::fromStdString(ParObjet->message)).toStdString();
            ParObjet->emitUpdateMessageSignal();
            ParObjet->message = "";
         }
        else
        {
-           IsoObjet->message = labelinfos + " ISO:" + IsoObjet->message + " PAR:" + ParObjet->message;
+           IsoObjet->message = (labelinfos + " ISO:" + QString::fromStdString(IsoObjet->message) + " PAR:" + QString::fromStdString(ParObjet->message)).toStdString();
            IsoObjet->emitUpdateMessageSignal();
            IsoObjet->message = "";
            ParObjet->message = "";
@@ -2436,8 +2436,8 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
         && BoxMaxX < 1e8f && BoxMaxY < 1e8f && BoxMaxZ < 1e8f;
     if (!mathmodbridge::buildScene(modelJson, IsoObjet, ParObjet, *rt, error,
                                    haveMeshBounds,
-                                   QVector3D(float(BoxMinX), float(BoxMinY), float(BoxMinZ)),
-                                   QVector3D(float(BoxMaxX), float(BoxMaxY), float(BoxMaxZ)),
+                                   raytracer::Vec3(double(BoxMinX), double(BoxMinY), double(BoxMinZ)),
+                                   raytracer::Vec3(double(BoxMaxX), double(BoxMaxY), double(BoxMaxZ)),
                                    this))
     {
         delete rt;
@@ -2518,9 +2518,12 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
             // Viewer's screen-up in model space (inverse of the viewer
             // rotation — the same mapping the RT camera uses below).
             const QQuaternion invRot = rotation.conjugated();
-            QVector3D up = invRot.rotatedVector(QVector3D(0.0f, 1.0f, 0.0f));
-            if (up.length() < 1e-6) up = QVector3D(0.0f, 0.0f, 1.0f);
-            up.normalize();
+            raytracer::Vec3 up;
+            {
+                const QVector3D v = invRot.rotatedVector(QVector3D(0.0f, 1.0f, 0.0f));
+                raytracer::Vec3 tmp(v.x(), v.y(), v.z());
+                up = tmp.length() < 1e-6 ? raytracer::Vec3(0.0, 0.0, 1.0) : tmp.normalized();
+            }
             // When the script pins a camera ("RayTrace"."Camera"), its Up
             // frame defines the floor plane — the viewer rotation is
             // irrelevant to a pinned composition, and mixing the two
@@ -2535,38 +2538,38 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
                 if (ok3c(pp) && ok3c(pt))
                 {
                     const QJsonArray pu = pcm["Up"].toArray();
-                    up = ok3c(pu) ? QVector3D(float(pu[0].toDouble()), float(pu[1].toDouble()),
-                                              float(pu[2].toDouble()))
-                                  : QVector3D(0.0f, 0.0f, 1.0f);
-                    if (up.length() < 1e-6) up = QVector3D(0.0f, 0.0f, 1.0f);
-                    up.normalize();
+                    up = ok3c(pu) ? raytracer::Vec3(pu[0].toDouble(), pu[1].toDouble(),
+                                                    pu[2].toDouble())
+                                  : raytracer::Vec3(0.0, 0.0, 1.0);
+                    if (up.length() < 1e-6) up = raytracer::Vec3(0.0, 0.0, 1.0);
+                    else up = up.normalized();
                 }
             }
 
-            const QVector3D cen(float((BoxMinX + BoxMaxX) / 2),
-                                float((BoxMinY + BoxMaxY) / 2),
-                                float((BoxMinZ + BoxMaxZ) / 2));
+            const raytracer::Vec3 cen(double((BoxMinX + BoxMaxX) / 2),
+                                      double((BoxMinY + BoxMaxY) / 2),
+                                      double((BoxMinZ + BoxMaxZ) / 2));
             // HALF extent of the model box projected on the floor normal
             // (half of each axis extent, summed by absolute value), then a
             // small margin so the plane sits just under the model.
-            const double halfUp = 0.5 * (std::fabs(ex * up.x()) + std::fabs(ey * up.y()) + std::fabs(ez * up.z()));
+            const double halfUp = 0.5 * (std::fabs(ex * up.x) + std::fabs(ey * up.y) + std::fabs(ez * up.z));
             const double margin = qMax(0.02 * halfUp, 0.005 * E);
-            const QVector3D org = cen - up * float(halfUp + margin);
+            const raytracer::Vec3 org = cen - up * (halfUp + margin);
 
             // Two orthonormal in-plane axes for the checker grid.
-            const QVector3D ref = std::fabs(up.z()) < 0.9
-                                ? QVector3D(0.0f, 0.0f, 1.0f) : QVector3D(1.0f, 0.0f, 0.0f);
-            const QVector3D axT = QVector3D::crossProduct(up, ref).normalized();
-            const QVector3D axB = QVector3D::crossProduct(up, axT).normalized();
+            const raytracer::Vec3 ref = std::fabs(up.z) < 0.9
+                                ? raytracer::Vec3(0.0, 0.0, 1.0) : raytracer::Vec3(1.0, 0.0, 0.0);
+            const raytracer::Vec3 axT = up.cross(ref).normalized();
+            const raytracer::Vec3 axB = up.cross(axT).normalized();
             const double cell = E / double(floorCells);
 
             raytracer::Surface floor;
             floor.kind = raytracer::Surface::Implicit;
             // Signed distance to the tilted plane: (p - org) . up.
             floor.implicitExpr =
-                ("((x-(" + QString::number(double(org.x()), 'f', 6) + "))*(" + QString::number(double(up.x()), 'f', 6)
-               + ")+(y-("  + QString::number(double(org.y()), 'f', 6) + "))*(" + QString::number(double(up.y()), 'f', 6)
-               + ")+(z-("  + QString::number(double(org.z()), 'f', 6) + "))*(" + QString::number(double(up.z()), 'f', 6) + "))").toStdString();
+                ("((x-(" + QString::number(org.x, 'f', 6) + "))*(" + QString::number(up.x, 'f', 6)
+               + ")+(y-("  + QString::number(org.y, 'f', 6) + "))*(" + QString::number(up.y, 'f', 6)
+               + ")+(z-("  + QString::number(org.z, 'f', 6) + "))*(" + QString::number(up.z, 'f', 6) + "))").toStdString();
             floor.hasBound = true;
             floor.boundCenter = org;
             floor.boundRadius = float(8.5 * E);
@@ -2577,11 +2580,11 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
             // "%2" placeholder (all instances of the lowest marker) — which
             // destroyed the operator and made the texture fail to parse.
             const QString cellS = QString::number(cell, 'f', 6);
-            auto proj = [&](const QVector3D& a)
+            auto proj = [&](const raytracer::Vec3& a)
             {
-                return "((x-(" + QString::number(double(org.x()), 'f', 6) + "))*(" + QString::number(double(a.x()), 'f', 6)
-                     + ")+(y-("  + QString::number(double(org.y()), 'f', 6) + "))*(" + QString::number(double(a.y()), 'f', 6)
-                     + ")+(z-("  + QString::number(double(org.z()), 'f', 6) + "))*(" + QString::number(double(a.z()), 'f', 6) + "))";
+                return "((x-(" + QString::number(org.x, 'f', 6) + "))*(" + QString::number(a.x, 'f', 6)
+                     + ")+(y-("  + QString::number(org.y, 'f', 6) + "))*(" + QString::number(a.y, 'f', 6)
+                     + ")+(z-("  + QString::number(org.z, 'f', 6) + "))*(" + QString::number(a.z, 'f', 6) + "))";
             };
             std::string chan;
             if (floorPattern == "hex")
@@ -2651,9 +2654,12 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
         const QVector3D up = inv.rotatedVector(QVector3D(0.0f, 1.0f, 0.0f));
         const float s = float(hauteur_fenetre / difMaximum);
         raytracer::Camera cam;
-        cam.position = posNorm / s - QVector3D(float(decalage_xo), float(decalage_yo), float(decalage_zo));
-        cam.target = cam.position + dir;   // any point along the viewing direction
-        cam.up = up;
+        const QVector3D eyePos = posNorm / s
+                                - QVector3D(float(decalage_xo), float(decalage_yo), float(decalage_zo));
+        cam.position = raytracer::Vec3(eyePos.x(), eyePos.y(), eyePos.z());
+        const raytracer::Vec3 camDir(dir.x(), dir.y(), dir.z());
+        cam.target = cam.position + camDir;   // any point along the viewing direction
+        cam.up = raytracer::Vec3(up.x(), up.y(), up.z());
         cam.fovDegrees = 60.0;             // same vertical FOV as the viewer
         rt->setCamera(cam);
 
@@ -2672,14 +2678,14 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
             if (ok3(pos) && ok3(tgt))
             {
                 raytracer::Camera sc2;
-                sc2.position = QVector3D(float(pos[0].toDouble()), float(pos[1].toDouble()),
-                                          float(pos[2].toDouble()));
-                sc2.target   = QVector3D(float(tgt[0].toDouble()), float(tgt[1].toDouble()),
-                                         float(tgt[2].toDouble()));
+                sc2.position = raytracer::Vec3(pos[0].toDouble(), pos[1].toDouble(),
+                                               pos[2].toDouble());
+                sc2.target   = raytracer::Vec3(tgt[0].toDouble(), tgt[1].toDouble(),
+                                               tgt[2].toDouble());
                 const QJsonArray upv = sc["Up"].toArray();
-                sc2.up = ok3(upv) ? QVector3D(float(upv[0].toDouble()), float(upv[1].toDouble()),
-                                              float(upv[2].toDouble()))
-                                  : QVector3D(0.0f, 0.0f, 1.0f);
+                sc2.up = ok3(upv) ? raytracer::Vec3(upv[0].toDouble(), upv[1].toDouble(),
+                                                    upv[2].toDouble())
+                                  : raytracer::Vec3(0.0, 0.0, 1.0);
                 sc2.fovDegrees = sc["FOV"].toDouble(60.0);
                 rt->setCamera(sc2);
             }
@@ -2709,13 +2715,16 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
             // Directional headlight (the viewer's default): the ray tracer
             // has no distance falloff, so a point light far behind the eye
             // along the viewing axis reproduces it.
-            light.position = cam.position - dir * 1000.0f;
+            light.position = cam.position - camDir * 1000.0;
         }
         else
         {
             // Point light given in eye space: world = R^-1 (q - pan).
-            light.position = inv.rotatedVector(
-                QVector3D(lightPosition[0], lightPosition[1], lightPosition[2]) - pan);
+            {
+                const QVector3D wp = inv.rotatedVector(
+                    QVector3D(lightPosition[0], lightPosition[1], lightPosition[2]) - pan);
+                light.position = raytracer::Vec3(wp.x(), wp.y(), wp.z());
+            }
         }
         // "RayTrace"."Lighting"."AreaRadius" widens the (viewer-driven)
         // light into an area light — applied here because setLight replaces
@@ -2782,11 +2791,14 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
         if (v != pvLast)
         {
             pvLast = v;
-            QImage snap;
-            { QMutexLocker lk(&preview->mutex); snap = preview->img.copy(); }
+            raytracer::MmImage snap;
+            { std::lock_guard<std::mutex> lk(preview->mutex); snap = preview->img; }
             if (!snap.isNull())
             {
-                QPixmap pm = QPixmap::fromImage(snap).scaled(
+                QImage qim(snap.width, snap.height, QImage::Format_RGB32);
+                std::memcpy(qim.bits(), snap.pixels.data(),
+                            std::size_t(snap.width) * std::size_t(snap.height) * 4u);
+                QPixmap pm = QPixmap::fromImage(qim).scaled(
                     QSize(760, 560), Qt::KeepAspectRatio, Qt::SmoothTransformation);
                 pvLabel->setPixmap(pm);
             }
@@ -2816,7 +2828,14 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
     {
         QElapsedTimer timer;
         timer.start();
-        QImage image = rt->render(renderWidth, renderHeight);
+        raytracer::MmImage mm = rt->render(renderWidth, renderHeight);
+        QImage image;
+        if (!mm.isNull())
+        {
+            image = QImage(mm.width, mm.height, QImage::Format_RGB32);
+            std::memcpy(image.bits(), mm.pixels.data(),
+                        std::size_t(mm.width) * std::size_t(mm.height) * 4u);
+        }
         const double elapsedSec = double(timer.elapsed()) / 1000.0;
         const unsigned threads = rt->threadCount();
         delete rt;
@@ -4854,7 +4873,7 @@ void MathMod::ParametricSurfaceProcess(int type)
         // stale flag from a previous model cannot upload the new (unfitted)
         // mesh early.
         m_fitPendingUpload = false;
-        ParObjet->start(QThread::LowPriority);
+        ParObjet->start();
     }
 }
 
@@ -4878,7 +4897,7 @@ void MathMod::ParisoObjectProcess()
         // stale flag from a previous model cannot upload the new (unfitted)
         // mesh early.
         m_fitPendingUpload = false;
-        ParObjet->start(QThread::LowPriority);
+        ParObjet->start();
         ParObjet->wait();
     }
     if (!IsoObjet->isRunning())
@@ -4887,7 +4906,7 @@ void MathMod::ParisoObjectProcess()
         if (result == -1)
             return;
         IsoObjet->localScene = &(LocalScene);
-        IsoObjet->start(QThread::LowPriority);
+        IsoObjet->start();
     }
 }
 
@@ -4917,7 +4936,7 @@ void MathMod::ProcessNewIsoSurface()
         // stale flag from a previous model cannot upload the new (unfitted)
         // mesh early.
         m_fitPendingUpload = false;
-        IsoObjet->start(QThread::LowPriority);
+        IsoObjet->start();
     }
 }
 
@@ -4975,7 +4994,7 @@ void MathMod::TorsionIsoSurface()
         TorsionIso();
         LocalScene.typedrawing = 1;
         IsoObjet->localScene = &(LocalScene);
-        IsoObjet->start(QThread::LowPriority);
+        IsoObjet->start();
     }
 }
 
@@ -4997,7 +5016,7 @@ void MathMod::AddThicknessToIsoSurface()
         ThickIso();
         LocalScene.typedrawing = 1;
         IsoObjet->localScene = &(LocalScene);
-        IsoObjet->start(QThread::LowPriority);
+        IsoObjet->start();
     }
 }
 
@@ -5019,7 +5038,7 @@ void MathMod::ScaleIsoSurface()
         ScaleIso();
         LocalScene.typedrawing = 1;
         IsoObjet->localScene = &(LocalScene);
-        IsoObjet->start(QThread::LowPriority);
+        IsoObjet->start();
     }
 }
 

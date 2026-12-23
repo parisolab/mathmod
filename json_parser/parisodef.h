@@ -23,6 +23,9 @@
 #include <string>
 #include <vector>
 
+#include <QJsonArray>
+#include <QList>
+
 #include "jiso.h"
 #include "jpar.h"
 
@@ -40,6 +43,10 @@ public:
     int index;
 };
 
+// GUI-side collection (the model/texture/pigment/material lists managed by
+// the script editor). The jcollection struct itself is Qt-typed ON PURPOSE:
+// its QJsonArray members feed the GUI's texture/material loaders directly.
+// The engine-facing structs above (jiso/jpar/jpariso) are Qt-free.
 class jcollection
 {
 public:

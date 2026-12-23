@@ -36,15 +36,17 @@ void Iso3D::run()
 }
 void IsoWorkerThread::emitMySignal()
 {
-    emit mySignal(signalVal);
+    // Progress hook: replaces the former mySignal(int) Qt signal (the
+    // GUI registers the callback and marshals to its own thread).
+    if (onProgress) onProgress(signalVal);
 }
 void Iso3D::emitErrorSignal()
 {
-    emit ErrorSignal(int(messageerror));
+    if (onError) onError(int(messageerror));
 }
 void Iso3D::emitUpdateMessageSignal()
 {
-    emit UpdateMessageSignal(message);
+    if (onMessage) onMessage(message);
 }
 void Iso3D::BuildIso()
 {
@@ -257,23 +259,23 @@ ErrorMessage  Iso3D::ScaleIso()
     // masterthread parsing
     for(uint i=0; i<masterthread->componentsNumber; i++)
     {
-        QString Vx = QString::fromStdString(Isoxyz.Vx);
-        Vx.replace("$X$",QString::fromStdString(IsoSc.ScalX));
-        Vx.replace("$Y$",QString::fromStdString(IsoSc.ScalY));
-        Vx.replace("$Z$",QString::fromStdString(IsoSc.ScalZ));
-        Vx.replace("$","");
-        QString Vy = QString::fromStdString(Isoxyz.Vy);
-        Vy.replace("$X$",QString::fromStdString(IsoSc.ScalX));
-        Vy.replace("$Y$",QString::fromStdString(IsoSc.ScalY));
-        Vy.replace("$Z$",QString::fromStdString(IsoSc.ScalZ));
-        Vy.replace("$","");
-        QString Vz = QString::fromStdString(Isoxyz.Vz);
-        Vz.replace("$X$",QString::fromStdString(IsoSc.ScalX));
-        Vz.replace("$Y$",QString::fromStdString(IsoSc.ScalY));
-        Vz.replace("$Z$",QString::fromStdString(IsoSc.ScalZ));
-        Vz.replace("$","");
+        std::string Vx = Isoxyz.Vx;
+        mmReplaceAll(Vx, "$X$", IsoSc.ScalX);
+        mmReplaceAll(Vx, "$Y$", IsoSc.ScalY);
+        mmReplaceAll(Vx, "$Z$", IsoSc.ScalZ);
+        mmReplaceAll(Vx, "$", "");
+        std::string Vy = Isoxyz.Vy;
+        mmReplaceAll(Vy, "$X$", IsoSc.ScalX);
+        mmReplaceAll(Vy, "$Y$", IsoSc.ScalY);
+        mmReplaceAll(Vy, "$Z$", IsoSc.ScalZ);
+        mmReplaceAll(Vy, "$", "");
+        std::string Vz = Isoxyz.Vz;
+        mmReplaceAll(Vz, "$X$", IsoSc.ScalX);
+        mmReplaceAll(Vz, "$Y$", IsoSc.ScalY);
+        mmReplaceAll(Vz, "$Z$", IsoSc.ScalZ);
+        mmReplaceAll(Vz, "$", "");
         std::string str;
-        str = ("FFFxyz"+QString::number(i)+"("+Vx+","+Vy+","+Vz+",t,i_indx,j_indx,k_indx,max_ijk)").toStdString() ;
+        str = "FFFxyz" + std::to_string(i) + "(" + Vx + "," + Vy + "," + Vz + ",t,i_indx,j_indx,k_indx,max_ijk)";
         const char* p = str.c_str();
         if ((masterthread->stdError.iErrorIndex = masterthread->implicitMPParser[i].Parse(p,"x,y,z,t,i_indx,j_indx,k_indx,max_ijk")) >= 0)
         {
@@ -286,23 +288,23 @@ ErrorMessage  Iso3D::ScaleIso()
     {
         for(uint index=0; index< masterthread->componentsNumber; index++)
         {
-            QString Vx = QString::fromStdString(Isoxyz.Vx);
-            Vx.replace("$X$",QString::fromStdString(IsoSc.ScalX));
-            Vx.replace("$Y$",QString::fromStdString(IsoSc.ScalY));
-            Vx.replace("$Z$",QString::fromStdString(IsoSc.ScalZ));
-            Vx.replace("$","");
-            QString Vy = QString::fromStdString(Isoxyz.Vy);
-            Vy.replace("$X$",QString::fromStdString(IsoSc.ScalX));
-            Vy.replace("$Y$",QString::fromStdString(IsoSc.ScalY));
-            Vy.replace("$Z$",QString::fromStdString(IsoSc.ScalZ));
-            Vy.replace("$","");
-            QString Vz = QString::fromStdString(Isoxyz.Vz);
-            Vz.replace("$X$",QString::fromStdString(IsoSc.ScalX));
-            Vz.replace("$Y$",QString::fromStdString(IsoSc.ScalY));
-            Vz.replace("$Z$",QString::fromStdString(IsoSc.ScalZ));
-            Vz.replace("$","");
+            std::string Vx = Isoxyz.Vx;
+            mmReplaceAll(Vx, "$X$", IsoSc.ScalX);
+            mmReplaceAll(Vx, "$Y$", IsoSc.ScalY);
+            mmReplaceAll(Vx, "$Z$", IsoSc.ScalZ);
+            mmReplaceAll(Vx, "$", "");
+            std::string Vy = Isoxyz.Vy;
+            mmReplaceAll(Vy, "$X$", IsoSc.ScalX);
+            mmReplaceAll(Vy, "$Y$", IsoSc.ScalY);
+            mmReplaceAll(Vy, "$Z$", IsoSc.ScalZ);
+            mmReplaceAll(Vy, "$", "");
+            std::string Vz = Isoxyz.Vz;
+            mmReplaceAll(Vz, "$X$", IsoSc.ScalX);
+            mmReplaceAll(Vz, "$Y$", IsoSc.ScalY);
+            mmReplaceAll(Vz, "$Z$", IsoSc.ScalZ);
+            mmReplaceAll(Vz, "$", "");
             std::string str;
-            str = ("FFFxyz"+QString::number(index)+"("+Vx+","+Vy+","+Vz+",t,i_indx,j_indx,k_indx,max_ijk)").toStdString() ;
+            str = "FFFxyz" + std::to_string(index) + "(" + Vx + "," + Vy + "," + Vz + ",t,i_indx,j_indx,k_indx,max_ijk)";
             const char* p = str.c_str();
             if ((masterthread->stdError.iErrorIndex = workerthreads[nbthreads].implicitMPParser[index].Parse(p,"x,y,z,t,i_indx,j_indx,k_indx,max_ijk")) >= 0)
             {
@@ -319,22 +321,22 @@ ErrorMessage  Iso3D::IsoTorsion()
     // masterthread parsing
     for(uint i=0; i<masterthread->componentsNumber; i++)
     {
-        QString Vx = QString::fromStdString(Isoxyz.Vx);
-        Vx.replace("$X$",QString::fromStdString(IsoTr.TorsionX));
-        Vx.replace("$Y$",QString::fromStdString(IsoTr.TorsionY));
-        Vx.replace("$Z$",QString::fromStdString(IsoTr.TorsionZ));
-        Vx.replace("$","");
-        QString Vy = QString::fromStdString(Isoxyz.Vy);
-        Vy.replace("$X$",QString::fromStdString(IsoTr.TorsionX));
-        Vy.replace("$Y$",QString::fromStdString(IsoTr.TorsionY));
-        Vy.replace("$Z$",QString::fromStdString(IsoTr.TorsionZ));
-        Vy.replace("$","");
-        QString Vz = QString::fromStdString(Isoxyz.Vz);
-        Vz.replace("$X$",QString::fromStdString(IsoTr.TorsionX));
-        Vz.replace("$Y$",QString::fromStdString(IsoTr.TorsionY));
-        Vz.replace("$Z$",QString::fromStdString(IsoTr.TorsionZ));
-        Vz.replace("$","");
-        std::string str = ("FFFxyz"+QString::number(i)+"("+Vx+","+Vy+","+Vz+",t,i_indx,j_indx,k_indx,max_ijk)").toStdString();
+        std::string Vx = Isoxyz.Vx;
+        mmReplaceAll(Vx, "$X$", IsoTr.TorsionX);
+        mmReplaceAll(Vx, "$Y$", IsoTr.TorsionY);
+        mmReplaceAll(Vx, "$Z$", IsoTr.TorsionZ);
+        mmReplaceAll(Vx, "$", "");
+        std::string Vy = Isoxyz.Vy;
+        mmReplaceAll(Vy, "$X$", IsoTr.TorsionX);
+        mmReplaceAll(Vy, "$Y$", IsoTr.TorsionY);
+        mmReplaceAll(Vy, "$Z$", IsoTr.TorsionZ);
+        mmReplaceAll(Vy, "$", "");
+        std::string Vz = Isoxyz.Vz;
+        mmReplaceAll(Vz, "$X$", IsoTr.TorsionX);
+        mmReplaceAll(Vz, "$Y$", IsoTr.TorsionY);
+        mmReplaceAll(Vz, "$Z$", IsoTr.TorsionZ);
+        mmReplaceAll(Vz, "$", "");
+        std::string str = "FFFxyz" + std::to_string(i) + "(" + Vx + "," + Vy + "," + Vz + ",t,i_indx,j_indx,k_indx,max_ijk)";
         const char* p = str.c_str();
         if ((masterthread->stdError.iErrorIndex = masterthread->implicitMPParser[i].Parse(p,"x,y,z,t,i_indx,j_indx,k_indx,max_ijk")) >= 0)
         {
@@ -347,22 +349,22 @@ ErrorMessage  Iso3D::IsoTorsion()
     {
         for(uint index=0; index< masterthread->componentsNumber; index++)
         {
-            QString Vx = QString::fromStdString(Isoxyz.Vx);
-            Vx.replace("$X$",QString::fromStdString(IsoTr.TorsionX));
-            Vx.replace("$Y$",QString::fromStdString(IsoTr.TorsionY));
-            Vx.replace("$Z$",QString::fromStdString(IsoTr.TorsionZ));
-            Vx.replace("$","");
-            QString Vy = QString::fromStdString(Isoxyz.Vy);
-            Vy.replace("$X$",QString::fromStdString(IsoTr.TorsionX));
-            Vy.replace("$Y$",QString::fromStdString(IsoTr.TorsionY));
-            Vy.replace("$Z$",QString::fromStdString(IsoTr.TorsionZ));
-            Vy.replace("$","");
-            QString Vz = QString::fromStdString(Isoxyz.Vz);
-            Vz.replace("$X$",QString::fromStdString(IsoTr.TorsionX));
-            Vz.replace("$Y$",QString::fromStdString(IsoTr.TorsionY));
-            Vz.replace("$Z$",QString::fromStdString(IsoTr.TorsionZ));
-            Vz.replace("$","");
-            std::string str = ("FFFxyz"+QString::number(index)+"("+Vx+","+Vy+","+Vz+",t,i_indx,j_indx,k_indx,max_ijk)").toStdString();
+            std::string Vx = Isoxyz.Vx;
+            mmReplaceAll(Vx, "$X$", IsoTr.TorsionX);
+            mmReplaceAll(Vx, "$Y$", IsoTr.TorsionY);
+            mmReplaceAll(Vx, "$Z$", IsoTr.TorsionZ);
+            mmReplaceAll(Vx, "$", "");
+            std::string Vy = Isoxyz.Vy;
+            mmReplaceAll(Vy, "$X$", IsoTr.TorsionX);
+            mmReplaceAll(Vy, "$Y$", IsoTr.TorsionY);
+            mmReplaceAll(Vy, "$Z$", IsoTr.TorsionZ);
+            mmReplaceAll(Vy, "$", "");
+            std::string Vz = Isoxyz.Vz;
+            mmReplaceAll(Vz, "$X$", IsoTr.TorsionX);
+            mmReplaceAll(Vz, "$Y$", IsoTr.TorsionY);
+            mmReplaceAll(Vz, "$Z$", IsoTr.TorsionZ);
+            mmReplaceAll(Vz, "$", "");
+            std::string str = "FFFxyz" + std::to_string(index) + "(" + Vx + "," + Vy + "," + Vz + ",t,i_indx,j_indx,k_indx,max_ijk)";
             const char* p = str.c_str();
             if ((masterthread->stdError.iErrorIndex = workerthreads[nbthreads].implicitMPParser[index].Parse(p, "x,y,z,t,i_indx,j_indx,k_indx,max_ijk")) >= 0)
             {
@@ -1578,7 +1580,7 @@ void Iso3D::IsoBuild (
     {
         if(masterthread->activeMorph != 1)
         {
-            message = QString("1) Cmp:"+QString::number(fctnb+1)+"/"+QString::number(masterthread->componentsNumber)+"==> Math calculation");
+            message = "1) Cmp:" + std::to_string(fctnb+1) + "/" + std::to_string(masterthread->componentsNumber) + "==> Math calculation";
             emitUpdateMessageSignal();
         }
         ComponentId = fctnb;
@@ -1623,7 +1625,7 @@ void Iso3D::IsoBuild (
         }
         if(masterthread->activeMorph != 1)
         {
-            message += QString(" ==> Mesh generation");
+            message += " ==> Mesh generation";
             emitUpdateMessageSignal();
         }
         uint result = PointEdgeComputation(fctnb);
@@ -1666,7 +1668,7 @@ void Iso3D::IsoBuild (
     Results = nullptr;
     if(masterthread->activeMorph != 1)
     {
-        message = QString("2) Mesh Processing");
+        message = "2) Mesh Processing";
         emitUpdateMessageSignal();
     }
     //CND calculation for the triangles results:
@@ -1715,7 +1717,14 @@ void Iso3D::IsoBuild (
     *VertxNumber     = uint(IndexPolyTabMinVector.size());
     if(masterthread->activeMorph != 1)
     {
-        message = QString("     [ Threads:"+QString::number(WorkerThreadsNumber)+"; Componens:"+QString::number(masterthread->componentsNumber)+"; Time="+QString::number(times.elapsed()/1000.0)+"s ]");
+        {
+            char st[160];
+            std::snprintf(st, sizeof st,
+                          "     [ Threads:%u; Componens:%u; Time=%.6gs ]",
+                          WorkerThreadsNumber, masterthread->componentsNumber,
+                          times.elapsed() / 1000.0);
+            message = st;
+        }
         // emitUpdateMessageSignal();
     }
     NormVertexTabVector.resize(NormVertexTabVector.size()+ (12+60+36)*10); // To add memory space to store the cube 12 vertices (three quads)

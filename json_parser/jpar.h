@@ -20,8 +20,8 @@
 #ifndef JPAR_H
 #define JPAR_H
 
-#include <QJsonArray>
-#include <QJsonObject>
+#include "nlohmann/json.hpp"
+
 #include <string>
 #include <vector>
 #include <math.h>
@@ -32,7 +32,7 @@ class jpar
 public:
     jpar();
     ~jpar();
-    void read(const QJsonObject &json);
+    void read(const nlohmann::json &json);
 
 public:
     std::vector<std::string> Name;

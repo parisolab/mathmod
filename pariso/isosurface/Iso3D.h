@@ -52,7 +52,6 @@ struct IsoParametersStringList
 
 class IsoWorkerThread : public WorkerThread
 {
-    Q_OBJECT
 public :
     MPParser *implicitMPParser, *Fct;
     uint XYZgrid;
@@ -74,12 +73,10 @@ public :
     void AllocateParsersForWorkerThread(uint,uint);
     void AllocateStackFactor(int *);
     void DeleteWorkerParsers();
-    void run() Q_DECL_OVERRIDE;
+    void run() override;
     IsoWorkerThread();
     ~IsoWorkerThread() override;
-    void emitMySignal();
-signals:
-    void mySignal(int);
+    void emitMySignal();   // no-op stub: the former mySignal was never connected
 };
 
 class IsoMasterThread : public MasterThread, public IsoWorkerThread
@@ -112,7 +109,6 @@ public :
 
 class Iso3D  : public ParisoObject
 {
-    Q_OBJECT
 public :
     IsoVarParameters Isoxyz;
     IsoWorkerThread *workerthreads;
@@ -153,11 +149,12 @@ public :
     ErrorMessage ThreadParsersCopy();
     void ReinitVarTablesWhenMorphActiv(uint);
     void copycomponent(struct ComponentInfos*, struct ComponentInfos*);
-    void run() Q_DECL_OVERRIDE;
+    void run() override;
 public :
     void emitErrorSignal();
     void emitUpdateMessageSignal();
-signals:
-    void ErrorSignal(int);
-    void UpdateMessageSignal(QString);
+    // Callbacks replacing the former Qt signals (never connected by the
+    // GUI; kept as hooks for future error/message reporting).
+    std::function<void(int)> onError;
+    std::function<void(const std::string&)> onMessage;
 };

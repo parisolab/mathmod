@@ -20,81 +20,77 @@
 
 #include "jpar.h"
 
+// Lenient string getter: scripts sometimes write numeric fields (e.g.
+// "Umin": [1]); nlohmann's get<std::string>() throws on a number.
+static std::string jgetstr(const nlohmann::json& v)
+{
+    if (v.is_string()) return v.get<std::string>();
+    if (v.is_number()) return std::to_string(v.get<double>());
+    return std::string();
+}
+
 jpar::jpar() {}
 jpar::~jpar() {}
-void jpar::read(const QJsonObject &jason)
+void jpar::read(const nlohmann::json &jason)
 {
-    QJsonArray array;
-    if (jason["Name"].isArray())
+    if (jason.contains("Name") && jason["Name"].is_array())
     {
-        array = jason["Name"].toArray();
-        for (int i = 0; i < array.size(); i++)
-            Name.push_back(array[i].toString().toStdString());
+        for (const auto& v : jason["Name"])
+            Name.push_back(jgetstr(v));
     }
-    if (jason["Const"].isArray())
+    if (jason.contains("Const") && jason["Const"].is_array())
     {
-        array = jason["Const"].toArray();
-        for (int i = 0; i < array.size(); i++)
-            Csts.push_back(array[i].toString().toStdString());
+        for (const auto& v : jason["Const"])
+            Csts.push_back(jgetstr(v));
     }
-    if (jason["Funct"].isArray())
+    if (jason.contains("Funct") && jason["Funct"].is_array())
     {
-        array = jason["Funct"].toArray();
-        for (int i = 0; i < array.size(); i++)
-            Funct.push_back(array[i].toString().toStdString());
+        for (const auto& v : jason["Funct"])
+            Funct.push_back(jgetstr(v));
     }
-    if (jason["Grid"].isArray())
+    if (jason.contains("Grid") && jason["Grid"].is_array())
     {
-        array = jason["Grid"].toArray();
-        for (int i = 0; i < array.size(); i++)
-            Grid.push_back(array[i].toString().toStdString());
+        for (const auto& v : jason["Grid"])
+            Grid.push_back(jgetstr(v));
     }
-    if (jason["Umin"].isArray())
+    if (jason.contains("Umin") && jason["Umin"].is_array())
     {
-        array = jason["Umin"].toArray();
-        for (int i = 0; i < array.size(); i++)
-            Umin.push_back(array[i].toString().toStdString());
+        for (const auto& v : jason["Umin"])
+            Umin.push_back(jgetstr(v));
     }
-    if (jason["Umax"].isArray())
+    if (jason.contains("Umax") && jason["Umax"].is_array())
     {
-        array = jason["Umax"].toArray();
-        for (int i = 0; i < array.size(); i++)
-            Umax.push_back(array[i].toString().toStdString());
+        for (const auto& v : jason["Umax"])
+            Umax.push_back(jgetstr(v));
     }
-    if (jason["Vmin"].isArray())
+    if (jason.contains("Vmin") && jason["Vmin"].is_array())
     {
-        array = jason["Vmin"].toArray();
-        for (int i = 0; i < array.size(); i++)
-            Vmin.push_back(array[i].toString().toStdString());
+        for (const auto& v : jason["Vmin"])
+            Vmin.push_back(jgetstr(v));
     }
-    if (jason["Vmax"].isArray())
+    if (jason.contains("Vmax") && jason["Vmax"].is_array())
     {
-        array = jason["Vmax"].toArray();
-        for (int i = 0; i < array.size(); i++)
-            Vmax.push_back(array[i].toString().toStdString());
+        for (const auto& v : jason["Vmax"])
+            Vmax.push_back(jgetstr(v));
     }
-    if (jason["Component"].isArray())
+    if (jason.contains("Component") && jason["Component"].is_array())
     {
-        array = jason["Component"].toArray();
-        for (int i = 0; i < array.size(); i++)
-            Component.push_back(array[i].toString().toStdString());
+        for (const auto& v : jason["Component"])
+            Component.push_back(jgetstr(v));
     }
-    if (jason["Fx"].isArray())
+    if (jason.contains("Fx") && jason["Fx"].is_array())
     {
-        array = jason["Fx"].toArray();
-        for (int i = 0; i < array.size(); i++)
-            Fx.push_back(array[i].toString().toStdString());
+        for (const auto& v : jason["Fx"])
+            Fx.push_back(jgetstr(v));
     }
-    if (jason["Fy"].isArray())
+    if (jason.contains("Fy") && jason["Fy"].is_array())
     {
-        array = jason["Fy"].toArray();
-        for (int i = 0; i < array.size(); i++)
-            Fy.push_back(array[i].toString().toStdString());
+        for (const auto& v : jason["Fy"])
+            Fy.push_back(jgetstr(v));
     }
-    if (jason["Fz"].isArray())
+    if (jason.contains("Fz") && jason["Fz"].is_array())
     {
-        array = jason["Fz"].toArray();
-        for (int i = 0; i < array.size(); i++)
-            Fz.push_back(array[i].toString().toStdString());
+        for (const auto& v : jason["Fz"])
+            Fz.push_back(jgetstr(v));
     }
 }

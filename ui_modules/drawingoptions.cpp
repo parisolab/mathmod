@@ -29,6 +29,18 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 
+// QJsonObject -> nlohmann::json (the engine JSON layer no longer uses Qt;
+// the GUI converts once at the boundary — script-sized payloads, trivial).
+static nlohmann::json mmToJson(const QJsonObject& o)
+{
+    return nlohmann::json::parse(QJsonDocument(o).toJson(QJsonDocument::Compact));
+}
+
+static nlohmann::json mmToJsonA(const QJsonArray& a)
+{
+    return nlohmann::json::parse(QJsonDocument(a).toJson(QJsonDocument::Compact));
+}
+
 // Layout of the shared Colors/Textures Component combo (comboBoxColorComponent):
 // index 0 = "All", index 1 = "Selected", index >= 2 = component (index - 2).
 namespace {
@@ -2806,7 +2818,7 @@ void DrawingOptions::PopulateCollectionFromJson(QJsonObject &models)
         {
             jiso newjiso;
             jsobj = (array[i].toObject())["Iso3D"].toObject();
-            newjiso.read(jsobj);
+            newjiso.read(mmToJson(jsobj));
             MathmodRef->collection.JIso.append(newjiso);
             a = (jsobj)["Name"].toArray()[0].toString();
             lst.append(a);
@@ -2815,7 +2827,7 @@ void DrawingOptions::PopulateCollectionFromJson(QJsonObject &models)
         {
             jpar newjpar;
             jsobj = ((array[i].toObject())["Param3D"].toObject());
-            newjpar.read(jsobj);
+            newjpar.read(mmToJson(jsobj));
             MathmodRef->collection.JPar.append(newjpar);
             a = (jsobj)["Name"].toArray()[0].toString();
             lst.append(a);
@@ -2824,7 +2836,7 @@ void DrawingOptions::PopulateCollectionFromJson(QJsonObject &models)
         {
             jpar newjpar;
             jsobj = ((array[i].toObject())["Param4D"].toObject());
-            newjpar.read(jsobj);
+            newjpar.read(mmToJson(jsobj));
             MathmodRef->collection.JPar.append(newjpar);
             a = (jsobj)["Name"].toArray()[0].toString();
             lst.append(a);
@@ -2833,7 +2845,7 @@ void DrawingOptions::PopulateCollectionFromJson(QJsonObject &models)
         {
             jpar newjpar;
             jsobj = ((array[i].toObject())["Param3D_C"].toObject());
-            newjpar.read(jsobj);
+            newjpar.read(mmToJson(jsobj));
             MathmodRef->collection.JPar.append(newjpar);
             a = (jsobj)["Name"].toArray()[0].toString();
             lst.append(a);
@@ -2842,7 +2854,7 @@ void DrawingOptions::PopulateCollectionFromJson(QJsonObject &models)
         {
             jpar newjpar;
             jsobj = ((array[i].toObject())["Param4D_C"].toObject());
-            newjpar.read(jsobj);
+            newjpar.read(mmToJson(jsobj));
             MathmodRef->collection.JPar.append(newjpar);
             a = (jsobj)["Name"].toArray()[0].toString();
             lst.append(a);
@@ -2858,25 +2870,25 @@ void DrawingOptions::PopulateCollectionFromJson(QJsonObject &models)
                 if ((jsarray[i].toObject())["Param3D"].isObject())
                 {
                    jsobj =  (jsarray[i].toObject())["Param3D"].toObject();
-                   newjpar.read(jsobj);
+                   newjpar.read(mmToJson(jsobj));
                    newjpariso.JPar = newjpar;
                 }
                 else if ((jsarray[i].toObject())["Param3D_C"].isObject())
                 {
                    jsobj =  (jsarray[i].toObject())["Param3D_C"].toObject();
-                   newjpar.read(jsobj);
+                   newjpar.read(mmToJson(jsobj));
                    newjpariso.JPar = newjpar;
                 }
                 else if ((jsarray[i].toObject())["Param4D_C"].isObject())
                 {
                    jsobj =  (jsarray[i].toObject())["Param4D_C"].toObject();
-                   newjpar.read(jsobj);
+                   newjpar.read(mmToJson(jsobj));
                    newjpariso.JPar = newjpar;
                 }
                 else if ((jsarray[i].toObject())["Iso3D"].isObject())
                 {
                    jsobj =  (jsarray[i].toObject())["Iso3D"].toObject();
-                   newjiso.read(jsobj);
+                   newjiso.read(mmToJson(jsobj));
                    newjpariso.JIso = newjiso;
                 }
             }
@@ -6500,6 +6512,7 @@ void DrawingOptions::on_ApplypushButton_3_clicked()
     }
 }
 #include <QDesktopServices>
+
 void DrawingOptions::on_actionDocumentation_triggered()
 {
     QString link = "";
@@ -6657,12 +6670,12 @@ void DrawingOptions::loadOperations(QJsonObject CurrentJsObject)
                 if(TypeInfos.contains("THICK"))
                 {
                     MathmodRef->ParObjet->OperationsTree.push_back(std::make_shared<ParThickness>());
-                    MathmodRef->ParObjet->OperationsTree[MathmodRef->ParObjet->OperationsTree.size()-1]->loadOperation(Operation);
+                    MathmodRef->ParObjet->OperationsTree[MathmodRef->ParObjet->OperationsTree.size()-1]->loadOperation(mmToJsonA(Operation));
                 }
                 if(TypeInfos.contains("SCAL"))
                 {
                     MathmodRef->ParObjet->OperationsTree.push_back(std::make_shared<ParScal>());
-                    MathmodRef->ParObjet->OperationsTree[MathmodRef->ParObjet->OperationsTree.size()-1]->loadOperation(Operation);
+                    MathmodRef->ParObjet->OperationsTree[MathmodRef->ParObjet->OperationsTree.size()-1]->loadOperation(mmToJsonA(Operation));
                 }
             }
             else if(TypeInfos.contains("ISO"))
@@ -6670,12 +6683,12 @@ void DrawingOptions::loadOperations(QJsonObject CurrentJsObject)
                     if(TypeInfos.contains("THICK"))
                     {
                         MathmodRef->IsoObjet->OperationsTree.push_back(std::make_shared<IsoThickness>());
-                        MathmodRef->IsoObjet->OperationsTree[MathmodRef->IsoObjet->OperationsTree.size()-1]->loadOperation(Operation);
+                        MathmodRef->IsoObjet->OperationsTree[MathmodRef->IsoObjet->OperationsTree.size()-1]->loadOperation(mmToJsonA(Operation));
                     }
                     if(TypeInfos.contains("SCAL"))
                     {
                         MathmodRef->IsoObjet->OperationsTree.push_back(std::make_shared<IsoScal>());
-                        MathmodRef->IsoObjet->OperationsTree[MathmodRef->IsoObjet->OperationsTree.size()-1]->loadOperation(Operation);
+                        MathmodRef->IsoObjet->OperationsTree[MathmodRef->IsoObjet->OperationsTree.size()-1]->loadOperation(mmToJsonA(Operation));
                     }
                 }
         }

@@ -20,7 +20,6 @@
 #include "raytracer.h"
 #include "../mathmodparser/mmp_bridge.h"
 
-#include <QVector3D>
 #include <cctype>
 #include <cmath>
 #include <limits>
@@ -92,33 +91,6 @@ double cloudFbm(double x, double y, double z)
     return sum;
 }
 
-struct Vec3
-{
-    double x = 0, y = 0, z = 0;
-    Vec3() {}
-    Vec3(double a, double b, double c): x(a), y(b), z(c) {}
-    Vec3 operator+(const Vec3& o) const { return Vec3(x + o.x, y + o.y, z + o.z); }
-    Vec3 operator-(const Vec3& o) const { return Vec3(x - o.x, y - o.y, z - o.z); }
-    Vec3 operator*(double s) const { return Vec3(x * s, y * s, z * s); }
-    Vec3 operator-() const { return Vec3(-x, -y, -z); }
-    double dot(const Vec3& o) const { return x * o.x + y * o.y + z * o.z; }
-    Vec3 cross(const Vec3& o) const
-    {
-        return Vec3(y * o.z - z * o.y, z * o.x - x * o.z, x * o.y - y * o.x);
-    }
-    double length() const { return std::sqrt(x * x + y * y + z * z); }
-    Vec3 normalized() const
-    {
-        double l = length();
-        if (l < 1e-12) return Vec3(0, 0, 0);
-        return Vec3(x / l, y / l, z / l);
-    }
-    Vec3 lerp(const Vec3& o, double t) const
-    {
-        return Vec3(x + (o.x - x) * t, y + (o.y - y) * t, z + (o.z - z) * t);
-    }
-};
-
 struct Ray
 {
     Vec3 o, d;
@@ -128,6 +100,14 @@ struct Ray
     double tMin = 1e-4;
     Vec3 at(double t) const { return o + d * t; }
 };
+
+// 0xAARRGGBB pixel from 8-bit channels — the QImage::Format_RGB32 layout
+// MmImage uses (the GUI wraps it in a QImage with one memcpy).
+inline unsigned mmRGB(int r, int g, int b)
+{
+    return 0xFF000000u | (unsigned(r & 0xFF) << 16)
+                       | (unsigned(g & 0xFF) << 8) | unsigned(b & 0xFF);
+}
 
 inline double clampd(double v, double lo, double hi)
 {
@@ -281,8 +261,8 @@ struct CompiledShading
     std::vector<MPParser*> stops;    // flat: [thr,R,G,B,A] * nStops
     MPParser* noise = nullptr;
 
-    // Image mode (converted to RGB32 at build time for fast sampling).
-    QImage image;
+    // Image mode (0xAARRGGBB rows for fast sampling).
+    MmImage image;
     int imageProjection = 0;
     int flatMode = 0;
     double flatMinX = 0, flatMaxX = 0, flatMinY = 0, flatMaxY = 0;
@@ -291,7 +271,7 @@ struct CompiledShading
     // Bilinear sample with wrapping (like GL's REPEAT default).
     Rgba sampleImage(double su, double sv) const
     {
-        const int W = image.width(), H = image.height();
+        const int W = image.width, H = image.height;
         if (W < 1 || H < 1)
             return flatColor;
         auto wrap01 = [](double x) { x -= std::floor(x); return x; };
@@ -301,19 +281,21 @@ struct CompiledShading
         const double tx = fx - x0, ty = fy - y0;
         auto px = [&](int x) { return ((x % W) + W) % W; };
         auto py = [&](int y) { return ((y % H) + H) % H; };
-        const QRgb* row0 = reinterpret_cast<const QRgb*>(image.constScanLine(py(y0)));
-        const QRgb* row1 = reinterpret_cast<const QRgb*>(image.constScanLine(py(y0 + 1)));
+        const unsigned* row0 = image.scanLine(py(y0));
+        const unsigned* row1 = image.scanLine(py(y0 + 1));
         double r = 0, g = 0, b = 0, a = 0;
         for (int dy = 0; dy < 2; ++dy)
         {
-            const QRgb* row = dy ? row1 : row0;
+            const unsigned* row = dy ? row1 : row0;
             const double wy = dy ? ty : (1.0 - ty);
             for (int dx = 0; dx < 2; ++dx)
             {
-                const QRgb p = row[px(x0 + dx)];
+                const unsigned p = row[px(x0 + dx)];
                 const double w = wy * (dx ? tx : (1.0 - tx));
-                r += w * qRed(p); g += w * qGreen(p); b += w * qBlue(p);
-                a += w * qAlpha(p);
+                r += w * double((p >> 16) & 0xFF);
+                g += w * double((p >> 8) & 0xFF);
+                b += w * double(p & 0xFF);
+                a += w * double((p >> 24) & 0xFF);
             }
         }
         return Rgba{r / 255.0, g / 255.0, b / 255.0, a / 255.0};
@@ -2501,15 +2483,15 @@ public:
 
     Impl() { lights.push_back(Light()); }   // default light so a scene renders out of the box
 
-    QImage render(int width, int height)
+    MmImage render(int width, int height)
     {
         if (width <= 0 || height <= 0)
-            return QImage();
+            return MmImage();
 
         // ---- camera basis --------------------------------------------------
-        Vec3 eye(camera.position.x(), camera.position.y(), camera.position.z());
-        Vec3 tgt(camera.target.x(), camera.target.y(), camera.target.z());
-        Vec3 upv(camera.up.x(), camera.up.y(), camera.up.z());
+        Vec3 eye(camera.position.x, camera.position.y, camera.position.z);
+        Vec3 tgt(camera.target.x, camera.target.y, camera.target.z);
+        Vec3 upv(camera.up.x, camera.up.y, camera.up.z);
         Vec3 forward = (tgt - eye).normalized();
         Vec3 right = forward.cross(upv).normalized();
         Vec3 trueUp = right.cross(forward).normalized();
@@ -2530,19 +2512,19 @@ public:
             Light& L = lights[li];
             if (!L.camRelative)
                 continue;
-            QVector3D fwd(camera.target - camera.position);
-            if (fwd.length() < 1e-9) fwd = QVector3D(0, 0, -1);
-            fwd.normalize();
-            QVector3D right = QVector3D::crossProduct(fwd, camera.up);
-            if (right.length() < 1e-9) right = QVector3D(1, 0, 0);
-            right.normalize();
-            QVector3D up = QVector3D::crossProduct(right, fwd);
-            QVector3D o(L.camOffset.x(), L.camOffset.y(), L.camOffset.z());
+            Vec3 fwd = camera.target - camera.position;
+            if (fwd.length() < 1e-9) fwd = Vec3(0, 0, -1);
+            fwd = fwd.normalized();
+            Vec3 right = fwd.cross(camera.up);
+            if (right.length() < 1e-9) right = Vec3(1, 0, 0);
+            right = right.normalized();
+            Vec3 up = right.cross(fwd);
+            Vec3 o(L.camOffset.x, L.camOffset.y, L.camOffset.z);
             const double len = o.length();
-            if (len < 1e-9) o = QVector3D(0, 0, 1);
+            if (len < 1e-9) o = Vec3(0, 0, 1);
             else o = o * (1.0 / len);
             // w = right*x + up*y - forward*z  (+z = behind the camera)
-            const QVector3D w = right * o.x() + up * o.y() - fwd * o.z();
+            const Vec3 w = right * o.x + up * o.y - fwd * o.z;
             if (L.directional)
                 L.direction = w;
             else
@@ -2588,18 +2570,18 @@ public:
             return x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14);
         };
 
-        QImage image(width, height, QImage::Format_RGB32);
-        // QImage allocates its pixel buffer lazily; force it here so the
-        // worker threads' first scanLine() calls cannot race on that
-        // allocation (concurrent first access corrupted scanlines, rendering
-        // some rows with garbage geometry).
-        image.fill(qRgb(0, 0, 0));
+        MmImage image;
+        image.width = width;
+        image.height = height;
+        // Allocate and zero the buffer up front so the worker threads'
+        // first scanLine() writes cannot race on a lazy allocation.
+        image.pixels.assign(std::size_t(width) * std::size_t(height), 0xFF000000u);
         // Progressive preview: start from the black frame so the GUI sees
         // the render build up row by row.
         if (previewSink)
         {
-            QMutexLocker lk(&previewSink->mutex);
-            previewSink->img = image.copy();
+            std::lock_guard<std::mutex> lk(previewSink->mutex);
+            previewSink->img = image;
             previewSink->version.store(0);
         }
 
@@ -2645,7 +2627,7 @@ public:
 
         auto renderRow = [&](int py, const std::vector<std::unique_ptr<CompiledSurface> >& compiled)
         {
-            QRgb* line = reinterpret_cast<QRgb*>(image.scanLine(py));
+            unsigned* line = image.scanLine(py);
             const int nsamples = int(sub.size()) * int(sub.size());
             const int pxPerTile = std::max(1, int(batch) / nsamples);
             std::vector<Ray> rays;
@@ -3543,7 +3525,7 @@ public:
                     ar = std::pow(saturate(ar), invGamma);
                     ag = std::pow(saturate(ag), invGamma);
                     ab = std::pow(saturate(ab), invGamma);
-                    line[px] = qRgb(int(ar * 255.0 + 0.5), int(ag * 255.0 + 0.5),
+                    line[px] = mmRGB(int(ar * 255.0 + 0.5), int(ag * 255.0 + 0.5),
                                     int(ab * 255.0 + 0.5));
                 }
             }
@@ -3578,7 +3560,7 @@ public:
                     // preview (GUI polls the version counter).
                     if (previewSink)
                     {
-                        QMutexLocker lk(&previewSink->mutex);
+                        std::lock_guard<std::mutex> lk(previewSink->mutex);
                         if (!previewSink->img.isNull())
                             std::memcpy(previewSink->img.scanLine(row),
                                         image.scanLine(row),
@@ -3610,7 +3592,7 @@ public:
             pool[t].join();
 
         if (aborted.load())
-            return QImage();
+            return MmImage();
         return image;
     }
 
@@ -3704,10 +3686,10 @@ public:
             cs->sphereTrace = s.sphereTrace;
             cs->hasBound = s.hasBound;
             cs->boundRadius = s.boundRadius;
-            cs->boundCenter = Vec3(s.boundCenter.x(), s.boundCenter.y(), s.boundCenter.z());
+            cs->boundCenter = Vec3(s.boundCenter.x, s.boundCenter.y, s.boundCenter.z);
             cs->hasBox = s.hasBox;
-            cs->boxMin = Vec3(s.boxMin.x(), s.boxMin.y(), s.boxMin.z());
-            cs->boxMax = Vec3(s.boxMax.x(), s.boxMax.y(), s.boxMax.z());
+            cs->boxMin = Vec3(s.boxMin.x, s.boxMin.y, s.boxMin.z);
+            cs->boxMax = Vec3(s.boxMax.x, s.boxMax.y, s.boxMax.z);
             cs->emissive = s.emissive;
             cs->noReflection = s.noReflection;
             cs->glass = s.glass;
@@ -3780,7 +3762,7 @@ public:
             cs->shading.flatMinY = s.shading.flatMinY;
             cs->shading.flatMaxY = s.shading.flatMaxY;
             if (s.shading.mode == Shading::Image && !s.shading.image.isNull())
-                cs->shading.image = s.shading.image.convertToFormat(QImage::Format_RGB32);
+                cs->shading.image = s.shading.image;
             // Shading parsers may reference cmpId (the component index, as in
             // MathMod's color parsers, e.g. two-tone textures keyed on it):
             // supply it as a constant when the surface's component is known.
@@ -4111,7 +4093,7 @@ private:
 
     Vec3 eyeVec() const
     {
-        return Vec3(camera.position.x(), camera.position.y(), camera.position.z());
+        return Vec3(camera.position.x, camera.position.y, camera.position.z);
     }
 
     // Miss colour for a ray direction: the flat background, or the sky
@@ -4190,7 +4172,7 @@ private:
     Vec3 lightVec(size_t i) const
     {
         const Light& L = lights[i];
-        return Vec3(L.position.x(), L.position.y(), L.position.z());
+        return Vec3(L.position.x, L.position.y, L.position.z);
     }
 
     // Effective light position for shading/shadows: point/area lights sit at
@@ -4202,7 +4184,7 @@ private:
         const Light& L = lights[i];
         if (!L.directional)
             return lightVec(i);
-        Vec3 dv(L.direction.x(), L.direction.y(), L.direction.z());
+        Vec3 dv(L.direction.x, L.direction.y, L.direction.z);
         const double dl = std::sqrt(dv.x * dv.x + dv.y * dv.y + dv.z * dv.z);
         if (dl < 1e-12) dv = Vec3(0, 0, 1);
         else            dv = dv * (1.0 / dl);
@@ -4303,13 +4285,13 @@ void RayTracer::setSkyGradientPower(double p)
     d->skyPower = p < 1.0 ? 1.0 : (p > 12.0 ? 12.0 : p);
 }
 
-void RayTracer::setSun(const QVector3D& dir, const Rgba& color,
+void RayTracer::setSun(const Vec3& dir, const Rgba& color,
                        double angleDegrees, double featherDegrees)
 {
-    const double l = std::sqrt(double(dir.x() * dir.x() + dir.y() * dir.y()
-                                      + dir.z() * dir.z()));
+    const double l = std::sqrt(double(dir.x * dir.x + dir.y * dir.y
+                                      + dir.z * dir.z));
     if (l < 1e-9) return;
-    d->sunDir = Vec3(double(dir.x()) / l, double(dir.y()) / l, double(dir.z()) / l);
+    d->sunDir = Vec3(double(dir.x) / l, double(dir.y) / l, double(dir.z) / l);
     d->sunColor = color;
     const double kPiL = 3.14159265358979323846 / 180.0;
     const double a = std::max(0.05, angleDegrees) * kPiL;
@@ -4319,14 +4301,14 @@ void RayTracer::setSun(const QVector3D& dir, const Rgba& color,
     d->hasSun = true;
 }
 
-void RayTracer::setSkyGradient(const Rgba& top, const Rgba& bottom, const QVector3D& axis)
+void RayTracer::setSkyGradient(const Rgba& top, const Rgba& bottom, const Vec3& axis)
 {
     d->skyGradient = true;
     d->skyTop = top;
     d->skyBottom = bottom;
-    const double l = std::sqrt(double(axis.x() * axis.x() + axis.y() * axis.y()
-                                      + axis.z() * axis.z()));
-    if (l > 1e-12) { d->skyAx = axis.x() / l; d->skyAy = axis.y() / l; d->skyAz = axis.z() / l; }
+    const double l = std::sqrt(double(axis.x * axis.x + axis.y * axis.y
+                                      + axis.z * axis.z));
+    if (l > 1e-12) { d->skyAx = axis.x / l; d->skyAy = axis.y / l; d->skyAz = axis.z / l; }
     else           { d->skyAx = 0.0; d->skyAy = 0.0; d->skyAz = 1.0; }
 }
 
@@ -4432,7 +4414,7 @@ void RayTracer::setCancelFlag(std::shared_ptr<std::atomic<bool> > flag)
     d->cancelFlag = flag;
 }
 
-QImage RayTracer::render(int width, int height)
+MmImage RayTracer::render(int width, int height)
 {
     return d->render(width, height);
 }

@@ -32,15 +32,46 @@
 
 #include "commun.h"
 
-#include <QJsonArray>
+#include "../json_parser/nlohmann/json.hpp"
+
+#include <atomic>
+#include <functional>
+#include <thread>
+
+// Qt-free threading base (phase 1 migration): plain start()/wait()/
+// isRunning() over std::thread, replacing the QThread inheritance. The
+// former Qt signals became std::function callbacks (the GUI never
+// connected them; they are kept as hooks for future progress/error
+// reporting).
+class MmThread
+{
+public:
+    virtual ~MmThread() { wait(); }
+    void start()
+    {
+        wait();
+        running = true;
+        th = std::thread([this] { run(); running = false;
+                                 if (onFinished) onFinished(); });
+    }
+    void wait() { if (th.joinable()) th.join(); }
+    bool isRunning() const { return running.load(); }
+    // Replacement for QThread::finished — invoked (on the worker thread;
+    // the GUI marshals to its own thread) when run() completes.
+    std::function<void()> onFinished;
+protected:
+    virtual void run() {}
+    std::thread th;
+    std::atomic<bool> running{false};
+};
 class GenOperation
 {
 public:
     virtual ~GenOperation() = default;
     virtual float fx() const {return 1.0;};
-    virtual void loadOperation(const QJsonArray&){};
+    virtual void loadOperation(const nlohmann::json&){};
 public:
-    QString OpType="NO_OP";
+    std::string OpType="NO_OP";
 };
 class ParThickness : public GenOperation
 {
@@ -49,8 +80,8 @@ public:
     ~ParThickness();
 public:
     bool OriginalSurf=false, UpperSurf=false, BoumdarySurfs=false;
-    QString ThExpression="";
-    void loadOperation(const QJsonArray&) override;
+    std::string ThExpression="";
+    void loadOperation(const nlohmann::json&) override;
 };
 class ParScal : public GenOperation
 {
@@ -60,23 +91,23 @@ public:
     float fx() const override { return Scx; }
 public:
     float Scx=1.0, Scy=1.0, Scz=1.0;
-    void loadOperation(const QJsonArray&) override;
+    void loadOperation(const nlohmann::json&) override;
 };
 class IsoThickness  : public GenOperation
 {
 public:
     IsoThickness();
     ~IsoThickness();
-    void loadOperation(const QJsonArray&) override;
+    void loadOperation(const nlohmann::json&) override;
 };
 class IsoScal  : public GenOperation
 {
 public:
     IsoScal();
     ~IsoScal();
-    void loadOperation(const QJsonArray&) override;
+    void loadOperation(const nlohmann::json&) override;
 };
-class ParisoObject : public QThread
+class ParisoObject : public MmThread
 {
 public:
     ParisoObject();
@@ -88,7 +119,7 @@ public:
     uint WorkerThreadsNumber;
     bool StopCalculations;
     ScriptErrorType messageerror;
-    QString message;
+    std::string message;
     IsoThicknessParam IsoTh;
     IsoTorsionParam IsoTr;
     IsoScaleParam IsoSc;
@@ -103,12 +134,15 @@ public:
     std::vector<std::shared_ptr<GenOperation>> OperationsTree;
 };
 
-class WorkerThread : public QThread
+class WorkerThread : public MmThread
 {
 public:
     WorkerThread();
     ~WorkerThread();
     uint count_comma(const std::string);
+    // Replacement for the former mySignal(int) progress hook — invoked
+    // (on the worker thread; the GUI marshals) with the percent done.
+    std::function<void(int)> onProgress;
 public:
     uint CurrentComponent, ThreadIndex, WorkerThreadsNumber, iStart, iFinish, StackFactor;
     double stepMorph=0.0, pace=0.0;

@@ -21,11 +21,25 @@
 #define COMMUN_H
 
 #include "../mathmodparser/mmp_bridge.h"
-#include <qthread.h>
 #include <tgmath.h>
 #include <chrono>
 #include <string>
 #include <vector>
+
+// Replace all occurrences of `from` in `s` with `to` — the std::string
+// version of QString::replace used by the $X$/$Y$/$Z$ variable
+// substitution blocks (pariso is Qt-free).
+inline void mmReplaceAll(std::string& s, const std::string& from, const std::string& to)
+{
+    if (from.empty())
+        return;
+    size_t pos = 0;
+    while ((pos = s.find(from, pos)) != std::string::npos)
+    {
+        s.replace(pos, from.size(), to);
+        pos += to.size();
+    }
+}
 
 // Qt-free replacement for QElapsedTimer: millisecond stopwatch on
 // std::chrono (phase 1 of the Qt-from-engine migration).

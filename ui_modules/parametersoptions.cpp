@@ -23,6 +23,13 @@
 #include <math.h>
 #include <sstream>
 #include <string>
+// QJsonObject -> nlohmann::json (the engine JSON layer no longer uses Qt;
+// the GUI converts once at the boundary — script-sized payloads, trivial).
+static nlohmann::json mmToJson(const QJsonObject& o)
+{
+    return nlohmann::json::parse(QJsonDocument(o).toJson(QJsonDocument::Compact));
+}
+
 int Threads[3]={8,1,64};
 int CalculFactor[5]={4,4,4,8,8};
 int InitParGrid=50;
@@ -184,7 +191,7 @@ Parametersoptions::LoadCollectionModels(QJsonObject &Jcollection,
         {
             jiso newjiso;
             jsobj = (array[i].toObject())["Iso3D"].toObject();
-            newjiso.read(jsobj);
+            newjiso.read(mmToJson(jsobj));
             pariso.JIso.append(newjiso);
             a = (jsobj)["Name"].toArray()[0].toString();
             lst.append(a);
@@ -193,7 +200,7 @@ Parametersoptions::LoadCollectionModels(QJsonObject &Jcollection,
         {
             jpar newjpar;
             jsobj = ((array[i].toObject())["Param3D"].toObject());
-            newjpar.read(jsobj);
+            newjpar.read(mmToJson(jsobj));
             pariso.JPar.append(newjpar);
             a = (jsobj)["Name"].toArray()[0].toString();
             lst.append(a);
@@ -202,7 +209,7 @@ Parametersoptions::LoadCollectionModels(QJsonObject &Jcollection,
         {
             jpar newjpar;
             jsobj = ((array[i].toObject())["Param4D"].toObject());
-            newjpar.read(jsobj);
+            newjpar.read(mmToJson(jsobj));
             pariso.JPar.append(newjpar);
             a = (jsobj)["Name"].toArray()[0].toString();
             lst.append(a);
@@ -211,7 +218,7 @@ Parametersoptions::LoadCollectionModels(QJsonObject &Jcollection,
         {
             jpar newjpar;
             jsobj = ((array[i].toObject())["Param3D_C"].toObject());
-            newjpar.read(jsobj);
+            newjpar.read(mmToJson(jsobj));
             pariso.JPar.append(newjpar);
             a = (jsobj)["Name"].toArray()[0].toString();
             lst.append(a);
@@ -220,7 +227,7 @@ Parametersoptions::LoadCollectionModels(QJsonObject &Jcollection,
         {
             jpar newjpar;
             jsobj = ((array[i].toObject())["Param4D_C"].toObject());
-            newjpar.read(jsobj);
+            newjpar.read(mmToJson(jsobj));
             pariso.JPar.append(newjpar);
             a = (jsobj)["Name"].toArray()[0].toString();
             lst.append(a);
@@ -236,25 +243,25 @@ Parametersoptions::LoadCollectionModels(QJsonObject &Jcollection,
                 if ((jsarray[i].toObject())["Param3D"].isObject())
                 {
                    jsobj =  (jsarray[i].toObject())["Param3D"].toObject();
-                   newjpar.read(jsobj);
+                   newjpar.read(mmToJson(jsobj));
                    newjpariso.JPar = newjpar;
                 }
                 else if ((jsarray[i].toObject())["Param3D_C"].isObject())
                 {
                    jsobj =  (jsarray[i].toObject())["Param3D_C"].toObject();
-                   newjpar.read(jsobj);
+                   newjpar.read(mmToJson(jsobj));
                    newjpariso.JPar = newjpar;
                 }
                 else if ((jsarray[i].toObject())["Param4D_C"].isObject())
                 {
                    jsobj =  (jsarray[i].toObject())["Param4D_C"].toObject();
-                   newjpar.read(jsobj);
+                   newjpar.read(mmToJson(jsobj));
                    newjpariso.JPar = newjpar;
                 }
                 else if ((jsarray[i].toObject())["Iso3D"].isObject())
                 {
                    jsobj =  (jsarray[i].toObject())["Iso3D"].toObject();
-                   newjiso.read(jsobj);
+                   newjiso.read(mmToJson(jsobj));
                    newjpariso.JIso = newjiso;
                 }
             }
@@ -457,7 +464,7 @@ void Parametersoptions::LoadConfig(int argc, char *argv[])
         {
             QJsonObject tmp = JConfig["ThreadsConfig"].toObject();
             if (tmp["AutoDetect"].isBool() && tmp["AutoDetect"].toBool())
-                Threads[0] = QThread::idealThreadCount();
+                Threads[0] = int(std::thread::hardware_concurrency());
             else
                 Threads[0] = tmp["ThreadsNumber"].toInt();
             Threads[1] = tmp["MinThreadsNumber"].toInt();

@@ -46,7 +46,6 @@ struct ParParametersStringList
 };
 class ParWorkerThread : public WorkerThread
 {
-    Q_OBJECT
 public :
     uint Ugrid, Vgrid;
     MPParser *myParserZ, *myParserW, *myParserX, *myParserY, *Fct;
@@ -70,13 +69,10 @@ public :
     void AllocateParsersForWorkerThread(uint, uint);
     void AllocateStackFactor(int *);
     void DeleteWorkerParsers();
-    void run() Q_DECL_OVERRIDE;
+    void run() override;
     ParWorkerThread();
     ~ParWorkerThread() override;
-    void emitMySignal();
-signals:
-    void mySignal(int);
-
+    void emitMySignal();   // no-op stub: the former mySignal was never connected
 };
 
 class ParMasterThread : public MasterThread, public ParWorkerThread
@@ -104,7 +100,6 @@ public :
 /** The representation of a 3D model */
 class Par3D : public ParisoObject
 {
-    Q_OBJECT
 public:
     ParMasterThread *masterthread;
     ParWorkerThread *workerthreads;
@@ -159,11 +154,12 @@ public:
     ErrorMessage  parse_expression2_C();
     ErrorMessage  ParMorph();
     void copycomponent(struct ComponentInfos*, struct ComponentInfos*);
-    void run() Q_DECL_OVERRIDE;
+    void run() override;
 public :
     void emitErrorSignal();
     void emitUpdateMessageSignal();
-signals:
-    void ErrorSignal(int);
-    void UpdateMessageSignal(QString);
+    // Callbacks replacing the former Qt signals (never connected by the
+    // GUI; kept as hooks for future error/message reporting).
+    std::function<void(int)> onError;
+    std::function<void(const std::string&)> onMessage;
 };

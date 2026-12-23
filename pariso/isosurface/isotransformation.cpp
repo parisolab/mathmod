@@ -25,15 +25,15 @@ void IsoTransformation::Twist()
     twistx = twisty = twistz = 0;
     translx = transly = translz=1;
 }
-QString IsoTransformation::Twistx(QString ImplicitFunction)
+std::string IsoTransformation::Twistx(const std::string& ImplicitFunction)
 {
     return ImplicitFunction;
 }
-QString IsoTransformation::Twisty(QString ImplicitFunction)
+std::string IsoTransformation::Twisty(const std::string& ImplicitFunction)
 {
     return ImplicitFunction;
 }
-QString IsoTransformation::Twistz(QString ImplicitFunction)
+std::string IsoTransformation::Twistz(const std::string& ImplicitFunction)
 {
     return ImplicitFunction;
 }

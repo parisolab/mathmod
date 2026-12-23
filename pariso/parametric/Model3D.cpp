@@ -31,7 +31,7 @@ Par3D::~Par3D()
 }
 void Par3D::emitUpdateMessageSignal()
 {
-    emit UpdateMessageSignal(message);
+    if (onMessage) onMessage(message);
 }
 ParWorkerThread::ParWorkerThread()
 {
@@ -2103,7 +2103,9 @@ void Par3D::stopcalculations(bool calculation)
 }
 void ParWorkerThread::emitMySignal()
 {
-    emit mySignal(signalVal);
+    // Progress hook: replaces the former mySignal(int) Qt signal (the
+    // GUI registers the callback and marshals to its own thread).
+    if (onProgress) onProgress(signalVal);
 }
 void ParWorkerThread::AllocateStackFactor(int *pt)
 {
@@ -2310,7 +2312,7 @@ void  ParWorkerThread::ParCompute(uint cmp, uint idx)
 }
 void Par3D::emitErrorSignal()
 {
-    emit ErrorSignal(int(messageerror));
+    if (onError) onError(int(messageerror));
 }
 void Par3D::copycomponent(struct ComponentInfos* copy, struct ComponentInfos* origin)
 {
@@ -2395,7 +2397,7 @@ void  Par3D::ParamBuild(
     {
         if(masterthread->activeMorph != 1)
         {
-            message = QString("1) Cmp:"+QString::number(fctnb+1)+"/"+QString::number(masterthread->componentsNumber)+"==> Math calculation");
+            message = "1) Cmp:" + std::to_string(fctnb+1) + "/" + std::to_string(masterthread->componentsNumber) + "==> Math calculation";
             emitUpdateMessageSignal();
         }
         ComponentId = fctnb;
@@ -2434,7 +2436,7 @@ void  Par3D::ParamBuild(
         }
         if(masterthread->activeMorph != 1)
         {
-            message += QString(" ==> Mesh generation");
+            message += " ==> Mesh generation";
             emitUpdateMessageSignal();
         }
         if(param4D == 1)
@@ -2456,7 +2458,7 @@ void  Par3D::ParamBuild(
     }
     if(masterthread->activeMorph != 1)
     {
-        message = QString("2) Mesh Processing");
+        message = "2) Mesh Processing";
         emitUpdateMessageSignal();
     }
     //CND calculation for the triangles results:
@@ -2491,7 +2493,14 @@ void  Par3D::ParamBuild(
         initialiser_LineColumn(nbline_save, nbcolone_save);
     if(masterthread->activeMorph != 1)
     {
-        message = QString("   [Threads:"+QString::number(WorkerThreadsNumber)+"; Cmp:"+QString::number(masterthread->componentsNumber)+"; T="+QString::number(ptime.elapsed()/1000.0)+"s ]");
+        {
+            char st[160];
+            std::snprintf(st, sizeof st,
+                          "   [Threads:%u; Cmp:%u; T=%.6gs ]",
+                          WorkerThreadsNumber, masterthread->componentsNumber,
+                          ptime.elapsed() / 1000.0);
+            message = st;
+        }
         emitUpdateMessageSignal();
     }
     // 3) Nb Poly & Vertex :

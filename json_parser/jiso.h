@@ -20,8 +20,8 @@
 #ifndef JISO_H
 #define JISO_H
 
-#include <QJsonArray>
-#include <QJsonObject>
+#include "nlohmann/json.hpp"
+
 #include <string>
 #include <vector>
 #include <math.h>
@@ -32,7 +32,7 @@ class jiso
 public:
     jiso();
     ~jiso();
-    void read(const QJsonObject &);
+    void read(const nlohmann::json &);
 
 public:
     std::vector<std::string> Name;

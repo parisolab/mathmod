@@ -80,6 +80,21 @@ double evalScalar(const std::string& expr, MasterThread* mt, bool& ok)
 //   "Finish":  { "PhongSize": N, "Ambient": A, "Diffuse": D }
 //   "Metal": true                     — tinted mirror body
 //   "Glass": true | { "Ior": R, "FadeDistance": D, "FadePower": P }
+// Viewer QImage -> engine MmImage (0xAARRGGBB rows; the engine no longer
+// depends on Qt, so texture images cross the boundary as plain buffers).
+static raytracer::MmImage qimageToMm(const QImage& im)
+{
+    raytracer::MmImage out;
+    if (im.isNull())
+        return out;
+    const QImage rgb = im.convertToFormat(QImage::Format_RGB32);
+    out.width = rgb.width();
+    out.height = rgb.height();
+    const unsigned* src = reinterpret_cast<const unsigned*>(rgb.constBits());
+    out.pixels.assign(src, src + std::size_t(out.width) * std::size_t(out.height));
+    return out;
+}
+
 static void applyPovPreset(const QString& rawName, raytracer::Surface& s)
 {
     using namespace raytracer;
@@ -276,7 +291,8 @@ static bool slotToShading(const QJsonObject& slot, bool isPigment, raytracer::Sh
 static raytracer::Shading componentShading(MathMod* viewer, uint component,
                                            const raytracer::Shading& globalShading,
                                            bool isIso, bool hasMeshBounds,
-                                           const QVector3D& meshMin, const QVector3D& meshMax)
+                                           const raytracer::Vec3& meshMin,
+                                           const raytracer::Vec3& meshMax)
 {
     raytracer::Shading sh;
     if (viewer)
@@ -287,15 +303,15 @@ static raytracer::Shading componentShading(MathMod* viewer, uint component,
             && !viewer->m_imageTextureComponents[ci].image.isNull())
         {
             sh.mode = raytracer::Shading::Image;
-            sh.image = viewer->m_imageTextureComponents[ci].image;
+            sh.image = qimageToMm(viewer->m_imageTextureComponents[ci].image);
             sh.imageProjection = viewer->imageTextureProjection;
             if (isIso && hasMeshBounds)
             {
                 // FLAT on an isosurface: planar (x,y) within the mesh bounds
                 // (the viewer's UVs are the same normalized planar projection).
                 sh.flatMode = 1;
-                sh.flatMinX = meshMin.x(); sh.flatMaxX = meshMax.x();
-                sh.flatMinY = meshMin.y(); sh.flatMaxY = meshMax.y();
+                sh.flatMinX = meshMin.x; sh.flatMaxX = meshMax.x;
+                sh.flatMinY = meshMin.y; sh.flatMaxY = meshMax.y;
             }
             return sh;
         }
@@ -340,8 +356,8 @@ static raytracer::Shading componentShading(MathMod* viewer, uint component,
 bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                 RayTracer& rt, QString& error,
                 bool hasMeshBounds,
-                const QVector3D& meshMin,
-                const QVector3D& meshMax,
+                const raytracer::Vec3& meshMin,
+                const raytracer::Vec3& meshMax,
                 MathMod* viewer)
 {
     const bool isPariso = modelJson.contains("ParIso") && modelJson["ParIso"].isArray();
@@ -620,9 +636,9 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                     return true;
                 };
                 float p[3] = {0, 0, 0}, dv3[3] = {0, 0, 0};
-                if (arr3("Position", p)) { L.position = QVector3D(p[0], p[1], p[2]); defPos = false; }
+                if (arr3("Position", p)) { L.position = raytracer::Vec3(p[0], p[1], p[2]); defPos = false; }
                 if (arr3("Direction", dv3))
-                    L.direction = QVector3D(dv3[0], dv3[1], dv3[2]);
+                    L.direction = raytracer::Vec3(dv3[0], dv3[1], dv3[2]);
                 // Camera-relative rig: the light tracks the render camera
                 // (+x right, +y up, +z behind the camera); point/area
                 // lights orbit the look-at point at |offset| distance.
@@ -630,7 +646,7 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                 if (arr3("CameraOffset", co))
                 {
                     L.camRelative = true;
-                    L.camOffset = QVector3D(co[0], co[1], co[2]);
+                    L.camOffset = raytracer::Vec3(co[0], co[1], co[2]);
                     defPos = false;   // position is derived at render time
                 }
                 const auto mulRgb = [&lo, &L](const char* key) -> bool
@@ -776,10 +792,10 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                 const QJsonArray bot = bo["Bottom"].toArray();
                 if (rgb(top) && rgb(bot))
                 {
-                    QVector3D axis(0.0f, 0.0f, 1.0f);
+                    raytracer::Vec3 axis(0.0, 0.0, 1.0);
                     const QJsonArray ax = bo["Axis"].toArray();
                     if (ax.size() >= 3 && ax[0].isDouble() && ax[1].isDouble() && ax[2].isDouble())
-                        axis = QVector3D(float(ax[0].toDouble()), float(ax[1].toDouble()),
+                        axis = raytracer::Vec3(ax[0].toDouble(), ax[1].toDouble(),
                                          float(ax[2].toDouble()));
                     rt.setSkyGradient(raytracer::Rgba{top[0].toDouble(), top[1].toDouble(),
                                                       top[2].toDouble(), 1.0},
@@ -805,8 +821,8 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                     if (sc.size() >= 3 && sc[0].isDouble() && sc[1].isDouble() && sc[2].isDouble())
                         scol = raytracer::Rgba{sc[0].toDouble(), sc[1].toDouble(),
                                                sc[2].toDouble(), 1};
-                    rt.setSun(QVector3D(float(sd[0].toDouble()), float(sd[1].toDouble()),
-                                        float(sd[2].toDouble())),
+                    rt.setSun(raytracer::Vec3(sd[0].toDouble(), sd[1].toDouble(),
+                                              sd[2].toDouble()),
                               scol,
                               so["Angle"].toDouble(1.0),
                               so["Feather"].toDouble(0.5));
@@ -883,7 +899,7 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                 // Xmin..Zmax (which may be missing, oversized, or fail to
                 // evaluate). Inflate 5% so sheets the mesher may have missed
                 // are still covered.
-                const QVector3D c = (meshMin + meshMax) * 0.5f;
+                const raytracer::Vec3 c = (meshMin + meshMax) * 0.5;
                 s.hasBound = true;
                 s.boundCenter = c;
                 // (meshMax - c) is already the center-to-corner half-diagonal;
@@ -898,7 +914,7 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                 // an exact box clips rays grazing those poke-through regions
                 // (holes at lobe tips / bounding-box limits).
                 {
-                    const QVector3D ext = (meshMax - meshMin) * 0.03f;
+                    const raytracer::Vec3 ext = (meshMax - meshMin) * 0.03;
                     s.boxMin = meshMin - ext;
                     s.boxMax = meshMax + ext;
                 }
@@ -917,25 +933,25 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                     const double dz0 = evalScalar(is.zmin, mt, dokz), dz1 = evalScalar(is.zmax, mt, dokz);
                     if (dokx && doky && dokz && dx0 < dx1 && dy0 < dy1 && dz0 < dz1)
                     {
-                        const QVector3D ib(std::max(double(s.boxMin.x()), dx0),
-                                           std::max(double(s.boxMin.y()), dy0),
-                                           std::max(double(s.boxMin.z()), dz0));
-                        const QVector3D iX(std::min(double(s.boxMax.x()), dx1),
-                                           std::min(double(s.boxMax.y()), dy1),
-                                           std::min(double(s.boxMax.z()), dz1));
-                        if (ib.x() < iX.x() && ib.y() < iX.y() && ib.z() < iX.z())
+                        const raytracer::Vec3 ib(std::max(s.boxMin.x, dx0),
+                                           std::max(s.boxMin.y, dy0),
+                                           std::max(s.boxMin.z, dz0));
+                        const raytracer::Vec3 iX(std::min(s.boxMax.x, dx1),
+                                           std::min(s.boxMax.y, dy1),
+                                           std::min(s.boxMax.z, dz1));
+                        if (ib.x < iX.x && ib.y < iX.y && ib.z < iX.z)
                         {
                             s.boxMin = ib;
                             s.boxMax = iX;
-                            const QVector3D c2 = (ib + iX) * 0.5;
+                            const raytracer::Vec3 c2 = (ib + iX) * 0.5;
                             s.boundCenter = c2;
                             s.boundRadius = float((iX - c2).length() * 1.02f);
                         }
                     }
                 }
-                bminx = std::min(bminx, double(meshMin.x())); bmaxx = std::max(bmaxx, double(meshMax.x()));
-                bminy = std::min(bminy, double(meshMin.y())); bmaxy = std::max(bmaxy, double(meshMax.y()));
-                bminz = std::min(bminz, double(meshMin.z())); bmaxz = std::max(bmaxz, double(meshMax.z()));
+                bminx = std::min(bminx, meshMin.x); bmaxx = std::max(bmaxx, meshMax.x);
+                bminy = std::min(bminy, meshMin.y); bmaxy = std::max(bmaxy, meshMax.y);
+                bminz = std::min(bminz, meshMin.z); bmaxz = std::max(bmaxz, meshMax.z);
                 haveBounds = true;
             }
             else
@@ -947,7 +963,8 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                 if (okx && oky && okz && x0 <= x1 && y0 <= y1 && z0 <= z1)
                 {
                     s.hasBound = true;
-                    s.boundCenter = QVector3D(float((x0 + x1) / 2), float((y0 + y1) / 2), float((z0 + z1) / 2));
+                    s.boundCenter = raytracer::Vec3(double((x0 + x1) / 2), double((y0 + y1) / 2),
+                                                       double((z0 + z1) / 2));
                     s.boundRadius = float(0.5 * std::sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)
                                                           + (z1 - z0) * (z1 - z0)));
                     // Domain box: the JSON sampling domain, inflated by 3%
@@ -957,8 +974,8 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                         const float ex = float(x1 - x0) * 0.03f + 1e-3f;
                         const float ey = float(y1 - y0) * 0.03f + 1e-3f;
                         const float ez = float(z1 - z0) * 0.03f + 1e-3f;
-                        s.boxMin = QVector3D(float(x0) - ex, float(y0) - ey, float(z0) - ez);
-                        s.boxMax = QVector3D(float(x1) + ex, float(y1) + ey, float(z1) + ez);
+                        s.boxMin = raytracer::Vec3(x0 - ex, y0 - ey, z0 - ez);
+                        s.boxMax = raytracer::Vec3(x1 + ex, y1 + ey, z1 + ez);
                     }
                     bminx = std::min(bminx, x0); bmaxx = std::max(bmaxx, x1);
                     bminy = std::min(bminy, y0); bmaxy = std::max(bmaxy, y1);
@@ -992,7 +1009,7 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             s.vMin = ps.vmin; s.vMax = ps.vmax;
             s.condition = ps.cnd;
             s.shading = componentShading(viewer, i, shading, false,
-                                         false, QVector3D(), QVector3D());
+                                         false, raytracer::Vec3(), raytracer::Vec3());
             s.colorComponent = int(i);
             // Mirror the viewer's CND triangle-block toggles.
             if (viewer)
@@ -1016,9 +1033,9 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
         //  3) a coarse-grid sample of the surface formulas (last resort).
         if (hasMeshBounds)
         {
-            bminx = meshMin.x(); bmaxx = meshMax.x();
-            bminy = meshMin.y(); bmaxy = meshMax.y();
-            bminz = meshMin.z(); bmaxz = meshMax.z();
+            bminx = meshMin.x; bmaxx = meshMax.x;
+            bminy = meshMin.y; bmaxy = meshMax.y;
+            bminz = meshMin.z; bmaxz = meshMax.z;
             haveBounds = true;
         }
         else if (par->MINX < par->MAXX && par->MINX < 1e11
@@ -1146,7 +1163,8 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
     { bminx = -1; bmaxx = 1; bminy = -1; bmaxy = 1; bminz = -1; bmaxz = 1; }
 
     // ---- camera + light placed from the bounding volume ------------------
-    QVector3D center(float((bminx + bmaxx) / 2), float((bminy + bmaxy) / 2), float((bminz + bmaxz) / 2));
+    raytracer::Vec3 center(float((bminx + bmaxx) / 2), float((bminy + bmaxy) / 2),
+                           float((bminz + bmaxz) / 2));
     double radius = 0.5 * std::sqrt((bmaxx - bminx) * (bmaxx - bminx) + (bmaxy - bminy) * (bmaxy - bminy)
                                     + (bmaxz - bminz) * (bmaxz - bminz));
     if (!(radius > 1e-6) || !std::isfinite(radius))
@@ -1154,30 +1172,31 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
 
     Camera cam;
     cam.target = center;
-    cam.up = QVector3D(0, 1, 0);
+    cam.up = raytracer::Vec3(0, 1, 0);
     cam.fovDegrees = 45.0;
     double dist = radius / std::sin(cam.fovDegrees * 0.5 * kPi / 180.0) * 1.15;
-    QVector3D dir = QVector3D(0.9f, 0.55f, 1.0f).normalized();
-    cam.position = center + dir * float(dist);
+    raytracer::Vec3 dir = raytracer::Vec3(0.9, 0.55, 1.0).normalized();
+    cam.position = center + dir * double(dist);
     rt.setCamera(cam);
 
     if (!scriptLights.empty())
     {
         // Script-driven multi-light rig replaces the studio default light.
         rt.clearLights();
-        const QVector3D keyDir = QVector3D(0.5f, 1.0f, 0.7f).normalized();
+        const raytracer::Vec3 keyDir = raytracer::Vec3(0.5, 1.0, 0.7).normalized();
         for (size_t si = 0; si < scriptLights.size(); ++si)
         {
             raytracer::Light L = scriptLights[si].first;
             if (scriptLights[si].second && !L.directional)
-                L.position = center + keyDir * float(radius * 2.5);
+                L.position = center + keyDir * double(radius * 2.5);
             rt.addLight(L);
         }
     }
     else
     {
         Light light;
-        light.position = center + QVector3D(0.5f, 1.0f, 0.7f).normalized() * float(radius * 2.5);
+        light.position = center + raytracer::Vec3(0.5, 1.0, 0.7).normalized()
+                          * double(radius * 2.5);
         light.ambient = Rgba{0.16, 0.16, 0.18, 1.0};
         light.diffuse = Rgba{0.62, 0.62, 0.62, 1.0};
         light.specular = Rgba{0.50, 0.50, 0.50, 1.0};

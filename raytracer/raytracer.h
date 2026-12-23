@@ -20,13 +20,13 @@
 #ifndef RAYTRACER_H
 #define RAYTRACER_H
 
-#include <QImage>
-#include <QMutex>
-#include <QVector3D>
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
-#include <atomic>
-#include <memory>
 
 /***************************************************************************
  *  A standalone ray tracer for MathMod's parametric and implicit surfaces.
@@ -68,6 +68,48 @@ struct Rgba
     double g = 0.0;
     double b = 0.0;
     double a = 1.0;
+};
+
+// Qt-free 3D vector (was Vec3 in the public API; the engine's
+// internal math vector, promoted to public for camera/light/surface
+// fields). Plain members x,y,z by design.
+struct Vec3
+{
+    double x = 0, y = 0, z = 0;
+    Vec3() {}
+    Vec3(double a, double b, double c): x(a), y(b), z(c) {}
+    Vec3 operator+(const Vec3& o) const { return Vec3(x + o.x, y + o.y, z + o.z); }
+    Vec3 operator-(const Vec3& o) const { return Vec3(x - o.x, y - o.y, z - o.z); }
+    Vec3 operator*(double s) const { return Vec3(x * s, y * s, z * s); }
+    Vec3 operator-() const { return Vec3(-x, -y, -z); }
+    double dot(const Vec3& o) const { return x * o.x + y * o.y + z * o.z; }
+    Vec3 cross(const Vec3& o) const
+    {
+        return Vec3(y * o.z - z * o.y, z * o.x - x * o.z, x * o.y - y * o.x);
+    }
+    double length() const { return std::sqrt(x * x + y * y + z * z); }
+    Vec3 normalized() const
+    {
+        double l = length();
+        if (l < 1e-12) return Vec3(0, 0, 0);
+        return Vec3(x / l, y / l, z / l);
+    }
+    Vec3 lerp(const Vec3& o, double t) const
+    {
+        return Vec3(x + (o.x - x) * t, y + (o.y - y) * t, z + (o.z - z) * t);
+    }
+};
+
+// Qt-free image: row-major 0xAARRGGBB pixels — the exact layout of
+// QImage::Format_RGB32, so the GUI can wrap it in a QImage with one
+// memcpy (QImage(bits, w, h, Format_RGB32).copy()).
+struct MmImage
+{
+    int width = 0, height = 0;
+    std::vector<unsigned> pixels;
+    bool isNull() const { return width <= 0 || height <= 0; }
+    unsigned* scanLine(int y) { return pixels.data() + std::size_t(y) * std::size_t(width); }
+    const unsigned* scanLine(int y) const { return pixels.data() + std::size_t(y) * std::size_t(width); }
 };
 
 //----------------------------------------------------------------------------
@@ -121,7 +163,7 @@ struct Shading
     //                   [flatMinX..flatMaxX] x [flatMinY..flatMaxY]
     //                   (the viewer's mesh bounds).
     //   1 = SPHERICAL — equirectangular mapping from the hit position.
-    QImage image;
+    MmImage image;
     int imageProjection = 0;
     int flatMode = 0;                    // 0 = (u,v), 1 = planar (x,y) box
     double flatMinX = 0, flatMaxX = 0, flatMinY = 0, flatMaxY = 0;
@@ -237,7 +279,7 @@ struct Surface
     // large speed-up for implicit surfaces and the range the CND coarse-march
     // walks. Parametric surfaces always derive one from their (u,v) grid.
     bool hasBound = false;
-    QVector3D boundCenter{0, 0, 0};
+    Vec3 boundCenter{0, 0, 0};
     double boundRadius = 0;
 
     // Optional axis-aligned domain box (the model's sampling domain: JSON
@@ -247,8 +289,8 @@ struct Surface
     // sphere — including regions outside the domain that the mesher never
     // meshed (the viewer shows none of that).
     bool hasBox = false;
-    QVector3D boxMin{0, 0, 0};
-    QVector3D boxMax{0, 0, 0};
+    Vec3 boxMin{0, 0, 0};
+    Vec3 boxMax{0, 0, 0};
 
     // CND acceptance mask: bit0 = accept points satisfying the condition,
     // bit1 = accept points violating it. Default 3 (accept both) mirrors the
@@ -277,9 +319,9 @@ struct Surface
 //----------------------------------------------------------------------------
 struct Camera
 {
-    QVector3D position{0.0f, 0.0f, 3.0f};
-    QVector3D target{0.0f, 0.0f, 0.0f};
-    QVector3D up{0.0f, 1.0f, 0.0f};
+    Vec3 position{0.0f, 0.0f, 3.0f};
+    Vec3 target{0.0f, 0.0f, 0.0f};
+    Vec3 up{0.0f, 1.0f, 0.0f};
     double fovDegrees = 60.0;   // vertical field of view
 };
 
@@ -293,7 +335,7 @@ struct Camera
 //----------------------------------------------------------------------------
 struct Light
 {
-    QVector3D position{4.0f, 6.0f, 4.0f};   // world-space point light
+    Vec3 position{4.0f, 6.0f, 4.0f};   // world-space point light
     Rgba ambient{0.18, 0.18, 0.20, 1.0};
     Rgba diffuse{0.65, 0.65, 0.65, 1.0};
     Rgba specular{0.50, 0.50, 0.50, 1.0};
@@ -315,7 +357,7 @@ struct Light
     // (`radius`) still applies, so a directional light can still have an
     // angular size (soft sun).
     bool directional = false;
-    QVector3D direction{0.0f, 0.0f, 1.0f};
+    Vec3 direction{0.0f, 0.0f, 1.0f};
     // Distance attenuation (POV-Ray attenuation{}): the directional terms
     // scale by 1 / (1 + attenFactor * d / attenDistance), d = distance from
     // the surface to the light position. attenFactor 0 = constant intensity
@@ -330,7 +372,7 @@ struct Light
     // (stable attenuation geometry); directional lights arrive from w.
     // Script key: "CameraOffset": [x, y, z] on a Lights[] entry.
     bool camRelative = false;
-    QVector3D camOffset{0.0f, 0.0f, 1.0f};
+    Vec3 camOffset{0.0f, 0.0f, 1.0f};
 };
 
 //----------------------------------------------------------------------------
@@ -373,7 +415,7 @@ struct Reflection
 //   ...
 //   rt.addSurface(s);
 //   rt.setCamera(cam);
-//   QImage img = rt.render(800, 600);
+//   raytracer::MmImage img = rt.render(800, 600);
 //----------------------------------------------------------------------------
 class RayTracer
 {
@@ -426,7 +468,7 @@ public:
     // Vertical sky gradient: the miss colour blends from `bottom` (rays
     // pointing along -axis) to `top` (rays along +axis). Script key
     // "RayTrace"."Background": { "Top": [...], "Bottom": [...], "Axis": [...] }.
-    void setSkyGradient(const Rgba& top, const Rgba& bottom, const QVector3D& axis);
+    void setSkyGradient(const Rgba& top, const Rgba& bottom, const Vec3& axis);
     // Blend sharpening for the sky gradient: the parameter is zoomed
     // about the horizon, t' = saturate(0.5 + (t-0.5)*power). 4-8 keeps a
     // thin white horizon band and reaches the top colour degrees above it
@@ -450,7 +492,7 @@ public:
     // renders at 8x radiance and rolls off filmically. Script key
     // "RayTrace"."Background"."Sun": { "Direction": [...], "Color": [...],
     // "Angle": deg, "Feather": deg }.
-    void setSun(const QVector3D& dir, const Rgba& color,
+    void setSun(const Vec3& dir, const Rgba& color,
                 double angleDegrees, double featherDegrees);
     // Thin-film iridescence: tints reflected colours with the oil-slick hue
     // sweep of an interference film (amount 0..1, thickness in nm, film
@@ -524,7 +566,7 @@ public:
     void setProgressCounter(std::shared_ptr<std::atomic<int> > counter);
 
     // Optional cancellation: when a flag is set, render() checks it while
-    // tracing and aborts early (returning a null QImage) as soon as it
+    // tracing and aborts early (returning a null image) as soon as it
     // becomes true. The caller keeps its own std::shared_ptr, so it can set
     // the flag from another thread (e.g. when its window is closed) while a
     // render is in flight.
@@ -539,14 +581,14 @@ public:
     // render() returns or the RayTracer is destroyed.
     struct RTPreview
     {
-        QMutex mutex;
-        QImage img;
+        std::mutex mutex;
+        MmImage img;
         std::atomic<int> version{0};
     };
     void setPreview(std::shared_ptr<RTPreview> sink);
 
     // Render the scene and return the image. Returns a null image on error.
-    QImage render(int width, int height);
+    MmImage render(int width, int height);
 
     // Number of worker threads used by the last render() call.
     unsigned threadCount() const;

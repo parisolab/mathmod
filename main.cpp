@@ -67,30 +67,39 @@ int main(int argc, char *argv[])
     drawingopt.UpdateGui();
     if (drawingopt.IsolistItemRef != nullptr)
         drawingopt.ui.ObjectClasse->expandItem(drawingopt.IsolistItemRef);
-    QObject::connect(drawingopt.MathmodRef->IsoObjet->masterthread,
-                     SIGNAL(mySignal(int)), drawingopt.ui.progressBar,
-                     SLOT(setValue(int)));
-    QObject::connect(drawingopt.MathmodRef->ParObjet->masterthread,
-                     SIGNAL(mySignal(int)), drawingopt.ui.progressBar,
-                     SLOT(setValue(int)));
-    QObject::connect(drawingopt.MathmodRef->IsoObjet,
-                     SIGNAL(ErrorSignal(int)), &drawingopt,
-                     SLOT(MemoryErrorMsg(int)));
-    QObject::connect(drawingopt.MathmodRef->ParObjet,
-                     SIGNAL(ErrorSignal(int)), &drawingopt,
-                     SLOT(MemoryErrorMsg(int)));
-    QObject::connect(drawingopt.MathmodRef->IsoObjet,
-                     SIGNAL(UpdateMessageSignal(QString)),
-                     drawingopt.MathmodRef, SLOT(setInfoText(QString)));
-    QObject::connect(drawingopt.MathmodRef->ParObjet,
-                     SIGNAL(UpdateMessageSignal(QString)),
-                     drawingopt.MathmodRef, SLOT(setInfoText(QString)));
-    QObject::connect(drawingopt.MathmodRef->ParObjet,
-                     SIGNAL(finished()), drawingopt.MathmodRef,
-                     SLOT(UpdateGL()), Qt::UniqueConnection);
-    QObject::connect(drawingopt.MathmodRef->IsoObjet,
-                     SIGNAL(finished()), drawingopt.MathmodRef,
-                     SLOT(UpdateGL()), Qt::UniqueConnection);
+    // Engine callbacks replacing the former Qt signals (phase-1 Qt
+    // migration: pariso is now Qt-free). The engine invokes them on its
+    // worker threads, so every handler marshals onto the GUI thread with
+    // a queued invocation — exactly what the old auto-connection did.
+    {
+        MathMod* m = drawingopt.MathmodRef;
+        auto setInfo = [m](const std::string& s) {
+            QMetaObject::invokeMethod(QCoreApplication::instance(), [m, s] {
+                m->setInfoText(QString::fromStdString(s));
+            }, Qt::QueuedConnection);
+        };
+        auto memErr = [&drawingopt](int e) {
+            QMetaObject::invokeMethod(QCoreApplication::instance(),
+                                      [&drawingopt, e] { drawingopt.MemoryErrorMsg(e); },
+                                      Qt::QueuedConnection);
+        };
+        auto prog = [&drawingopt](int v) {
+            QMetaObject::invokeMethod(QCoreApplication::instance(),
+                                      [&drawingopt, v] { drawingopt.ui.progressBar->setValue(v); },
+                                      Qt::QueuedConnection);
+        };
+        auto updGL = [m] {
+            QMetaObject::invokeMethod(QCoreApplication::instance(), [m] { m->UpdateGL(); },
+                                      Qt::QueuedConnection);
+        };
+        Iso3D* io = m->IsoObjet;
+        Par3D* po = m->ParObjet;
+        io->onError = memErr;       po->onError = memErr;
+        io->onMessage = setInfo;    po->onMessage = setInfo;
+        io->onFinished = updGL;     po->onFinished = updGL;
+        io->masterthread->onProgress = prog;
+        po->masterthread->onProgress = prog;
+    }
     drawingopt.ui.openGLWidget->LoadShadersFiles();
     drawingopt.on_choice_activated(Parameters.model);
     // Loopback HTTP control API (127.0.0.1:61234 by default, override with

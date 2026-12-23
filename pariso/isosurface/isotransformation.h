@@ -32,9 +32,9 @@ public:
     int twistx, twisty, twistz;
     int translx, transly, translz;
 public:
-    QString Twistx(QString);
-    QString Twisty(QString);
-    QString Twistz(QString);
+    std::string Twistx(const std::string&);
+    std::string Twisty(const std::string&);
+    std::string Twistz(const std::string&);
     void Twist();
 };
 

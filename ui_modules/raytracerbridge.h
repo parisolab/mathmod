@@ -27,6 +27,8 @@
 class Iso3D;
 class Par3D;
 class MathMod;
+#include "../raytracer/raytracer.h"
+
 namespace raytracer { class RayTracer; }
 
 /***************************************************************************
@@ -58,8 +60,8 @@ namespace mathmodbridge {
 bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                 raytracer::RayTracer& rt, QString& error,
                 bool hasMeshBounds = false,
-                const QVector3D& meshMin = QVector3D(),
-                const QVector3D& meshMax = QVector3D(),
+                const raytracer::Vec3& meshMin = raytracer::Vec3(),
+                const raytracer::Vec3& meshMax = raytracer::Vec3(),
                 MathMod* viewer = nullptr);
 
 } // namespace mathmodbridge

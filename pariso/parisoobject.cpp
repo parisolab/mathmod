@@ -27,33 +27,71 @@ std::vector<uint> ParisoObject::IndexPolyTabMinVector2;
 
 ParThickness::ParThickness(){}
 ParThickness::~ParThickness(){}
-void ParThickness::loadOperation(const QJsonArray& ptr)
+// Lenient JSON accessors: the Operations JSON is built by the GUI's
+// Equation generator, which appends scale/flag values as STRINGS (e.g.
+// "1.5", "true"). Qt's QJsonValue::toDouble/toBool tolerated that silently;
+// nlohmann's get<T>() throws on a type mismatch — these helpers restore
+// the tolerant behaviour (and parse numeric strings properly, which the
+// old QJson path did not).
+namespace {
+double jnum(const nlohmann::json& j, size_t i)
 {
-    OpType                 = ptr[0].toString();
-    OriginalSurf           = ptr[1].toBool();
-    UpperSurf              = ptr[2].toBool();
-    BoumdarySurfs          = ptr[3].toBool();
-    ThExpression           = ptr[4].toString();
+    if (i >= j.size()) return 0.0;
+    const nlohmann::json& v = j[i];
+    if (v.is_number()) return v.get<double>();
+    if (v.is_string()) return std::strtod(v.get<std::string>().c_str(), nullptr);
+    return 0.0;
+}
+bool jbool(const nlohmann::json& j, size_t i)
+{
+    if (i >= j.size()) return false;
+    const nlohmann::json& v = j[i];
+    if (v.is_boolean()) return v.get<bool>();
+    if (v.is_number())  return v.get<int>() != 0;
+    if (v.is_string())
+    {
+        const std::string t = v.get<std::string>();
+        return t == "true" || t == "1";
+    }
+    return false;
+}
+std::string jstr(const nlohmann::json& j, size_t i)
+{
+    if (i >= j.size()) return std::string();
+    const nlohmann::json& v = j[i];
+    if (v.is_string()) return v.get<std::string>();
+    if (v.is_number()) return std::to_string(v.get<double>());
+    return std::string();
+}
+} // namespace
+
+void ParThickness::loadOperation(const nlohmann::json& ptr)
+{
+    OpType                 = jstr(ptr, 0);
+    OriginalSurf           = jbool(ptr, 1);
+    UpperSurf              = jbool(ptr, 2);
+    BoumdarySurfs          = jbool(ptr, 3);
+    ThExpression           = jstr(ptr, 4);
 };
 ParScal::ParScal(){};
 ParScal::~ParScal(){};
-void ParScal::loadOperation(const QJsonArray& ptr)
+void ParScal::loadOperation(const nlohmann::json& ptr)
 {
-    OpType                 = ptr[0].toString();
-    Scx                    = ptr[1].toDouble();
-    Scy                    = ptr[2].toDouble();
-    Scz                    = ptr[3].toDouble();
+    OpType                 = jstr(ptr, 0);
+    Scx                    = float(jnum(ptr, 1));
+    Scy                    = float(jnum(ptr, 2));
+    Scz                    = float(jnum(ptr, 3));
 };
 
 
 IsoThickness::IsoThickness(){}
 IsoThickness::~IsoThickness(){}
-void IsoThickness::loadOperation(const QJsonArray&)
+void IsoThickness::loadOperation(const nlohmann::json&)
 {
 }
 IsoScal::IsoScal(){}
 IsoScal::~IsoScal(){}
-void IsoScal::loadOperation(const QJsonArray&)
+void IsoScal::loadOperation(const nlohmann::json&)
 {
 }
 
