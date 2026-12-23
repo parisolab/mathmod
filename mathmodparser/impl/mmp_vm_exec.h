@@ -500,6 +500,9 @@ T* mmpExecuteBody(MmpRun<T>& R, const MmpProgram<T>* prog,
             case B_HYPOT:
                 for (unsigned k = 0; k < n; ++k) a[k] = f3_hypot(a[k], b[k]);
                 break;
+            case B_HEXID:
+                for (unsigned k = 0; k < n; ++k) a[k] = f3_hexid(a[k], b[k]);
+                break;
             case B_MAX:
                 for (unsigned k = 0; k < n; ++k) a[k] = f3_max(a[k], b[k]);
                 break;

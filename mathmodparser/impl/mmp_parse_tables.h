@@ -96,6 +96,7 @@ const BuiltinDef kBuiltinMmp[BUILTIN_AMOUNT] =
     /* B_SIGN   */ { "sign",  1, 0 },
     /* B_EVAL   */ { "eval",  0, 0 },
     /* B_DF     */ { "df",    0, BF_REAL_ONLY },
+    /* B_HEXID  */ { "hexId", 2, BF_REAL_ONLY },
 };
 
 template<typename T>

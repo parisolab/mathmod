@@ -2484,10 +2484,30 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
     // The script's "RayTrace"."Floor" (bool, or {"Checker": bool}) overrides
     // the UI toggle in both directions when present.
     bool floorOn = rayTracerFloor;
+    // Optional checker tone + cell size: "Floor": { "Checker": true,
+    // "Low": 0.55, "High": 0.85, "Cells": 8 }. Low-contrast tones keep the
+    // lens image seen through glass smooth, like POV-Ray's hexagon floor.
+    double floorLow = 0.35, floorHigh = 0.90;
+    int floorCells = 8;
+    QString floorPattern;   // ""/"checker" | "hex" (POV hexagon floor)
+    // Radial darkening of the floor away from the model: tones are scaled
+    // by 1/(1 + DistanceFade * r^2) in plane coordinates — the reference
+    // render's dark far-floor band without global fog washing the objects.
+    double floorFade = 0.0;
     {
         const QJsonValue fv = modelJson["RayTrace"].toObject()["Floor"];
         if (fv.isBool())                 floorOn = fv.toBool();
-        else if (fv.isObject())          floorOn = fv.toObject()["Checker"].toBool(true);
+        else if (fv.isObject())
+        {
+            const QJsonObject fo = fv.toObject();
+            floorOn = fo["Checker"].toBool(true);
+            if (fo["Low"].isDouble())   floorLow  = qBound(0.0, fo["Low"].toDouble(),  1.0);
+            if (fo["High"].isDouble())  floorHigh = qBound(0.0, fo["High"].toDouble(), 1.0);
+            if (fo["Cells"].isDouble()) floorCells = qBound(2, int(fo["Cells"].toDouble()), 512);
+            floorPattern = fo["Pattern"].toString().toLower();
+            if (fo["DistanceFade"].isDouble())
+                floorFade = qMax(0.0, fo["DistanceFade"].toDouble());
+        }
     }
     if (floorOn)
     {
@@ -2501,6 +2521,27 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
             QVector3D up = invRot.rotatedVector(QVector3D(0.0f, 1.0f, 0.0f));
             if (up.length() < 1e-6) up = QVector3D(0.0f, 0.0f, 1.0f);
             up.normalize();
+            // When the script pins a camera ("RayTrace"."Camera"), its Up
+            // frame defines the floor plane — the viewer rotation is
+            // irrelevant to a pinned composition, and mixing the two
+            // tilts the horizon diagonally across the render.
+            {
+                const QJsonObject pcm =
+                    modelJson["RayTrace"].toObject()["Camera"].toObject();
+                const QJsonArray pp = pcm["Position"].toArray();
+                const QJsonArray pt = pcm["Target"].toArray();
+                const auto ok3c = [](const QJsonArray& a) {
+                    return a.size() >= 3 && a[0].isDouble() && a[1].isDouble() && a[2].isDouble(); };
+                if (ok3c(pp) && ok3c(pt))
+                {
+                    const QJsonArray pu = pcm["Up"].toArray();
+                    up = ok3c(pu) ? QVector3D(float(pu[0].toDouble()), float(pu[1].toDouble()),
+                                              float(pu[2].toDouble()))
+                                  : QVector3D(0.0f, 0.0f, 1.0f);
+                    if (up.length() < 1e-6) up = QVector3D(0.0f, 0.0f, 1.0f);
+                    up.normalize();
+                }
+            }
 
             const QVector3D cen(float((BoxMinX + BoxMaxX) / 2),
                                 float((BoxMinY + BoxMaxY) / 2),
@@ -2517,7 +2558,7 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
                                 ? QVector3D(0.0f, 0.0f, 1.0f) : QVector3D(1.0f, 0.0f, 0.0f);
             const QVector3D axT = QVector3D::crossProduct(up, ref).normalized();
             const QVector3D axB = QVector3D::crossProduct(up, axT).normalized();
-            const double cell = E / 8.0;
+            const double cell = E / double(floorCells);
 
             raytracer::Surface floor;
             floor.kind = raytracer::Surface::Implicit;
@@ -2542,16 +2583,53 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
                      + ")+(y-("  + QString::number(double(org.y()), 'f', 6) + "))*(" + QString::number(double(a.y()), 'f', 6)
                      + ")+(z-("  + QString::number(double(org.z()), 'f', 6) + "))*(" + QString::number(double(a.z()), 'f', 6) + "))";
             };
-            const std::string chk =
-                ("(int(abs(" + proj(axT).toStdString() + ")/(" + cellS.toStdString() + "))"
-                 "+int(abs(" + proj(axB).toStdString() + ")/(" + cellS.toStdString() + ")))" + "%2");
-            // Matte-white / gray checker: the parity expression returns 0/1,
-            // so map it linearly per channel — 0 -> gray square, 1 -> matte
-            // white square — instead of pure black/white.
-            const std::string chan = "(0.35+(0.55*(" + chk + ")))";
+            std::string chan;
+            if (floorPattern == "hex")
+            {
+                // POV-style 3-tone hexagon tiling via the hexId() builtin:
+                // the cell colour id 0..2 of the nearest unit hex cell
+                // (neighbours always differ), scaled by the cell size.
+                const std::string cexp =
+                    "(hexId((" + proj(axT).toStdString() + ")/(" + cellS.toStdString() + "),"
+                    +        "(" + proj(axB).toStdString() + ")/(" + cellS.toStdString() + ")))";
+                // tone selector: c in {0,1,2} -> Low / mid / High. Kept in
+                // step-function form so hexId() is evaluated only TWICE per
+                // channel (the naive a0/a1/a2 selector repeated it 4x — the
+                // floor is the busiest surface in glass scenes).
+                const double mid = 0.5 * (floorLow + floorHigh);
+                const std::string t0 = QString::number(floorLow, 'f', 6).toStdString();
+                const std::string dt1 = QString::number(mid - floorLow, 'f', 6).toStdString();
+                const std::string dt2 = QString::number(floorHigh - mid, 'f', 6).toStdString();
+                chan = "(" + t0 + "+((" + dt1 + ")*(" + cexp + ">0.5))"
+                     + "+((" + dt2 + ")*(" + cexp + ">1.5)))";
+            }
+            else
+            {
+                const std::string chk =
+                    ("(int(abs(" + proj(axT).toStdString() + ")/(" + cellS.toStdString() + "))"
+                     "+int(abs(" + proj(axB).toStdString() + ")/(" + cellS.toStdString() + ")))" + "%2");
+                // Matte-white / gray checker: the parity expression returns 0/1,
+                // so map it linearly per channel — 0 -> gray square, 1 -> matte
+                // white square — instead of pure black/white.
+                chan =
+                    ("(" + QString::number(floorLow, 'f', 6).toStdString()
+                   + "+((" + QString::number(floorHigh - floorLow, 'f', 6).toStdString()
+                   + "*(" + chk + ")))");
+            }
+            // Radial distance fade (optional): darken the far floor.
+            if (floorFade > 0.0)
+            {
+                const std::string pu = proj(axT).toStdString();
+                const std::string pv = proj(axB).toStdString();
+                chan = "((" + chan + ")/(1+" + QString::number(floorFade, 'f', 6).toStdString()
+                     + "*(" + pu + "*" + pu + "+" + pv + "*" + pv + ")))";
+            }
+            // NOT emissive: the floor receives the lights so shadows —
+            // including the glass-tinted coloured shadows — land on it.
+            // (noReflection still keeps it out of the reflection passes.)
             floor.shading.mode = raytracer::Shading::Texture;
             floor.shading.texture = { chan, chan, chan };
-            floor.emissive = true;
+            floor.emissive = false;
             floor.noReflection = true;
             floor.ignoreColorOverride = true;
             rt->addSurface(floor);
@@ -2578,6 +2656,34 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
         cam.up = up;
         cam.fovDegrees = 60.0;             // same vertical FOV as the viewer
         rt->setCamera(cam);
+
+        // A script camera overrides the viewer camera when set:
+        //   "RayTrace"."Camera": { "Position": [x,y,z], "Target": [x,y,z],
+        //                          "Up": [x,y,z], "FOV": degrees }
+        // (model space; lets a scene pin an exact composition, e.g. a POV
+        // port, instead of inheriting the viewer angle).
+        {
+            const QJsonObject sc =
+                modelJson["RayTrace"].toObject()["Camera"].toObject();
+            const QJsonArray pos = sc["Position"].toArray();
+            const QJsonArray tgt = sc["Target"].toArray();
+            const auto ok3 = [](const QJsonArray& a) {
+                return a.size() >= 3 && a[0].isDouble() && a[1].isDouble() && a[2].isDouble(); };
+            if (ok3(pos) && ok3(tgt))
+            {
+                raytracer::Camera sc2;
+                sc2.position = QVector3D(float(pos[0].toDouble()), float(pos[1].toDouble()),
+                                          float(pos[2].toDouble()));
+                sc2.target   = QVector3D(float(tgt[0].toDouble()), float(tgt[1].toDouble()),
+                                         float(tgt[2].toDouble()));
+                const QJsonArray upv = sc["Up"].toArray();
+                sc2.up = ok3(upv) ? QVector3D(float(upv[0].toDouble()), float(upv[1].toDouble()),
+                                              float(upv[2].toDouble()))
+                                  : QVector3D(0.0f, 0.0f, 1.0f);
+                sc2.fovDegrees = sc["FOV"].toDouble(60.0);
+                rt->setCamera(sc2);
+            }
+        }
 
         // Script-driven multi-light rig ("RayTrace"."Lighting"."Lights"):
         // the bridge already installed those lights; the viewer-driven light
@@ -2635,6 +2741,11 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
     std::shared_ptr<std::atomic<bool> > cancel = std::make_shared<std::atomic<bool>>(false);
     rt->setCancelFlag(cancel);
 
+    // Progressive preview sink: render() copies each finished scanline
+    // into it; the dialog's poll timer shows the render building up.
+    auto preview = std::make_shared<raytracer::RayTracer::RTPreview>();
+    rt->setPreview(preview);
+
     QDialog *dlg = new QDialog(this);
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     dlg->setWindowTitle(tr("Ray tracer"));
@@ -2647,6 +2758,12 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
     QLabel *info = new QLabel(tr("Rendering the model from its mathematical functions...\nThis can take a while."), dlg);
     info->setAlignment(Qt::AlignCenter);
     layout->addWidget(info);
+    // Live preview: the partially rendered image, refreshed by the poll
+    // timer as scanlines complete.
+    QLabel *pvLabel = new QLabel(dlg);
+    pvLabel->setAlignment(Qt::AlignCenter);
+    pvLabel->setMinimumHeight(120);
+    layout->addWidget(pvLabel);
     QProgressBar *bar = new QProgressBar(dlg);
     bar->setRange(0, 100);
     bar->setValue(0);
@@ -2655,11 +2772,25 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
     // Poll the progress counter every 100 ms. The timer is a child of the
     // dialog, so it dies (and stops firing) with it.
     QTimer *ptimer = new QTimer(dlg);
-    connect(ptimer, &QTimer::timeout, [this, progress, bar, info]()
+    int pvLast = -1;   // last preview version shown (dies with the dialog)
+    connect(ptimer, &QTimer::timeout, [this, progress, bar, info, preview, pvLabel, &pvLast]()
     {
         const int p = progress->load();
         bar->setValue(p);
         info->setText(tr("Rendering the model from its mathematical functions...\n%1% done").arg(p));
+        const int v = preview->version.load();
+        if (v != pvLast)
+        {
+            pvLast = v;
+            QImage snap;
+            { QMutexLocker lk(&preview->mutex); snap = preview->img.copy(); }
+            if (!snap.isNull())
+            {
+                QPixmap pm = QPixmap::fromImage(snap).scaled(
+                    QSize(760, 560), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                pvLabel->setPixmap(pm);
+            }
+        }
     });
     ptimer->start(100);
     dlg->show();
@@ -2675,12 +2806,13 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
     QPointer<QProgressBar> barGuard(bar);
     QPointer<QVBoxLayout> layoutGuard(layout);
     QPointer<QTimer> ptimerGuard(ptimer);
+    QPointer<QLabel> pvGuard(pvLabel);
 
     // Model name for the result info line (same source as the model list).
     const QString modelName = RootObjet.CurrentTreestruct.name.isEmpty()
         ? QString() : RootObjet.CurrentTreestruct.name.first();
 
-    QThread *worker = QThread::create([rt, guard, infoGuard, barGuard, layoutGuard, ptimerGuard, renderWidth, renderHeight, modelName]()
+    QThread *worker = QThread::create([rt, guard, infoGuard, barGuard, layoutGuard, ptimerGuard, pvGuard, renderWidth, renderHeight, modelName]()
     {
         QElapsedTimer timer;
         timer.start();
@@ -2689,13 +2821,15 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
         const unsigned threads = rt->threadCount();
         delete rt;
         QMetaObject::invokeMethod(QCoreApplication::instance(),
-            [guard, infoGuard, barGuard, layoutGuard, ptimerGuard, image, modelName, elapsedSec, threads, renderWidth, renderHeight]()
+            [guard, infoGuard, barGuard, layoutGuard, ptimerGuard, pvGuard, image, modelName, elapsedSec, threads, renderWidth, renderHeight]()
         {
             if (!guard)                     // dialog closed meanwhile
                 return;
             guard->setWindowTitle(QObject::tr("Ray tracer — result"));
             if (ptimerGuard)
                 ptimerGuard->stop();
+            if (pvGuard)                   // the final image replaces the preview
+                pvGuard->hide();
             if (barGuard)
             {
                 barGuard->setValue(100);

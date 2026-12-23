@@ -516,6 +516,27 @@ template<typename T> T f3_atan2(const T& a, const T& b)
 { if constexpr (MmpIsComplex<T>::value) return ops::c_atan2(a, b); else return ops::r_atan2(a, b); }
 template<typename T> T f3_hypot(const T& a, const T& b)
 { if constexpr (MmpIsComplex<T>::value) return ops::c_hypot(a, b); else return ops::r_hypot(a, b); }
+// hexId(u, v): colour id 0..2 of the unit hexagon cell containing (u, v)
+// (cube-rounded axial coordinates; neighbours always differ). Used for
+// POV-style hexagon tiling. Complex parsers get the real parts.
+template<typename T> T f3_hexid(const T& a, const T& b)
+{
+    double u = 0.0, v = 0.0;
+    if constexpr (MmpIsComplex<T>::value) { u = a.real(); v = b.real(); }
+    else                                  { u = double(a); v = double(b); }
+    const double q = 0.57735026918962576 * u - 0.33333333333333331 * v;
+    const double r = 0.66666666666666663 * v;
+    const double x = q, z = r, y = -x - z;
+    double rx = std::floor(x + 0.5), ry = std::floor(y + 0.5), rz = std::floor(z + 0.5);
+    const double dx = std::fabs(rx - x), dy = std::fabs(ry - y), dz = std::fabs(rz - z);
+    if (dx > dy && dx > dz)      rx = -ry - rz;
+    else if (dy > dz)            ry = -rx - rz;
+    else                         rz = -rx - ry;
+    double c = std::fmod(rx - rz, 3.0);
+    if (c < 0.0) c += 3.0;
+    if constexpr (MmpIsComplex<T>::value) return T(std::complex<double>(c, 0.0));
+    else                                   return T(c);
+}
 template<typename T> T f3_min  (const T& a, const T& b)
 { if constexpr (MmpIsComplex<T>::value) return ops::c_min(a, b); else return ops::r_min(a, b); }
 template<typename T> T f3_max  (const T& a, const T& b)

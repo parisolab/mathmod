@@ -43,6 +43,55 @@ namespace {
 
 const double kPi = 3.14159265358979323846;
 
+// ---- fBm value noise for the procedural sky clouds -----------------------
+// Integer-lattice hash -> trilinear value noise -> 5-octave fBm. The same
+// construction POV-Ray's turbulence{} pigment is built from; thresholding
+// the result gives fluffy cumulus puffs (see RayTracer::Impl::missColor).
+double cloudHash(int i, int j, int k)
+{
+    unsigned n = unsigned(i) * 374761393u + unsigned(j) * 668265263u
+               + unsigned(k) * 1274126177u;
+    n ^= n >> 13; n *= 1274126177u; n ^= n >> 16;
+    return double(n & 0xFFFFFFu) / double(0x1000000u);
+}
+
+double cloudNoise(double x, double y, double z)
+{
+    const int ix = int(std::floor(x)), iy = int(std::floor(y)), iz = int(std::floor(z));
+    const double fx = x - ix, fy = y - iy, fz = z - iz;
+    const double ux = fx * fx * (3.0 - 2.0 * fx);
+    const double uy = fy * fy * (3.0 - 2.0 * fy);
+    const double uz = fz * fz * (3.0 - 2.0 * fz);
+    const double c000 = cloudHash(ix,     iy,     iz);
+    const double c100 = cloudHash(ix + 1, iy,     iz);
+    const double c010 = cloudHash(ix,     iy + 1, iz);
+    const double c110 = cloudHash(ix + 1, iy + 1, iz);
+    const double c001 = cloudHash(ix,     iy,     iz + 1);
+    const double c101 = cloudHash(ix + 1, iy,     iz + 1);
+    const double c011 = cloudHash(ix,     iy + 1, iz + 1);
+    const double c111 = cloudHash(ix + 1, iy + 1, iz + 1);
+    const double x00 = c000 + (c100 - c000) * ux;
+    const double x10 = c010 + (c110 - c010) * ux;
+    const double x01 = c001 + (c101 - c001) * ux;
+    const double x11 = c011 + (c111 - c011) * ux;
+    const double y0 = x00 + (x10 - x00) * uy;
+    const double y1 = x01 + (x11 - x01) * uy;
+    return y0 + (y1 - y0) * uz;
+}
+
+double cloudFbm(double x, double y, double z)
+{
+    // 5 octaves, lacunarity 2, gain 0.5; total amplitude 0.96875.
+    double sum = 0.0, amp = 0.5;
+    for (int o = 0; o < 5; ++o)
+    {
+        sum += amp * cloudNoise(x, y, z);
+        x *= 2.0; y *= 2.0; z *= 2.0;
+        amp *= 0.5;
+    }
+    return sum;
+}
+
 struct Vec3
 {
     double x = 0, y = 0, z = 0;
@@ -617,6 +666,25 @@ struct CompiledSurface
     bool emissive = false;
     bool noReflection = false;
     bool ignoreColorOverride = false;
+
+    // Glass/transmission (see Surface::glass).
+    bool glass = false;
+    double glassIor = 1.5;
+    double glassFadeDist = 1.5;
+    double glassFadePower = 2.0;
+
+    // POV-style per-surface material overrides (see Surface).
+    bool hasTint = false;
+    Rgba tint{1, 1, 1, 1};
+    double shadingScale = 1.0;
+    bool hasShininess = false;
+    double shininess = 80.0;
+    bool isMetal = false;
+    bool hasBumps = false;
+    double bumpAmount = 0.3;
+    double bumpScale = 1.0;
+    MPParser* bumpParser = nullptr;   // optional custom bump function
+
     // CND acceptance mask (see Surface::cndAccept).
     unsigned char cndAccept = 3;
 
@@ -2362,6 +2430,12 @@ public:
     Rgba fogColor{0.62, 0.66, 0.72, 1.0};
     double fogDensity = 0.0;
 
+    // Glass tuning: POV interior fade distance/power and inner-glow
+    // fraction (setGlassFadeDistance / setGlassFadePower / setGlassGlow).
+    double glassFadeDist = 1.5;
+    double glassFadePower = 2.0;
+    double glassGlow = 0.2;
+
     // Ambient occlusion (radius 0 = off): hemisphere probe rays within the
     // radius attenuate the ambient term (crevice/contact darkening).
     double aoRadius = 0.0;
@@ -2379,8 +2453,25 @@ public:
     // skyBottom (rays along -axis) to skyTop (rays along +axis) instead of
     // the flat background.
     bool skyGradient = false;
+    // Procedural cloud amount on the sky gradient (0 = clear, 0..1).
+    double skyClouds = 0.0;
+    // Tone mapping: 0 none, 1 Reinhard, 2 ACES filmic (pre-gamma).
+    int toneMode = 0;
+    // Direct dielectric specular on glass (POV finish phong weight).
+    double glassSpec = 1.0;
+    // Sky sun: an HDR disc at sunDir with a soft feathered edge.
+    bool hasSun = false;
+    Vec3 sunDir{0, 0, 1};
+    Rgba sunColor{1, 1, 1, 1};
+    double sunCosEdge = 0.9998, sunCosSoft = 0.9997;
     Rgba skyTop{0.35, 0.55, 0.85, 1.0};
     Rgba skyBottom{0.85, 0.75, 0.60, 1.0};
+    // Blend sharpening: the gradient parameter is zoomed about the horizon
+    // (t = 0.5): t' = saturate(0.5 + (t - 0.5) * skyPower). A zoom of 4-8
+    // keeps POV's thin white horizon band and reaches the top colour just
+    // degrees above it — the sky_sphere look. Script key
+    // "Background"."GradientPower" (1 = linear, default).
+    double skyPower = 1.0;
     double skyAx = 0.0, skyAy = 0.0, skyAz = 1.0;
 
     // Thin-film iridescence: tints the reflected colour with the oil-slick
@@ -2401,6 +2492,8 @@ public:
     double time = 0.0;
     std::shared_ptr<std::atomic<int> > progressCounter;
     std::shared_ptr<std::atomic<bool> > cancelFlag;
+    // Progressive preview sink (caller-owned; see RayTracer::setPreview).
+    std::shared_ptr<RayTracer::RTPreview> previewSink;
     unsigned lastThreads = 1;   // worker threads used by the last render()
 
     Impl() { lights.push_back(Light()); }   // default light so a scene renders out of the box
@@ -2477,6 +2570,20 @@ public:
         }
 
         const double invGamma = 1.0 / (gamma <= 0 ? 2.2 : gamma);
+        // Tone-mapping mode (0 none, 1 Reinhard, 2 ACES filmic). Applied
+        // on the linear, AA-averaged colour BEFORE gamma: highlights roll
+        // off instead of clipping, which is most of the "photographic"
+        // feel — and it lets the sky sun render at HDR radiance.
+        const int toneMap = toneMode;
+        auto toneMap1 = [](double x)
+        {
+            return x / (1.0 + x);                    // Reinhard
+        };
+        auto toneMap2 = [](double x)
+        {
+            // ACES filmic approximation (Narkowicz).
+            return x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14);
+        };
 
         QImage image(width, height, QImage::Format_RGB32);
         // QImage allocates its pixel buffer lazily; force it here so the
@@ -2484,6 +2591,14 @@ public:
         // allocation (concurrent first access corrupted scanlines, rendering
         // some rows with garbage geometry).
         image.fill(qRgb(0, 0, 0));
+        // Progressive preview: start from the black frame so the GUI sees
+        // the render build up row by row.
+        if (previewSink)
+        {
+            QMutexLocker lk(&previewSink->mutex);
+            previewSink->img = image.copy();
+            previewSink->version.store(0);
+        }
 
         // One surface against a batch of rays: the marcher choice mirrors
         // the main loop — fixed-step scan for bounded/conditioned implicit
@@ -2608,10 +2723,14 @@ public:
                 // points) and store the occluded FRACTION per light, giving
                 // penumbrae. Batched per light exactly like the primary
                 // trace, so the parser amortization holds.
-                std::vector<std::vector<double> > shadowOcc;
+                // Per-channel occlusion (Vec3): opaque occluders block all
+                // channels; GLASS occluders let light through TINTED by their
+                // albedo (POV-Ray coloured shadows — the pink shadows under
+                // red glass), single-crossing approximation.
+                std::vector<std::vector<Vec3> > shadowOcc;
                 if (shadows && !lights.empty())
                 {
-                    shadowOcc.assign(nRays, std::vector<double>());
+                    shadowOcc.assign(nRays, std::vector<Vec3>());
                     std::vector<int> hidx;
                     hidx.reserve(nRays);
                     for (int j = 0; j < nRays; ++j)
@@ -2676,19 +2795,69 @@ public:
                                 marchSurface(cs, sr, shh);
                                 for (size_t k = 0; k < sr.size(); ++k)
                                     if (shh[k].found && (!shb[k].found || shh[k].t < shb[k].t))
+                                    {
                                         shb[k] = shh[k];
+                                        shb[k].surface = int(i);
+                                    }
                             }
                             for (size_t k = 0; k < hidx.size(); ++k)
                             {
-                                int occCount = 0;
+                                Vec3 occV(0, 0, 0);
                                 for (size_t s = 0; s < NS; ++s)
                                 {
                                     const size_t x = k * NS + s;
                                     if (shb[x].found && shb[x].t < sdist[x])
-                                        ++occCount;
+                                    {
+                                        const CompiledSurface& oc = *compiled[shb[x].surface];
+                                        if (oc.glass)
+                                        {
+                                            // Light through glass: coloured
+                                            // transmission with a POV-like
+                                            // Beer-Lambert fade over the
+                                            // occluder's estimated chord
+                                            // (bounding-sphere slice), plus a
+                                            // focus boost so light hitting a
+                                            // convex ball near its centre
+                                            // concentrates just behind it —
+                                            // the bright caustic spot inside
+                                            // POV-Ray glass shadows.
+                                            Rgba alb{0, 0, 0, 1};
+                                            shadeHit(shb[x], compiled, &alb);
+                                            const double fd = oc.glassFadeDist > 0.0
+                                                ? oc.glassFadeDist : glassFadeDist;
+                                            const double fp = oc.glassFadePower > 0.0
+                                                ? oc.glassFadePower : glassFadePower;
+                                            const Vec3 C = oc.boundCenter;
+                                            const double R = double(oc.boundRadius);
+                                            const Vec3 w = C - shb[x].pos;
+                                            const double dperp = w.cross(sr[x].d).length();
+                                            const double chord = 2.0 * std::sqrt(
+                                                std::max(R * R - dperp * dperp, 0.0));
+                                            const double e = std::pow(
+                                                chord / std::max(fd, 1e-6),
+                                                std::max(fp, 0.1));
+                                            const double cosNL = std::fabs(
+                                                shb[x].normal.normalized().dot(sr[x].d));
+                                            const double focus = 1.0 + 1.2 * std::pow(cosNL, 6.0);
+                                            const double a[3] = { alb.r, alb.g, alb.b };
+                                            double tint[3];
+                                            for (int ch = 0; ch < 3; ++ch)
+                                                tint[ch] = std::pow(std::max(a[ch], 0.0), e) * focus;
+                                            occV.x += 1.0 - saturate(tint[0]);
+                                            occV.y += 1.0 - saturate(tint[1]);
+                                            occV.z += 1.0 - saturate(tint[2]);
+                                        }
+                                        else
+                                        {
+                                            occV.x += 1.0;
+                                            occV.y += 1.0;
+                                            occV.z += 1.0;
+                                        }
+                                    }
                                 }
+                                const double invNS = 1.0 / double(NS);
                                 shadowOcc[hidx[k]].push_back(
-                                    double(occCount) / double(NS));
+                                    Vec3(occV.x * invNS, occV.y * invNS, occV.z * invNS));
                             }
                         }
                     }
@@ -2855,13 +3024,297 @@ public:
                     }
                 }
 
+                // ---- Glass transmission (POV-Ray interior{} / "RayTrace"."Glass")
+                // Glass surfaces render as refractive glass: a Snell-refracted
+                // transmission ray per primary hit, recursively traced through
+                // nested crossings with Beer-Lambert absorption tinted by the
+                // surface albedo, total internal reflection (mirror) past the
+                // critical angle, and non-glass hits shaded normally (the
+                // floor seen through the ball). The Fresnel mirror term is
+                // added afterwards by the reflection pass, which is
+                // special-cased for glass surfaces.
+                const int maxGlassDepth = 4;
+                // absorb = transmittance so far (RGB), inside = ray is within
+                // glass, entryT = t of the current entry crossing (the
+                // absorption segment is measured from it).
+                std::function<std::vector<Rgba>(std::vector<Ray>&, int,
+                                                std::vector<Rgba>&,
+                                                std::vector<char>&,
+                                                std::vector<double>&)> traceGlass =
+                    [&](std::vector<Ray>& gr, int depth,
+                        std::vector<Rgba>& absorb, std::vector<char>& inside,
+                        std::vector<double>& entryT) -> std::vector<Rgba>
+                    {
+                        const size_t n = gr.size();
+                        std::vector<Hit> best2(n);
+                        for (size_t i = 0; i < compiled.size(); ++i)
+                        {
+                            const CompiledSurface& cs = *compiled[i];
+                            if (!cs.visible)
+                                continue;
+                            std::vector<Hit> hh(n);
+                            marchSurface(cs, gr, hh);
+                            for (size_t j = 0; j < n; ++j)
+                                if (hh[j].found && (!best2[j].found || hh[j].t < best2[j].t))
+                                { best2[j] = hh[j]; best2[j].surface = int(i); }
+                        }
+                        std::vector<Rgba> out(n);
+                        std::vector<Ray> sub;
+                        std::vector<int> subIdx;
+                        std::vector<Rgba> subAbs;
+                        std::vector<char> subIn;
+                        std::vector<double> subET;
+                        for (size_t j = 0; j < n; ++j)
+                        {
+                            if (!best2[j].found)
+                            {
+                                const Rgba m = missColor(gr[j].d);
+                                out[j] = Rgba{absorb[j].r * m.r, absorb[j].g * m.g,
+                                              absorb[j].b * m.b, 1.0};
+                                continue;
+                            }
+                            const Hit& h = best2[j];
+                            const CompiledSurface& cs = *compiled[h.surface];
+                            if (!cs.glass || depth >= maxGlassDepth)
+                            {
+                                // Non-glass surface (or the crossing budget is
+                                // spent): shade it normally through the
+                                // accumulated transmittance.
+                                Rgba alb{0, 0, 0, 1};
+                                const Rgba s = shadeHit(h, compiled, &alb);
+                                out[j] = Rgba{absorb[j].r * s.r, absorb[j].g * s.g,
+                                              absorb[j].b * s.b, 1.0};
+                                continue;
+                            }
+                            // Glass crossing: orient N against the incoming ray.
+                            Vec3 N = h.normal.normalized();
+                            if (gr[j].d.dot(N) > 0)
+                                N = -N;
+                            const double cosI = saturate(-gr[j].d.dot(N));
+                            const double eta = inside[j] ? cs.glassIor
+                                                         : (1.0 / cs.glassIor);
+                            const double sin2T = eta * eta * (1.0 - cosI * cosI);
+                            Rgba alb{0, 0, 0, 1};
+                            shadeHit(h, compiled, &alb);   // absorption tint
+                            const double eps = subRayOffset(h, compiled, paramThreshold);
+                            Ray r2;
+                            r2.tMin = 1e-3;
+                            if (sin2T > 1.0)
+                            {
+                                // Total internal reflection: mirror, stay inside.
+                                const Vec3 R = gr[j].d - N * (2.0 * gr[j].d.dot(N));
+                                r2.o = h.pos + R * eps;
+                                r2.d = R;
+                            }
+                            else
+                            {
+                                // Snell transmission (vector form):
+                                // T = eta*d + N*(eta*cosI - sqrt(1 - sin2T)).
+                                // (The incident direction must be scaled by
+                                // eta — without it the ray does not bend
+                                // according to Snell's law and the refracted
+                                // image fails to invert, e.g. the checker
+                                // floor appears at the TOP of glass balls
+                                // instead of the bottom.)
+                                const Vec3 T = (gr[j].d * eta
+                                                + N * (eta * cosI - std::sqrt(1.0 - sin2T)))
+                                                   .normalized();
+                                r2.o = h.pos + T * eps;
+                                r2.d = T;
+                                // Beer-Lambert absorption over the in-glass
+                                // segment (exit crossings only): rich colour
+                                // through thick glass, near-clear at a graze.
+                                if (inside[j])
+                                {
+                                    const double seg = std::max(h.t - entryT[j], 0.0);
+                                    // POV-Ray interior fade:
+                                    //   transmittance = fade_color^((d/fadeDistance)^fadePower)
+                                    // with fade_color = the surface albedo.
+                                    // Quadratic in distance (power 2): thick
+                                    // paths sink deep into the colour while
+                                    // grazing thin paths stay bright — the
+                                    // signature of POV glass.
+                                    const double fd = cs.glassFadeDist > 0.0
+                                        ? cs.glassFadeDist : glassFadeDist;
+                                    const double fp = cs.glassFadePower > 0.0
+                                        ? cs.glassFadePower : glassFadePower;
+                                    const double e = std::pow(seg / std::max(fd, 1e-6),
+                                                              std::max(fp, 0.1));
+                                    absorb[j].r *= std::pow(std::max(alb.r, 0.0), e);
+                                    absorb[j].g *= std::pow(std::max(alb.g, 0.0), e);
+                                    absorb[j].b *= std::pow(std::max(alb.b, 0.0), e);
+                                }
+                                subIn.push_back(inside[j] ? char(0) : char(1));
+                                subET.push_back(inside[j] ? entryT[j] : h.t);
+                                subAbs.push_back(absorb[j]);
+                                subIdx.push_back(int(j));
+                                sub.push_back(r2);
+                                continue;
+                            }
+                            subIn.push_back(inside[j]);
+                            subET.push_back(entryT[j]);
+                            subAbs.push_back(absorb[j]);
+                            subIdx.push_back(int(j));
+                            sub.push_back(r2);
+                        }
+                        if (!sub.empty())
+                        {
+                            const std::vector<Rgba> subCols =
+                                traceGlass(sub, depth + 1, subAbs, subIn, subET);
+                            for (size_t k = 0; k < subIdx.size(); ++k)
+                                out[subIdx[k]] = subCols[k];
+                        }
+                        return out;
+                    };
+                    {
+                        // Primary glass hits: refract INTO the glass and
+                        // replace the opaque diffuse shading with the
+                        // transmitted colour.
+                        std::vector<Ray> gr;
+                        std::vector<int> gIdx;
+                        std::vector<Rgba> gAbs;
+                        std::vector<char> gIn;
+                        std::vector<double> gET;
+                        for (int j = 0; j < nRays; ++j)
+                        {
+                            if (!best[j].found)
+                                continue;
+                            const CompiledSurface& cs = *compiled[best[j].surface];
+                            if (!cs.glass)
+                                continue;
+                            Vec3 N = best[j].normal.normalized();
+                            if (rays[j].d.dot(N) > 0)
+                                N = -N;
+                            const double cosI = saturate(-rays[j].d.dot(N));
+                            const double eta = 1.0 / cs.glassIor;
+                            const double sin2T = eta * eta * (1.0 - cosI * cosI);
+                            Vec3 T;
+                            if (sin2T > 1.0)
+                                T = (rays[j].d - N * (2.0 * rays[j].d.dot(N))).normalized();
+                            else
+                                // Vector Snell: T = eta*d + N*(eta*cosI - sqrt(k)).
+                                T = (rays[j].d * eta
+                                     + N * (eta * cosI - std::sqrt(1.0 - sin2T)))
+                                       .normalized();
+                            const double eps = subRayOffset(best[j], compiled, paramThreshold);
+                            Ray r2;
+                            r2.o = best[j].pos + T * eps;
+                            r2.d = T;
+                            r2.tMin = 1e-3;
+                            gr.push_back(r2);
+                            gIdx.push_back(j);
+                            gAbs.push_back(Rgba{1, 1, 1, 1});
+                            gIn.push_back(char(1));
+                            // The entry crossing IS this ray's origin: the
+                            // absorption segment is measured from t = 0 (using
+                            // the camera ray's t here would make the segment
+                            // length negative and skip absorption entirely —
+                            // the balls would render crystal-clear).
+                            gET.push_back(0.0);
+                        }
+                        if (!gr.empty())
+                        {
+                            const std::vector<Rgba> cols = traceGlass(gr, 1, gAbs, gIn, gET);
+                            for (size_t k = 0; k < gIdx.size(); ++k)
+                            {
+                                const Rgba& c = cols[k];
+                                // Inner glow: real glass scatters a little
+                                // light; a fraction of the surface's own
+                                // lit shading added to the transmission gives
+                                // the luminous look of thick coloured glass
+                                // (pure transmission renders stacked balls
+                                // nearly black).
+                                Rgba alb{0, 0, 0, 1};
+                                const Rgba lit = shadeHit(best[gIdx[k]], compiled, &alb);
+                                const double kGlow = glassGlow;
+                                shaded[gIdx[k]] = Rgba{c.r + kGlow * lit.r,
+                                                       c.g + kGlow * lit.g,
+                                                       c.b + kGlow * lit.b, 1.0};
+                                // Direct dielectric specular (POV finish
+                                // { phong ... }): additive, UNtinted by the
+                                // glass colour, and independent of Fresnel
+                                // and Beer-Lambert absorption — the crisp
+                                // white highlight dot on every ball. (The
+                                // glow term above carries only glassGlow of
+                                // shadeHit's specular, which is far too
+                                // faint to read as a highlight.)
+                                if (glassSpec > 0.0 && !lights.empty())
+                                {
+                                    const Hit& bh = best[gIdx[k]];
+                                    Vec3 Nn = bh.normal.normalized();
+                                    if (rays[gIdx[k]].d.dot(Nn) > 0)
+                                        Nn = -Nn;
+                                    const Vec3 Dd = rays[gIdx[k]].d;
+                                    double sr = 0, sg = 0, sb = 0;
+                                    for (size_t li = 0; li < lights.size(); ++li)
+                                    {
+                                        const Light& Lg = lights[li];
+                                        const Vec3 Lv = effLightVec(li, bh.pos) - bh.pos;
+                                        const double ll = std::sqrt(Lv.x * Lv.x
+                                                                  + Lv.y * Lv.y
+                                                                  + Lv.z * Lv.z);
+                                        if (ll < 1e-9) continue;
+                                        const Vec3 Lhat = Lv * (1.0 / ll);
+                                        // Blinn half vector: H = normalize(L + V),
+                                        // V = -ray direction.
+                                        const Vec3 Hv = Lhat - Dd;
+                                        const double hl = std::sqrt(Hv.x * Hv.x
+                                                                  + Hv.y * Hv.y
+                                                                  + Hv.z * Hv.z);
+                                        if (hl < 1e-9) continue;
+                                        const double ndh = Nn.dot(Hv) / hl;
+                                        if (ndh <= 0.0) continue;
+                                        const double sh = Lg.shininess > 0.0
+                                                        ? Lg.shininess : 1.0;
+                                        const double sp = std::pow(ndh, sh);
+                                        sr += Lg.specular.r * sp;
+                                        sg += Lg.specular.g * sp;
+                                        sb += Lg.specular.b * sp;
+                                    }
+                                    Rgba& oc = shaded[gIdx[k]];
+                                    oc.r += sr * glassSpec;
+                                    oc.g += sg * glassSpec;
+                                    oc.b += sb * glassSpec;
+                                }
+                            }
+                        }
+                    }
+
                 // ---- Reflection (POV-Ray style mirror) ---------------------
                 // Rays whose primary hit is reflective spawn a reflection ray;
                 // the reflected colors are traced recursively (batched per
                 // depth level) and composited over the primary color.
-                if ((reflection.amountMax > 0.0 || reflection.amountMin > 0.0)
+                // Glass and metal surfaces always get their mirror term,
+                // even without a Reflection block in the script.
+                bool anyGlass = false, anyMetal = false;
+                for (size_t i = 0; i < compiled.size(); ++i)
+                    if (compiled[i]->visible &&
+                        (compiled[i]->glass || compiled[i]->isMetal))
+                    { anyGlass = anyGlass || compiled[i]->glass;
+                      anyMetal = anyMetal || compiled[i]->isMetal; }
+                if ((reflection.amountMax > 0.0 || reflection.amountMin > 0.0
+                     || anyGlass || anyMetal)
                     && reflection.maxDepth >= 1)
                 {
+                    // Mirror weight for a glass surface: the Schlick Fresnel
+                    // term CLAMPED between reflection bounds
+                    // (POV finish { reflection { min, max fresnel on } }).
+                    // Defaults 0.08..0.25 — pure Schlick would blow grazing
+                    // rims out to a full mirror; the clamped look is the
+                    // classic POV glass.
+                    auto glassWeight = [this](double ior, double cosI) -> double
+                    {
+                        cosI = saturate(cosI);
+                        const double r0 = (ior - 1.0) / (ior + 1.0);
+                        const double f0 = r0 * r0;
+                        const double x = 1.0 - cosI;
+                        const double F = f0 + (1.0 - f0) * x * x * x * x * x;
+                        const double rMin = reflection.amountMin > 0.0
+                                          ? reflection.amountMin : 0.08;
+                        const double rMax = reflection.amountMax > 0.0
+                                          ? reflection.amountMax : 0.25;
+                        return saturate(rMin + (rMax - rMin) * F);
+                    };
                     // Reflectance weight for a given cosine of incidence
                     // (POV-Ray's reflection block: min/max + fresnel/falloff).
                     auto reflectionWeight = [this](double cosI) -> double
@@ -2880,13 +3333,20 @@ public:
                         return saturate(reflection.amountMin
                                         + (reflection.amountMax - reflection.amountMin) * w);
                     };
+                    // Metal mirror weight: Fresnel-ish clamp (POV metals
+                    // reflect 60-95%, no dielectric F0 dip).
+                    auto metalWeight = [](double cosI) -> double
+                    {
+                        const double x = 1.0 - saturate(cosI);
+                        return saturate(0.72 + 0.23 * x * x);
+                    };
                     // Composite a reflected color over a base color
                     // (metallic tint + iridescence + exponent + linear blend).
                     auto applyReflection = [this](const Rgba& base, Rgba refl,
                                                   double amount, const Rgba& albedo,
-                                                  double cosI) -> Rgba
+                                                  double cosI, bool metal) -> Rgba
                     {
-                        if (reflection.metallic)
+                        if (metal || reflection.metallic)
                         {
                             refl.r *= albedo.r; refl.g *= albedo.g; refl.b *= albedo.b;
                         }
@@ -2975,8 +3435,12 @@ public:
                                     continue;
                                 if (compiled[h.surface]->noReflection)
                                     continue;
-                                const double amount =
-                                    reflectionWeight(std::fabs(rr[j].d.dot(h.normal)));
+                                const double amount = compiled[h.surface]->glass
+                                    ? glassWeight(compiled[h.surface]->glassIor,
+                                                  std::fabs(rr[j].d.dot(h.normal)))
+                                    : (compiled[h.surface]->isMetal
+                                        ? metalWeight(std::fabs(rr[j].d.dot(h.normal)))
+                                        : reflectionWeight(std::fabs(rr[j].d.dot(h.normal))));
                                 if (amount <= 1e-4)
                                     continue;
                                 sub.push_back(reflectionRay(rr[j], h));
@@ -2991,7 +3455,7 @@ public:
                                 for (size_t k = 0; k < subIdx.size(); ++k)
                                     out[subIdx[k]] = applyReflection(out[subIdx[k]],
                                                  subColors[k], subAmt[k], subAlbedo[k],
-                                                 subCos[k]);
+                                                 subCos[k], compiled[best2[subIdx[k]].surface]->isMetal);
                             }
                             return out;
                         };
@@ -3001,14 +3465,19 @@ public:
                     std::vector<double> reflAmt;
                     std::vector<double> reflCos;
                     std::vector<Rgba> reflAlbedo;
+                    std::vector<char> reflMetal;
                     for (int j = 0; j < nRays; ++j)
                     {
                         if (!best[j].found)
                             continue;
                         if (compiled[best[j].surface]->noReflection)
                             continue;
-                        const double amount =
-                            reflectionWeight(std::fabs(rays[j].d.dot(best[j].normal)));
+                        const double amount = compiled[best[j].surface]->glass
+                            ? glassWeight(compiled[best[j].surface]->glassIor,
+                                          std::fabs(rays[j].d.dot(best[j].normal)))
+                            : (compiled[best[j].surface]->isMetal
+                                ? metalWeight(std::fabs(rays[j].d.dot(best[j].normal)))
+                                : reflectionWeight(std::fabs(rays[j].d.dot(best[j].normal))));
                         if (amount <= 1e-4)
                             continue;
                         reflRays.push_back(reflectionRay(rays[j], best[j]));
@@ -3018,6 +3487,7 @@ public:
                         Rgba albedo{0, 0, 0, 1};
                         shadeHit(best[j], compiled, &albedo);
                         reflAlbedo.push_back(albedo);
+                        reflMetal.push_back(compiled[best[j].surface]->isMetal ? char(1) : char(0));
                     }
                     if (!reflIdx.empty())
                     {
@@ -3027,7 +3497,8 @@ public:
                             const int j = reflIdx[k];
                             shaded[j] = applyReflection(shaded[j], reflColors[k],
                                                        reflAmt[k], reflAlbedo[k],
-                                                       reflCos[k]);
+                                                       reflCos[k],
+                                                       reflMetal[k] != 0);
                         }
                     }
                 }
@@ -3058,6 +3529,11 @@ public:
                         ++count;
                     }
                     if (count > 0) { ar /= count; ag /= count; ab /= count; }
+                    // Tone mapping (linear, pre-gamma).
+                    if (toneMap == 1)
+                    { ar = toneMap1(ar); ag = toneMap1(ag); ab = toneMap1(ab); }
+                    else if (toneMap == 2)
+                    { ar = toneMap2(ar); ag = toneMap2(ag); ab = toneMap2(ab); }
                     // Gamma correction.
                     ar = std::pow(saturate(ar), invGamma);
                     ag = std::pow(saturate(ag), invGamma);
@@ -3093,6 +3569,17 @@ public:
                         break;
                     }
                     renderRow(row, compiled);
+                    // Publish the finished scanline to the progressive
+                    // preview (GUI polls the version counter).
+                    if (previewSink)
+                    {
+                        QMutexLocker lk(&previewSink->mutex);
+                        if (!previewSink->img.isNull())
+                            std::memcpy(previewSink->img.scanLine(row),
+                                        image.scanLine(row),
+                                        std::size_t(width) * 4u);
+                        previewSink->version.fetch_add(1);
+                    }
                     if (progressCounter)
                         progressCounter->store(int(float(rowsDone.fetch_add(1) + 1) * 100.0f / float(height)));
                 }
@@ -3218,6 +3705,19 @@ public:
             cs->boxMax = Vec3(s.boxMax.x(), s.boxMax.y(), s.boxMax.z());
             cs->emissive = s.emissive;
             cs->noReflection = s.noReflection;
+            cs->glass = s.glass;
+            cs->glassIor = s.glassIor;
+            cs->glassFadeDist = s.glassFadeDist;
+            cs->glassFadePower = s.glassFadePower;
+            cs->hasTint = s.hasTint;
+            cs->tint = s.tint;
+            cs->shadingScale = s.shadingScale;
+            cs->hasShininess = s.hasShininess;
+            cs->shininess = s.shininess;
+            cs->isMetal = s.isMetal;
+            cs->hasBumps = s.hasBumps;
+            cs->bumpAmount = s.bumpAmount;
+            cs->bumpScale = s.bumpScale;
             cs->ignoreColorOverride = s.ignoreColorOverride;
             cs->cndAccept = s.cndAccept;
 
@@ -3324,6 +3824,13 @@ public:
                 MPParser* p = buildParser(s.condition, shVars, constants, funcLinks, ptrFuncs, batch, &sharedSlots);
                 if (p) { ownership.push_back(std::unique_ptr<MPParser>(p)); cs->condition = p; }
             }
+            if (!s.bumpExpr.empty())
+            {
+                // Custom bump function: variables x,y,z,t (scalars only).
+                MPParser* p = buildParser(s.bumpExpr, "x,y,z,t", constants,
+                                          funcLinks, ptrFuncs, batch, &sharedSlots);
+                if (p) { ownership.push_back(std::unique_ptr<MPParser>(p)); cs->bumpParser = p; }
+            }
             compiled.push_back(std::move(cs));
         }
 
@@ -3373,7 +3880,7 @@ private:
     Rgba shadeHit(const Hit& best,
                   const std::vector<std::unique_ptr<CompiledSurface> >& compiled,
                   Rgba* albedoOut = nullptr,
-                  const std::vector<double>* shadow = nullptr,
+                  const std::vector<Vec3>* shadow = nullptr,
                   double ambientScale = 1.0,
                   const Vec3* missDir = nullptr)
     {
@@ -3395,6 +3902,16 @@ private:
         // (unless the surface keeps its own — the checker floor).
         if (hasColorOverride && !cs.ignoreColorOverride)
             albedo = colorOverride;
+        // Per-surface pigment (Materials[].Pigment / preset) replaces the
+        // albedo; finish { ambient/diffuse } scales the lit body (metals
+        // keep almost none).
+        if (cs.hasTint)
+            albedo = cs.tint;
+        if (cs.shadingScale != 1.0)
+        {
+            albedo.r *= cs.shadingScale; albedo.g *= cs.shadingScale;
+            albedo.b *= cs.shadingScale;
+        }
         if (albedoOut)
             *albedoOut = albedo;
         // Emissive surfaces (the checker floor) ignore the lights.
@@ -3402,6 +3919,47 @@ private:
             return Rgba{albedo.r, albedo.g, albedo.b, albedo.a};
 
         Vec3 N = backFacing ? -best.normal : best.normal;
+
+        // normal { bumps amount scale }: tilt N against the tangent-plane
+        // component of the bump function's gradient (central differences).
+        // Without a custom expression, a built-in sine turbulence stands in
+        // for POV's default bumps pattern.
+        if (cs.hasBumps && cs.bumpAmount != 0.0)
+        {
+            const double bs = cs.bumpScale > 0.0 ? cs.bumpScale : 1.0;
+            const double e = 1e-3;
+            double vals[4];
+            auto bumpAt = [&](double x, double y, double z) -> double
+            {
+                if (cs.bumpParser)
+                {
+                    vals[0] = x; vals[1] = y; vals[2] = z; vals[3] = time;
+                    const double v = cs.bumpParser->Eval(vals);
+                    return std::isfinite(v) ? v : 0.0;
+                }
+                // Built-in turbulence (POV-style random-looking pattern).
+                // High base frequency: POV 'bumps' patterns are fine-grained
+                // even at small scales (scale 0.1 still reads as lumps).
+                return 0.55 * std::sin(21.7 * x + 13.1 * y)
+                     + 0.55 * std::sin(17.3 * y - 25.9 * z + 7.0)
+                     + 0.40 * std::sin(31.1 * z + 19.7 * x - 11.0);
+            };
+            const double px = best.pos.x * bs, py = best.pos.y * bs, pz = best.pos.z * bs;
+            const double gx = (bumpAt(px + e, py, pz) - bumpAt(px - e, py, pz)) / (2 * e);
+            const double gy = (bumpAt(px, py + e, pz) - bumpAt(px, py - e, pz)) / (2 * e);
+            const double gz = (bumpAt(px, py, pz + e) - bumpAt(px, py, pz - e)) / (2 * e);
+            const Vec3 g(gx, gy, gz);
+            const Vec3 gT = g - N * g.dot(N);          // tangent-plane part
+            const double gl = gT.length();
+            if (gl > 1e-12)
+            {
+                // Bounded tilt: more slope -> stronger bump, never flipping N.
+                const double k = std::fabs(cs.bumpAmount) * std::min(gl, 4.0) / (gl + 1.0);
+                const Vec3 Np = (N - gT * (k / gl)).normalized();
+                if (Np.length() > 0.5)
+                    N = Np;
+            }
+        }
 
         Rgba color{0, 0, 0, 0};
         for (size_t li = 0; li < lights.size(); ++li)
@@ -3416,14 +3974,14 @@ private:
             color.g += L.ambient.g * albedo.g * ambientScale;
             color.b += L.ambient.b * albedo.b * ambientScale;
             color.a += L.ambient.a * albedo.a;
-            // Shadow: the occluded fraction for this light (soft shadows
-            // average light-disk samples) scales the directional terms; a
-            // fully blocked light contributes nothing.
-            const double occ = (shadow && li < shadow->size())
-                             ? saturate((*shadow)[li]) : 0.0;
-            if (occ >= 1.0)
+            // Shadow: the per-channel occluded fraction for this light (soft
+            // shadows average light-disk samples) scales the directional
+            // terms per channel — glass occluders tint the shadow instead of
+            // blocking it (coloured shadows).
+            const Vec3 occV = (shadow && li < shadow->size())
+                             ? (*shadow)[li] : Vec3(0, 0, 0);
+            if (occV.x >= 1.0 && occV.y >= 1.0 && occV.z >= 1.0)
                 continue;
-            const double lsun = 1.0 - occ;
             // Distance attenuation (POV-Ray attenuation{}): point/area
             // lights with attenFactor > 0 fade with distance; directional
             // lights (sun) never attenuate.
@@ -3480,8 +4038,10 @@ private:
                 // POV-Ray brilliance: sharpen the diffuse falloff.
                 const double ndlT = (L.brilliance > 0.0) ? std::pow(ndl, L.brilliance) : ndl;
                 Vec3 H = (Lv + V).normalized();
+                // finish { phong_size }: per-surface specular exponent.
+                const double sh = cs.hasShininess ? cs.shininess : L.shininess;
                 const double ndh = std::max(N.dot(H), 0.0);
-                const double spec = (ndh > 0 && L.shininess > 0) ? std::pow(ndh, L.shininess) : 0.0;
+                const double spec = (ndh > 0 && sh > 0) ? std::pow(ndh, sh) : 0.0;
                 dR += L.diffuse.r * albedo.r * ndlT + L.specular.r * sr * spec;
                 dG += L.diffuse.g * albedo.g * ndlT + L.specular.g * sg * spec;
                 dB += L.diffuse.b * albedo.b * ndlT + L.specular.b * sb * spec;
@@ -3492,11 +4052,13 @@ private:
             }
             if (cnt > 0)
             {
-                const double inv = lsun * atten / double(cnt);
-                color.r += inv * dR;
-                color.g += inv * dG;
-                color.b += inv * dB;
-                color.a += inv * dA;
+                const double invA = atten / double(cnt);
+                color.r += (1.0 - saturate(occV.x)) * invA * dR;
+                color.g += (1.0 - saturate(occV.y)) * invA * dG;
+                color.b += (1.0 - saturate(occV.z)) * invA * dB;
+                const double occL = 0.3333 * (saturate(occV.x) + saturate(occV.y)
+                                              + saturate(occV.z));
+                color.a += (1.0 - occL) * invA * dA;
             }
         }
         return color;
@@ -3517,10 +4079,68 @@ private:
         double ux = skyAx, uy = skyAy, uz = skyAz;
         if (len < 1e-12) { ux = 0.0; uy = 0.0; uz = 1.0; len = 1.0; }
         ux /= len; uy /= len; uz /= len;
-        const double t = saturate(0.5 * (1.0 + dir.x * ux + dir.y * uy + dir.z * uz));
-        return Rgba{skyBottom.r + (skyTop.r - skyBottom.r) * t,
-                    skyBottom.g + (skyTop.g - skyBottom.g) * t,
-                    skyBottom.b + (skyTop.b - skyBottom.b) * t, 1.0};
+        const double tRaw = saturate(0.5 * (1.0 + dir.x * ux + dir.y * uy + dir.z * uz));
+        double t = tRaw;
+        if (skyPower > 1.0)
+            t = saturate(0.5 + (t - 0.5) * skyPower);
+        double r = skyBottom.r + (skyTop.r - skyBottom.r) * t;
+        double g = skyBottom.g + (skyTop.g - skyBottom.g) * t;
+        double b = skyBottom.b + (skyTop.b - skyBottom.b) * t;
+        // Procedural clouds ("Background"."Clouds"): fBm value noise in
+        // ray-direction space — POV's sky_sphere pigments are turbulence
+        // thresholded into cumulus puffs, so the noise is smoothstep-ed at
+        // 0.52..0.78 to give fluffy billows instead of streaks, faded
+        // toward the horizon and the zenith so the cloud bank sits mid-sky.
+        if (skyClouds > 0.0)
+        {
+            const double dl = std::sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
+            const double dx = dir.x / (dl > 1e-12 ? dl : 1.0);
+            const double dy = dir.y / (dl > 1e-12 ? dl : 1.0);
+            const double dz = dir.z / (dl > 1e-12 ? dl : 1.0);
+            // Elevation above the sky axis: clouds live between horizon
+            // (t~0.5) and zenith (t~1).
+            // The cloud band uses the RAW elevation parameter — the
+            // gradient zoom must not squeeze it away (a zoomed t near 1
+            // would collapse 4t(1-t) and erase the puffs).
+            const double band = 4.0 * tRaw * (1.0 - tRaw);    // 0..1, peak mid-sky
+            // Frequency tuned to the VISIBLE sky: a typical frame spans
+            // ~50 degrees (~0.9 direction units), so scale ~3 puts 2-3
+            // distinct puffs across a typical view — much lower and the
+            // whole sky is one smooth gradient, much higher and the puffs
+            // turn to streaks.
+            // Offset chosen so a typical front-lit composition sees the
+            // cloud bank on one side and clear blue on the other (the
+            // reference's asymmetric sky).
+            const double f = cloudFbm(dx * 3.0 - 1.7, dy * 3.0 - 3.2, dz * 3.0 + 11.8);
+            // smoothstep(0.54, 0.74): a high, narrow threshold keeps the
+            // sky between puffs clear and the puffs bright.
+            double w = saturate((f - 0.54) / 0.20);
+            w = w * w * (3.0 - 2.0 * w);
+            const double cl = w * band * skyClouds;
+            r += (0.97 - r) * cl;
+            g += (0.97 - g) * cl;
+            b += (0.99 - b) * cl;
+        }
+        // Sun disc: blended in after the gradient/clouds; the radiance is
+        // intentionally HDR (x8) so tone mapping rolls it off filmically.
+        if (hasSun)
+        {
+            const double dl2 = std::sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
+            const double sx = dir.x / (dl2 > 1e-12 ? dl2 : 1.0);
+            const double sy = dir.y / (dl2 > 1e-12 ? dl2 : 1.0);
+            const double sz = dir.z / (dl2 > 1e-12 ? dl2 : 1.0);
+            const double dcos = sx * sunDir.x + sy * sunDir.y + sz * sunDir.z;
+            if (dcos > sunCosSoft)
+            {
+                const double span = sunCosEdge - sunCosSoft;
+                const double t = span > 1e-9 ? saturate((dcos - sunCosSoft) / span) : 1.0;
+                const double k = 8.0;
+                r += (sunColor.r * k - r) * t;
+                g += (sunColor.g * k - g) * t;
+                b += (sunColor.b * k - b) * t;
+            }
+        }
+        return Rgba{r, g, b, 1.0};
     }
     Vec3 lightVec(size_t i) const
     {
@@ -3613,6 +4233,47 @@ void RayTracer::clearColorOverride() { d->hasColorOverride = false; }
 void RayTracer::setGamma(double gamma) { d->gamma = gamma; }
 void RayTracer::setBackground(const Rgba& color) { d->background = color; }
 
+void RayTracer::setSkyClouds(double amount)
+{
+    d->skyClouds = amount < 0.0 ? 0.0 : (amount > 1.0 ? 1.0 : amount);
+}
+
+void RayTracer::setPreview(std::shared_ptr<RTPreview> sink)
+{
+    d->previewSink = sink;
+}
+
+void RayTracer::setToneMapping(int mode)
+{
+    d->toneMode = mode < 0 ? 0 : (mode > 2 ? 2 : mode);
+}
+
+void RayTracer::setGlassSpec(double s)
+{
+    d->glassSpec = s < 0.0 ? 0.0 : (s > 4.0 ? 4.0 : s);
+}
+
+void RayTracer::setSkyGradientPower(double p)
+{
+    d->skyPower = p < 1.0 ? 1.0 : (p > 12.0 ? 12.0 : p);
+}
+
+void RayTracer::setSun(const QVector3D& dir, const Rgba& color,
+                       double angleDegrees, double featherDegrees)
+{
+    const double l = std::sqrt(double(dir.x() * dir.x() + dir.y() * dir.y()
+                                      + dir.z() * dir.z()));
+    if (l < 1e-9) return;
+    d->sunDir = Vec3(double(dir.x()) / l, double(dir.y()) / l, double(dir.z()) / l);
+    d->sunColor = color;
+    const double kPiL = 3.14159265358979323846 / 180.0;
+    const double a = std::max(0.05, angleDegrees) * kPiL;
+    const double f = std::max(0.0, featherDegrees) * kPiL;
+    d->sunCosEdge = std::cos(a);
+    d->sunCosSoft = std::cos(a + f);
+    d->hasSun = true;
+}
+
 void RayTracer::setSkyGradient(const Rgba& top, const Rgba& bottom, const QVector3D& axis)
 {
     d->skyGradient = true;
@@ -3630,6 +4291,21 @@ void RayTracer::setIridescence(double amount, double thicknessNm, double ior)
     d->iridAmount = amount < 0.0 ? 0.0 : (amount > 1.0 ? 1.0 : amount);
     d->iridThickness = thicknessNm > 1.0 ? thicknessNm : 420.0;
     d->iridIor = ior > 1.0 ? ior : 1.45;
+}
+
+void RayTracer::setGlassFadeDistance(double dist)
+{
+    d->glassFadeDist = dist > 1e-6 ? dist : 1.5;
+}
+
+void RayTracer::setGlassFadePower(double p)
+{
+    d->glassFadePower = p > 0.1 ? p : 2.0;
+}
+
+void RayTracer::setGlassGlow(double k)
+{
+    d->glassGlow = k < 0.0 ? 0.0 : k;
 }
 
 void RayTracer::setLightAreaRadius(double radius)

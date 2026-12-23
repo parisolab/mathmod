@@ -21,6 +21,7 @@
 #define RAYTRACER_H
 
 #include <QImage>
+#include <QMutex>
 #include <QVector3D>
 #include <string>
 #include <vector>
@@ -153,6 +154,41 @@ struct Surface
 
     Shading shading;
     bool visible = true;
+
+    // Glass/transmission (POV-Ray interior{}): the surface renders as
+    // refractive glass — Snell-refracted transmission rays with
+    // Beer-Lambert absorption tinted by the surface albedo, total internal
+    // reflection, and the mirror reflection weighted by the Fresnel term
+    // of glassIor. Script key: "RayTrace"."Glass".
+    bool glass = false;
+    double glassIor = 1.5;
+    // POV-Ray interior fade: transmittance = albedo^((d/fadeDistance)^fadePower).
+    // Quadratic in distance (fadePower 2): thick paths go deep, grazing
+    // thin paths stay bright. Script keys "Glass"."FadeDistance"/"FadePower";
+    // 0 = use the tracer default (setGlassFadeDistance/Power).
+    double glassFadeDist = 0.0;
+    double glassFadePower = 0.0;
+
+    // --- POV-style per-surface material overrides (script "Materials") ----
+    // pigment: replaces the surface's shaded albedo.
+    bool hasTint = false;
+    Rgba tint{1, 1, 1, 1};
+    // finish { ambient/diffuse }: scales the surface's lit albedo (metals
+    // keep almost no diffuse body).
+    double shadingScale = 1.0;
+    // finish { phong_size }: per-surface specular exponent (0 = light's).
+    bool hasShininess = false;
+    double shininess = 80.0;
+    // Metal: mirror reflection (Fresnel clamped) tinted by the pigment,
+    // with the diffuse body suppressed by shadingScale.
+    bool isMetal = false;
+    // normal { bumps amount scale }: perturbs the shading normal along the
+    // gradient of a bump function (built-in turbulence, or bumpExpr with
+    // variables x,y,z,t); bumpScale scales the pattern coordinates.
+    bool hasBumps = false;
+    double bumpAmount = 0.3;
+    double bumpScale = 1.0;
+    std::string bumpExpr;
 
     // Component index this surface belongs to (viewer/model order). Shading
     // parsers get it as the "cmpId" constant, mirroring MathMod's color
@@ -378,6 +414,31 @@ public:
     // pointing along -axis) to `top` (rays along +axis). Script key
     // "RayTrace"."Background": { "Top": [...], "Bottom": [...], "Axis": [...] }.
     void setSkyGradient(const Rgba& top, const Rgba& bottom, const QVector3D& axis);
+    // Blend sharpening for the sky gradient: the parameter is zoomed
+    // about the horizon, t' = saturate(0.5 + (t-0.5)*power). 4-8 keeps a
+    // thin white horizon band and reaches the top colour degrees above it
+    // (POV sky_sphere look). Script key "RayTrace"."Background".
+    // "GradientPower" (1 = linear, default).
+    void setSkyGradientPower(double power);
+    // Procedural cloud amount over the sky gradient (0 = clear, 0..1).
+    // Script key "RayTrace"."Background"."Clouds".
+    void setSkyClouds(double amount);
+    // Tone mapping applied on the linear, AA-averaged colour before the
+    // gamma encode: 0 = none, 1 = Reinhard, 2 = ACES filmic. Script key
+    // "RayTrace"."Global"."ToneMapping": "none"|"reinhard"|"filmic".
+    void setToneMapping(int mode);
+    // Direct dielectric specular weight on glass surfaces (POV finish
+    // phong weight): additive white highlights, independent of the glow
+    // term, Fresnel and absorption. Script key "RayTrace"."Glass"."Spec"
+    // (default 1, 0 disables).
+    void setGlassSpec(double weight);
+    // HDR sun disc in the sky (direction points TOWARD the sun; angle and
+    // feather in degrees). Pairs beautifully with tone mapping — the disc
+    // renders at 8x radiance and rolls off filmically. Script key
+    // "RayTrace"."Background"."Sun": { "Direction": [...], "Color": [...],
+    // "Angle": deg, "Feather": deg }.
+    void setSun(const QVector3D& dir, const Rgba& color,
+                double angleDegrees, double featherDegrees);
     // Thin-film iridescence: tints reflected colours with the oil-slick hue
     // sweep of an interference film (amount 0..1, thickness in nm, film
     // index of refraction). Script key "RayTrace"."Iridescence".
@@ -385,6 +446,13 @@ public:
     // Area-light radius (world units) applied to every light; 0 = point
     // lights. Script key "RayTrace"."Lighting"."AreaRadius".
     void setLightAreaRadius(double radius);
+    // Glass tuning ("RayTrace"."Glass"): FadeDistance/FadePower shape the
+    // POV-Ray interior fade (albedo^((d/dist)^power)); Glow = fraction of
+    // the surface's lit shading added to the transmission (the material's
+    // ambient+diffuse body).
+    void setGlassFadeDistance(double d);
+    void setGlassFadePower(double p);
+    void setGlassGlow(double k);
     void setAntiAliasing(int samplesPerPixel);      // supersampling (default 1)
     // Rays per Eval4 batch. Script key "RTBatch" (integer, in the Iso3D /
     // Param3D / ... block) sets it per model; values are clamped to
@@ -448,6 +516,21 @@ public:
     // the flag from another thread (e.g. when its window is closed) while a
     // render is in flight.
     void setCancelFlag(std::shared_ptr<std::atomic<bool> > flag);
+
+    // Progressive preview: when a sink is set, render() keeps a live copy
+    // of the image as it traces — each finished scanline is copied into
+    // sink->img under sink->mutex and sink->version is incremented. The
+    // caller (GUI thread) polls version() and deep-copies img when it
+    // changes, showing the render build up tile-region by tile-region.
+    // The sink is caller-owned (shared_ptr), so it stays valid even after
+    // render() returns or the RayTracer is destroyed.
+    struct RTPreview
+    {
+        QMutex mutex;
+        QImage img;
+        std::atomic<int> version{0};
+    };
+    void setPreview(std::shared_ptr<RTPreview> sink);
 
     // Render the scene and return the image. Returns a null image on error.
     QImage render(int width, int height);

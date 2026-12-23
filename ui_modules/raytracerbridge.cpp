@@ -71,6 +71,120 @@ double evalScalar(const std::string& expr, MasterThread* mt, bool& ok)
     return v;
 }
 
+// ---- POV-style per-component materials (script "Materials" array) --------
+// textures.inc-style presets by Name, plus explicit keys that override or
+// extend a preset:
+//   "Name": "Ruby_Glass" | "Gold_Metal" | ... (built-in table below)
+//   "Pigment": { "Rgb": [r,g,b] }     — flat pigment (replaces albedo)
+//   "Normal":  { "Bumps": A, "Scale": S, "Expr": "f(x,y,z,t)" }
+//   "Finish":  { "PhongSize": N, "Ambient": A, "Diffuse": D }
+//   "Metal": true                     — tinted mirror body
+//   "Glass": true | { "Ior": R, "FadeDistance": D, "FadePower": P }
+static void applyPovPreset(const QString& rawName, raytracer::Surface& s)
+{
+    using namespace raytracer;
+    const QString n = rawName.trimmed();
+    if (n.isEmpty())
+        return;
+    // Glass presets: the pigment IS the interior fade colour.
+    auto glassPreset = [&s](double r, double g, double b, double fadeDist)
+    {
+        s.glass = true; s.glassIor = 1.5;
+        s.glassFadeDist = fadeDist; s.glassFadePower = 2.0;
+        s.hasTint = true; s.tint = Rgba{r, g, b, 1.0};
+    };
+    auto metalPreset = [&s](double r, double g, double b,
+                            double body, double shine)
+    {
+        s.isMetal = true;
+        s.hasTint = true; s.tint = Rgba{r, g, b, 1.0};
+        s.shadingScale = body; s.hasShininess = true; s.shininess = shine;
+    };
+    if (n.compare("BumpYellow", Qt::CaseInsensitive) == 0)
+    {   // starter.pov: pigment Yellow + normal { bumps 0.3 scale 0.1 }
+        s.hasTint = true; s.tint = Rgba{1, 1, 0, 1};
+        s.hasBumps = true; s.bumpAmount = 0.3; s.bumpScale = 0.1;
+        s.hasShininess = true; s.shininess = 60;
+    }
+    else if (n.compare("Jade", Qt::CaseInsensitive) == 0)
+    {   // Jade + finish { phong .5 phong_size 20 }
+        s.hasTint = true; s.tint = Rgba{0.22, 0.55, 0.40, 1};
+        s.hasShininess = true; s.shininess = 20;
+    }
+    else if (n.compare("PinkAlabaster", Qt::CaseInsensitive) == 0)
+    {   s.hasTint = true; s.tint = Rgba{0.92, 0.78, 0.75, 1};
+        s.hasShininess = true; s.shininess = 10; }
+    else if (n.compare("NBglass", Qt::CaseInsensitive) == 0)
+        glassPreset(0.90, 0.93, 0.97, 1.5);
+    else if (n.compare("Ruby_Glass", Qt::CaseInsensitive) == 0)
+        glassPreset(0.85, 0.05, 0.10, 1.0);
+    else if (n.compare("Yellow_Glass", Qt::CaseInsensitive) == 0)
+        glassPreset(0.95, 0.80, 0.15, 1.0);
+    else if (n.compare("Vicks_Bottle_Glass", Qt::CaseInsensitive) == 0)
+        glassPreset(0.70, 0.90, 0.72, 1.2);
+    else if (n.compare("Silver_Metal", Qt::CaseInsensitive) == 0)
+        metalPreset(0.76, 0.76, 0.76, 0.28, 200);
+    else if (n.compare("Gold_Metal", Qt::CaseInsensitive) == 0)
+        metalPreset(1.00, 0.78, 0.30, 0.32, 150);
+    else if (n.compare("Copper_Metal", Qt::CaseInsensitive) == 0)
+        metalPreset(0.92, 0.52, 0.30, 0.32, 150);
+    else if (n.compare("Polished_Chrome", Qt::CaseInsensitive) == 0)
+        metalPreset(0.90, 0.90, 0.92, 0.22, 300);
+    else if (n.compare("New_Brass", Qt::CaseInsensitive) == 0)
+        metalPreset(0.88, 0.70, 0.30, 0.32, 150);
+    else if (n.compare("Bright_Bronze", Qt::CaseInsensitive) == 0)
+        metalPreset(0.80, 0.52, 0.28, 0.32, 120);
+    else if (n.compare("Soft_Silver", Qt::CaseInsensitive) == 0)
+        metalPreset(0.82, 0.82, 0.85, 0.30, 25);
+}
+
+static void applyScriptMaterial(const QJsonObject& mat, raytracer::Surface& s)
+{
+    using namespace raytracer;
+    if (mat.isEmpty())
+        return;
+    applyPovPreset(mat["Name"].toString(), s);
+    // Explicit keys (override / extend the preset).
+    const QJsonArray rgb = mat["Pigment"].toObject()["Rgb"].toArray();
+    if (rgb.size() >= 3 && rgb[0].isDouble() && rgb[1].isDouble() && rgb[2].isDouble())
+    {   s.hasTint = true;
+        s.tint = Rgba{rgb[0].toDouble(), rgb[1].toDouble(), rgb[2].toDouble(), 1.0}; }
+    const QJsonObject nor = mat["Normal"].toObject();
+    if (nor["Bumps"].isDouble())
+    {   s.hasBumps = true; s.bumpAmount = nor["Bumps"].toDouble(); }
+    if (nor["Scale"].isDouble() && nor["Scale"].toDouble() > 0.0)
+        s.bumpScale = nor["Scale"].toDouble();
+    if (nor["Expr"].isString() && !nor["Expr"].toString().trimmed().isEmpty())
+        s.bumpExpr = nor["Expr"].toString().trimmed().toStdString();
+    const QJsonObject fin = mat["Finish"].toObject();
+    if (fin["PhongSize"].isDouble() && fin["PhongSize"].toDouble() > 0.0)
+    {   s.hasShininess = true; s.shininess = fin["PhongSize"].toDouble(); }
+    if (fin.contains("Ambient") || fin.contains("Diffuse"))
+    {
+        const double a = fin["Ambient"].toDouble(0.0);
+        const double d = fin["Diffuse"].toDouble(0.0);
+        const double sc = 0.5 * (a + d);
+        if (sc > 0.0 || fin.contains("Diffuse"))
+            s.shadingScale = qBound(0.0, sc, 4.0);
+    }
+    if (mat["Metal"].isBool())
+        s.isMetal = mat["Metal"].toBool();
+    const QJsonValue gjv = mat["Glass"];
+    if (gjv.isBool() && gjv.toBool())
+        s.glass = true;
+    const QJsonObject go = mat["Glass"].toObject();
+    if (!go.isEmpty())
+    {
+        s.glass = true;
+        if (go["Ior"].isDouble() && go["Ior"].toDouble() > 1.0)
+            s.glassIor = go["Ior"].toDouble();
+        if (go["FadeDistance"].isDouble() && go["FadeDistance"].toDouble() > 0.0)
+            s.glassFadeDist = go["FadeDistance"].toDouble();
+        if (go["FadePower"].isDouble() && go["FadePower"].toDouble() > 0.1)
+            s.glassFadePower = go["FadePower"].toDouble();
+    }
+}
+
 // Parse one per-component procedural slot (the raw Texture/Pigment JSON
 // block held by the viewer) into ray-tracer shading. Returns false when the
 // slot is unusable.
@@ -283,6 +397,7 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
     // ---- ray tracer options: the "RayTrace" object (POV-Ray style) --------
     // "RayTrace": {
     //   "Global":     { "Batch": N, "Eval2": bool, "Samples": N },
+    //   "Glass":      true | { "Ior": R },   // refractive glass (transmission)
     //   "Tracing":    { "SphereTrace": bool | [per-component] },
     //   "Lighting":   { "Shadows": bool, "SoftRadius": R, "AreaRadius": R,
     //                   "Lights": [ { "Type": "point|area|directional",
@@ -297,10 +412,13 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
     //   "Atmosphere": { "Fog": { "Color": [r,g,b], "Density": D } },
     //   "AmbientOcclusion": { "Radius": R, "Intensity": I, "Samples": N },
     //   "Iridescence":   { "Amount": 0..1, "Thickness": nm, "Ior": n },
-    //   "Background":   { "Color": [r,g,b] } | [r,g,b]
+    //   "Global".{ "ToneMapping": "none"|"reinhard"|"filmic" }
+    //   "Background":   { "Color": [r,g,b] } | [r,g,b] | { gradient, "Clouds": R,
+    //                   "Sun": { "Direction": [...], "Color": [...], "Angle": d } }
     //                   | { "Top": [r,g,b], "Bottom": [r,g,b], "Axis": [x,y,z] },
     //   "Material":   "<MaterialList name>" | { inline material object },
-    //   "Floor":      bool | { "Checker": bool } }
+    //   "Floor":      bool | { "Checker": bool, "Low": a, "High": b,
+    //                         "Cells": n }  (consumed in mathmod.cpp)
     // ("Material" and "Floor" are consumed by MathMod::rayTraceCurrentModel,
     //  not here: they decorate the scene rather than configure the tracer.)
     // The legacy top-level keys (RTBatch / RTSphereTrace / RTShadows / Eval2)
@@ -308,10 +426,20 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
     // are scene-level options and apply to every model kind (Iso3D, Param3D,
     // Param3D_C, ...). Per-component SphereTrace is resolved in the Iso3D
     // surface loop below.
+    // Script "Materials" array: POV-style per-component materials
+    // (textures.inc-style presets by Name, or explicit Pigment/Normal/
+    // Finish/Metal/Glass keys). Index-aligned with the model components.
+    const QJsonArray scriptMaterials = modelJson["Materials"].toArray();
     // Script-driven multi-light rig ("Lighting"."Lights") — parsed here,
     // installed once the bounding volume gives center/radius for default
     // positions. bool = position defaulted (filled at install time).
     std::vector<std::pair<raytracer::Light, bool> > scriptLights;
+    // Glass/transmission ("Glass": true | { "Ior": R }) — applied to every
+    // surface of the model below.
+    bool rtGlass = false;
+    double rtGlassIor = 1.5;
+    double rtGlassFadeD = 0.0;   // 0 = tracer default
+    double rtGlassFadeP = 0.0;
     {
         const QJsonObject rtObj      = modelJson["RayTrace"].toObject();
         const QJsonObject rtGlobal   = rtObj["Global"].toObject();
@@ -343,6 +471,32 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                 rt.setBatchSize(unsigned(bv.toDouble() < 1 ? 1
                                          : (bv.toDouble() > 1024 ? 1024
                                             : llround(bv.toDouble()))));
+        }
+        // Glass/transmission: true, or an object with the optional keys
+        // Ior, FadeDistance, FadePower (POV interior fade) and Glow.
+        {
+            const QJsonValue gjv = rtObj["Glass"];
+            rtGlass = gjv.isBool() ? gjv.toBool() : gjv.isObject();
+            if (gjv.isObject())
+            {
+                const QJsonObject go = gjv.toObject();
+                const QJsonValue iv = go["Ior"];
+                if (iv.isDouble() && iv.toDouble() > 1.0)
+                    rtGlassIor = iv.toDouble();
+                const QJsonValue fv = go["FadeDistance"];
+                if (fv.isDouble() && fv.toDouble() > 0.0)
+                    rtGlassFadeD = fv.toDouble();
+                const QJsonValue pw = go["FadePower"];
+                if (pw.isDouble() && pw.toDouble() > 0.1)
+                    rtGlassFadeP = pw.toDouble();
+                const QJsonValue gv = go["Glow"];
+                if (gv.isDouble())
+                    rt.setGlassGlow(gv.toDouble());
+                // Direct dielectric specular weight (POV phong).
+                const QJsonValue sv = go["Spec"];
+                if (sv.isDouble())
+                    rt.setGlassSpec(sv.toDouble());
+            }
         }
         // Anti-aliasing samples per side (1..8 -> side² rays per pixel; the
         // UI slider covers 1..4). Overrides the UI value when present.
@@ -591,8 +745,38 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                                       raytracer::Rgba{bot[0].toDouble(), bot[1].toDouble(),
                                                       bot[2].toDouble(), 1.0},
                                       axis);
+                    // Blend sharpening (POV sky_sphere look).
+                    if (bo["GradientPower"].isDouble())
+                        rt.setSkyGradientPower(bo["GradientPower"].toDouble());
+                }
+                // Procedural clouds over the gradient (0..1).
+                const QJsonValue cv = bo["Clouds"];
+                if (cv.isDouble())
+                    rt.setSkyClouds(cv.toDouble());
+                // HDR sun disc: { "Direction": [x,y,z], "Color": [r,g,b],
+                //                 "Angle": deg, "Feather": deg }.
+                const QJsonObject so = bo["Sun"].toObject();
+                const QJsonArray sd = so["Direction"].toArray();
+                if (sd.size() >= 3 && sd[0].isDouble() && sd[1].isDouble() && sd[2].isDouble())
+                {
+                    const QJsonArray sc = so["Color"].toArray();
+                    raytracer::Rgba scol{1, 1, 1, 1};
+                    if (sc.size() >= 3 && sc[0].isDouble() && sc[1].isDouble() && sc[2].isDouble())
+                        scol = raytracer::Rgba{sc[0].toDouble(), sc[1].toDouble(),
+                                               sc[2].toDouble(), 1};
+                    rt.setSun(QVector3D(float(sd[0].toDouble()), float(sd[1].toDouble()),
+                                        float(sd[2].toDouble())),
+                              scol,
+                              so["Angle"].toDouble(1.0),
+                              so["Feather"].toDouble(0.5));
                 }
             }
+        }
+        // Tone mapping: "Global"."ToneMapping": "none"|"reinhard"|"filmic".
+        {
+            const QString tm = rtGlobal["ToneMapping"].toString().toLower();
+            if (tm == "reinhard")      rt.setToneMapping(1);
+            else if (tm == "filmic" || tm == "aces") rt.setToneMapping(2);
         }
         // Thin-film iridescence (oil-slick hue sweep on the reflections).
         {
@@ -741,6 +925,10 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
                     haveBounds = true;
                 }
             }
+            if (rtGlass) { s.glass = true; s.glassIor = rtGlassIor;
+                           s.glassFadeDist = rtGlassFadeD; s.glassFadePower = rtGlassFadeP; }
+            if (int(i) < scriptMaterials.size())
+                applyScriptMaterial(scriptMaterials[int(i)].toObject(), s);
             rt.addSurface(s);
             ++surfaceCount;
         }
@@ -769,6 +957,10 @@ bool buildScene(const QJsonObject& modelJson, Iso3D* iso, Par3D* par,
             if (viewer)
                 s.cndAccept = static_cast<unsigned char>((viewer->LocalScene.cndoptions[0] ? 1 : 0)
                                           | (viewer->LocalScene.cndoptions[1] ? 2 : 0));
+            if (rtGlass) { s.glass = true; s.glassIor = rtGlassIor;
+                           s.glassFadeDist = rtGlassFadeD; s.glassFadePower = rtGlassFadeP; }
+            if (int(i) < scriptMaterials.size())
+                applyScriptMaterial(scriptMaterials[int(i)].toObject(), s);
             rt.addSurface(s);
             ++surfaceCount;
         }

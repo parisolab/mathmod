@@ -61,6 +61,7 @@ enum BuiltinId : uint16_t
     B_LOG, B_LOG10, B_LOG2, B_MAX, B_MIN, B_POLAR, B_POW, B_PSH,
     B_REAL, B_SEC, B_SIN, B_SINH, B_SQRT, B_TAN, B_TANH, B_TRUNC,
     B_COTH, B_CSCH, B_ERF, B_ROUND, B_SECH, B_SIGN, B_EVAL, B_DF,
+    B_HEXID,
     BUILTIN_AMOUNT
 };
 
