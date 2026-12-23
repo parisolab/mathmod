@@ -22,7 +22,8 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
-#include <QStringList>
+#include <string>
+#include <vector>
 #include <math.h>
 #include <stdlib.h>
 
@@ -34,19 +35,19 @@ public:
     void read(const QJsonObject &);
 
 public:
-    QStringList Name;
-    QStringList Csts;
-    QStringList Funct;
-    QStringList Grid;
-    QStringList Fxyz;
-    QStringList Xmin;
-    QStringList Xmax;
-    QStringList Ymin;
-    QStringList Ymax;
-    QStringList Zmin;
-    QStringList Zmax;
-    QStringList Cnd;
-    QStringList Component;
+    std::vector<std::string> Name;
+    std::vector<std::string> Csts;
+    std::vector<std::string> Funct;
+    std::vector<std::string> Grid;
+    std::vector<std::string> Fxyz;
+    std::vector<std::string> Xmin;
+    std::vector<std::string> Xmax;
+    std::vector<std::string> Ymin;
+    std::vector<std::string> Ymax;
+    std::vector<std::string> Zmin;
+    std::vector<std::string> Zmax;
+    std::vector<std::string> Cnd;
+    std::vector<std::string> Component;
 };
 
 #endif // JISO_H

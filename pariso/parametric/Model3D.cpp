@@ -19,7 +19,7 @@
  ***************************************************************************/
 #include "Model3D.h"
 static uint NbVertexTmp = 0;
-static QElapsedTimer ptime;
+static MmElapsedTimer ptime;
 static int nbvariables=0;
 extern double ParamThreadId;
 double ParComponentId=0;

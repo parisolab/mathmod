@@ -23,7 +23,25 @@
 #include "../mathmodparser/mmp_bridge.h"
 #include <qthread.h>
 #include <tgmath.h>
-#include <QElapsedTimer>
+#include <chrono>
+#include <string>
+#include <vector>
+
+// Qt-free replacement for QElapsedTimer: millisecond stopwatch on
+// std::chrono (phase 1 of the Qt-from-engine migration).
+class MmElapsedTimer
+{
+public:
+    MmElapsedTimer() { restart(); }
+    void restart() { t0 = std::chrono::steady_clock::now(); }
+    double elapsed() const   // milliseconds, like QElapsedTimer
+    {
+        return std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now() - t0).count();
+    }
+private:
+    std::chrono::steady_clock::time_point t0;
+};
 #define PI (double(314159265) / double(100000000))
 #define MAGIC_SCALE 1.5707963f
 
@@ -117,9 +135,9 @@ enum PreviousAction
 };
 struct IsoThicknessParam
 {
-    QString ThExpression = "";
-    QString FctOriginal = "";
-    QStringList FctWithTh;
+    std::string ThExpression = "";
+    std::string FctOriginal = "";
+    std::vector<std::string> FctWithTh;
     bool ShowOriginalSurf = true;
     bool ShowUpperSurf = true;
     bool ShowBottomSurf = false;
@@ -130,15 +148,15 @@ struct IsoScaleParam
     float Sy=1.0;
     float Sz=1.0;
 
-    QString ScalX="$x$";
-    QString ScalY="$y$";
-    QString ScalZ="$z$";
+    std::string ScalX="$x$";
+    std::string ScalY="$y$";
+    std::string ScalZ="$z$";
 };
 struct IsoVarParameters
 {
-    QString Vx = "$X$";
-    QString Vy = "$Y$";
-    QString Vz = "$Z$";
+    std::string Vx = "$X$";
+    std::string Vy = "$Y$";
+    std::string Vz = "$Z$";
     PreviousAction Previousaction = NOACTION;
 };
 struct IsoTorsionParam
@@ -146,13 +164,13 @@ struct IsoTorsionParam
     int Tetax = 0;
     int Tetay = 0;
     int Tetaz = 0;
-    QString TorsionX="$x$";
-    QString TorsionY="$y$";
-    QString TorsionZ="$z$";
+    std::string TorsionX="$x$";
+    std::string TorsionY="$y$";
+    std::string TorsionZ="$z$";
 };
 struct ParThicknessParam
 {
-    QString ThExpression = "";
+    std::string ThExpression = "";
     bool ShowOriginalSurf = true;
     bool ShowUpperSurf = true;
     bool ShowBoumdarySurfs = false;
@@ -163,15 +181,15 @@ struct ParScaleParam
     float Sy=1.0;
     float Sz=1.0;
 
-    QString ScalX="$x$";
-    QString ScalY="$y$";
-    QString ScalZ="$z$";
+    std::string ScalX="$x$";
+    std::string ScalY="$y$";
+    std::string ScalZ="$z$";
 };
 struct ParVarParameters
 {
-    QString Vx = "$X$";
-    QString Vy = "$Y$";
-    QString Vz = "$Z$";
+    std::string Vx = "$X$";
+    std::string Vy = "$Y$";
+    std::string Vz = "$Z$";
     PreviousAction Previousaction = NOACTION;
 };
 struct ParTorsionParam
@@ -179,9 +197,9 @@ struct ParTorsionParam
     int Tetax = 0;
     int Tetay = 0;
     int Tetaz = 0;
-    QString TorsionX="$x$";
-    QString TorsionY="$y$";
-    QString TorsionZ="$z$";
+    std::string TorsionX="$x$";
+    std::string TorsionY="$y$";
+    std::string TorsionZ="$z$";
 };
 
 struct ImplicitStructure

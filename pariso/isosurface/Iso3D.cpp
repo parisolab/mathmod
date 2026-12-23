@@ -171,7 +171,7 @@ ErrorMessage  Iso3D::IsoMorph()
 }
 void Iso3D::InitTorsionStruct()
 {
-    IsoTr.TorsionX=IsoTr.TorsionY=IsoTr.TorsionZ=QString::number(0.0);
+    IsoTr.TorsionX=IsoTr.TorsionY=IsoTr.TorsionZ="0.0";
     IsoTr.TorsionX="$x$";
     IsoTr.TorsionY="$y$";
     IsoTr.TorsionZ="$z$";
@@ -257,20 +257,20 @@ ErrorMessage  Iso3D::ScaleIso()
     // masterthread parsing
     for(uint i=0; i<masterthread->componentsNumber; i++)
     {
-        QString Vx = Isoxyz.Vx;
-        Vx.replace("$X$",IsoSc.ScalX);
-        Vx.replace("$Y$",IsoSc.ScalY);
-        Vx.replace("$Z$",IsoSc.ScalZ);
+        QString Vx = QString::fromStdString(Isoxyz.Vx);
+        Vx.replace("$X$",QString::fromStdString(IsoSc.ScalX));
+        Vx.replace("$Y$",QString::fromStdString(IsoSc.ScalY));
+        Vx.replace("$Z$",QString::fromStdString(IsoSc.ScalZ));
         Vx.replace("$","");
-        QString Vy = Isoxyz.Vy;
-        Vy.replace("$X$",IsoSc.ScalX);
-        Vy.replace("$Y$",IsoSc.ScalY);
-        Vy.replace("$Z$",IsoSc.ScalZ);
+        QString Vy = QString::fromStdString(Isoxyz.Vy);
+        Vy.replace("$X$",QString::fromStdString(IsoSc.ScalX));
+        Vy.replace("$Y$",QString::fromStdString(IsoSc.ScalY));
+        Vy.replace("$Z$",QString::fromStdString(IsoSc.ScalZ));
         Vy.replace("$","");
-        QString Vz = Isoxyz.Vz;
-        Vz.replace("$X$",IsoSc.ScalX);
-        Vz.replace("$Y$",IsoSc.ScalY);
-        Vz.replace("$Z$",IsoSc.ScalZ);
+        QString Vz = QString::fromStdString(Isoxyz.Vz);
+        Vz.replace("$X$",QString::fromStdString(IsoSc.ScalX));
+        Vz.replace("$Y$",QString::fromStdString(IsoSc.ScalY));
+        Vz.replace("$Z$",QString::fromStdString(IsoSc.ScalZ));
         Vz.replace("$","");
         std::string str;
         str = ("FFFxyz"+QString::number(i)+"("+Vx+","+Vy+","+Vz+",t,i_indx,j_indx,k_indx,max_ijk)").toStdString() ;
@@ -286,20 +286,20 @@ ErrorMessage  Iso3D::ScaleIso()
     {
         for(uint index=0; index< masterthread->componentsNumber; index++)
         {
-            QString Vx = Isoxyz.Vx;
-            Vx.replace("$X$",IsoSc.ScalX);
-            Vx.replace("$Y$",IsoSc.ScalY);
-            Vx.replace("$Z$",IsoSc.ScalZ);
+            QString Vx = QString::fromStdString(Isoxyz.Vx);
+            Vx.replace("$X$",QString::fromStdString(IsoSc.ScalX));
+            Vx.replace("$Y$",QString::fromStdString(IsoSc.ScalY));
+            Vx.replace("$Z$",QString::fromStdString(IsoSc.ScalZ));
             Vx.replace("$","");
-            QString Vy = Isoxyz.Vy;
-            Vy.replace("$X$",IsoSc.ScalX);
-            Vy.replace("$Y$",IsoSc.ScalY);
-            Vy.replace("$Z$",IsoSc.ScalZ);
+            QString Vy = QString::fromStdString(Isoxyz.Vy);
+            Vy.replace("$X$",QString::fromStdString(IsoSc.ScalX));
+            Vy.replace("$Y$",QString::fromStdString(IsoSc.ScalY));
+            Vy.replace("$Z$",QString::fromStdString(IsoSc.ScalZ));
             Vy.replace("$","");
-            QString Vz = Isoxyz.Vz;
-            Vz.replace("$X$",IsoSc.ScalX);
-            Vz.replace("$Y$",IsoSc.ScalY);
-            Vz.replace("$Z$",IsoSc.ScalZ);
+            QString Vz = QString::fromStdString(Isoxyz.Vz);
+            Vz.replace("$X$",QString::fromStdString(IsoSc.ScalX));
+            Vz.replace("$Y$",QString::fromStdString(IsoSc.ScalY));
+            Vz.replace("$Z$",QString::fromStdString(IsoSc.ScalZ));
             Vz.replace("$","");
             std::string str;
             str = ("FFFxyz"+QString::number(index)+"("+Vx+","+Vy+","+Vz+",t,i_indx,j_indx,k_indx,max_ijk)").toStdString() ;
@@ -319,20 +319,20 @@ ErrorMessage  Iso3D::IsoTorsion()
     // masterthread parsing
     for(uint i=0; i<masterthread->componentsNumber; i++)
     {
-        QString Vx = Isoxyz.Vx;
-        Vx.replace("$X$",IsoTr.TorsionX);
-        Vx.replace("$Y$",IsoTr.TorsionY);
-        Vx.replace("$Z$",IsoTr.TorsionZ);
+        QString Vx = QString::fromStdString(Isoxyz.Vx);
+        Vx.replace("$X$",QString::fromStdString(IsoTr.TorsionX));
+        Vx.replace("$Y$",QString::fromStdString(IsoTr.TorsionY));
+        Vx.replace("$Z$",QString::fromStdString(IsoTr.TorsionZ));
         Vx.replace("$","");
-        QString Vy = Isoxyz.Vy;
-        Vy.replace("$X$",IsoTr.TorsionX);
-        Vy.replace("$Y$",IsoTr.TorsionY);
-        Vy.replace("$Z$",IsoTr.TorsionZ);
+        QString Vy = QString::fromStdString(Isoxyz.Vy);
+        Vy.replace("$X$",QString::fromStdString(IsoTr.TorsionX));
+        Vy.replace("$Y$",QString::fromStdString(IsoTr.TorsionY));
+        Vy.replace("$Z$",QString::fromStdString(IsoTr.TorsionZ));
         Vy.replace("$","");
-        QString Vz = Isoxyz.Vz;
-        Vz.replace("$X$",IsoTr.TorsionX);
-        Vz.replace("$Y$",IsoTr.TorsionY);
-        Vz.replace("$Z$",IsoTr.TorsionZ);
+        QString Vz = QString::fromStdString(Isoxyz.Vz);
+        Vz.replace("$X$",QString::fromStdString(IsoTr.TorsionX));
+        Vz.replace("$Y$",QString::fromStdString(IsoTr.TorsionY));
+        Vz.replace("$Z$",QString::fromStdString(IsoTr.TorsionZ));
         Vz.replace("$","");
         std::string str = ("FFFxyz"+QString::number(i)+"("+Vx+","+Vy+","+Vz+",t,i_indx,j_indx,k_indx,max_ijk)").toStdString();
         const char* p = str.c_str();
@@ -347,20 +347,20 @@ ErrorMessage  Iso3D::IsoTorsion()
     {
         for(uint index=0; index< masterthread->componentsNumber; index++)
         {
-            QString Vx = Isoxyz.Vx;
-            Vx.replace("$X$",IsoTr.TorsionX);
-            Vx.replace("$Y$",IsoTr.TorsionY);
-            Vx.replace("$Z$",IsoTr.TorsionZ);
+            QString Vx = QString::fromStdString(Isoxyz.Vx);
+            Vx.replace("$X$",QString::fromStdString(IsoTr.TorsionX));
+            Vx.replace("$Y$",QString::fromStdString(IsoTr.TorsionY));
+            Vx.replace("$Z$",QString::fromStdString(IsoTr.TorsionZ));
             Vx.replace("$","");
-            QString Vy = Isoxyz.Vy;
-            Vy.replace("$X$",IsoTr.TorsionX);
-            Vy.replace("$Y$",IsoTr.TorsionY);
-            Vy.replace("$Z$",IsoTr.TorsionZ);
+            QString Vy = QString::fromStdString(Isoxyz.Vy);
+            Vy.replace("$X$",QString::fromStdString(IsoTr.TorsionX));
+            Vy.replace("$Y$",QString::fromStdString(IsoTr.TorsionY));
+            Vy.replace("$Z$",QString::fromStdString(IsoTr.TorsionZ));
             Vy.replace("$","");
-            QString Vz = Isoxyz.Vz;
-            Vz.replace("$X$",IsoTr.TorsionX);
-            Vz.replace("$Y$",IsoTr.TorsionY);
-            Vz.replace("$Z$",IsoTr.TorsionZ);
+            QString Vz = QString::fromStdString(Isoxyz.Vz);
+            Vz.replace("$X$",QString::fromStdString(IsoTr.TorsionX));
+            Vz.replace("$Y$",QString::fromStdString(IsoTr.TorsionY));
+            Vz.replace("$Z$",QString::fromStdString(IsoTr.TorsionZ));
             Vz.replace("$","");
             std::string str = ("FFFxyz"+QString::number(index)+"("+Vx+","+Vy+","+Vz+",t,i_indx,j_indx,k_indx,max_ijk)").toStdString();
             const char* p = str.c_str();

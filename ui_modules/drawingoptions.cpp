@@ -2880,7 +2880,8 @@ void DrawingOptions::PopulateCollectionFromJson(QJsonObject &models)
                    newjpariso.JIso = newjiso;
                 }
             }
-            a = newjpariso.Name = (array[i].toObject())["Name"].toString();
+            newjpariso.Name = (array[i].toObject())["Name"].toString().toStdString();
+            a = QString::fromStdString(newjpariso.Name);
             MathmodRef->collection.JParIso.append(newjpariso);
             lst.append(a);
         }
@@ -3395,69 +3396,69 @@ void DrawingOptions::AddListModels(bool update)
     for (int i = 0; i < MathmodRef->collection.JPar.count(); ++i)
     {
         QTreeWidgetItem *nameitem = new QTreeWidgetItem(ParlistItem);
-        nameitem->setText(0, MathmodRef->collection.JPar[i].Name[0]);
-        if (MathmodRef->collection.JPar[i].Component.count() > 0)
+        nameitem->setText(0, QString::fromStdString(MathmodRef->collection.JPar[i].Name[0]));
+        if (MathmodRef->collection.JPar[i].Component.size() > 0)
         {
             QTreeWidgetItem *cmpitem = new QTreeWidgetItem(nameitem);
             cmpitem->setText(0, "Components");
-            for (int j = 0; j < MathmodRef->collection.JPar[i].Component.count();
+            for (int j = 0; j < MathmodRef->collection.JPar[i].Component.size();
                     j++)
             {
                 QTreeWidgetItem *cmpitem2 = new QTreeWidgetItem(cmpitem);
-                cmpitem2->setText(0, MathmodRef->collection.JPar[i].Component.at(j));
+                cmpitem2->setText(0, QString::fromStdString(MathmodRef->collection.JPar[i].Component.at(j)));
                 QTreeWidgetItem *cmpitem3 = new QTreeWidgetItem(cmpitem2);
                 cmpitem3->setText(0, "X(u,v) = " +
-                                  MathmodRef->collection.JPar[i].Fx.at(j));
+                                  QString::fromStdString(MathmodRef->collection.JPar[i].Fx.at(j)));
                 QTreeWidgetItem *cmpitem4 = new QTreeWidgetItem(cmpitem2);
                 cmpitem4->setText(0, "Y(u,v) = " +
-                                  MathmodRef->collection.JPar[i].Fy.at(j));
+                                  QString::fromStdString(MathmodRef->collection.JPar[i].Fy.at(j)));
                 QTreeWidgetItem *cmpitem5 = new QTreeWidgetItem(cmpitem2);
                 cmpitem5->setText(0, "Z(u,v) = " +
-                                  MathmodRef->collection.JPar[i].Fz.at(j));
+                                  QString::fromStdString(MathmodRef->collection.JPar[i].Fz.at(j)));
                 QTreeWidgetItem *cmpitem6 = new QTreeWidgetItem(cmpitem2);
                 cmpitem6->setText(
-                    0, "U = [" + MathmodRef->collection.JPar[i].Umin.at(j) + ", " +
-                    MathmodRef->collection.JPar[i].Umax.at(j) + "]");
+                    0, "U = [" + QString::fromStdString(MathmodRef->collection.JPar[i].Umin.at(j)) + ", " +
+                    QString::fromStdString(MathmodRef->collection.JPar[i].Umax.at(j)) + "]");
                 QTreeWidgetItem *cmpitem7 = new QTreeWidgetItem(cmpitem2);
                 cmpitem7->setText(
-                    0, "V = [" + MathmodRef->collection.JPar[i].Vmin.at(j) + ", " +
-                    MathmodRef->collection.JPar[i].Vmax.at(j) + "]");
+                    0, "V = [" + QString::fromStdString(MathmodRef->collection.JPar[i].Vmin.at(j)) + ", " +
+                    QString::fromStdString(MathmodRef->collection.JPar[i].Vmax.at(j)) + "]");
                 // Grid resolution:
                 if (MathmodRef->collection.JPar[i].Grid.size() > 0 &&
                         2 * j + 1 < MathmodRef->collection.JPar[i].Grid.size())
                 {
                     QTreeWidgetItem *cmpitem8 = new QTreeWidgetItem(cmpitem2);
                     cmpitem8->setText(
-                        0, "Grid = (" + MathmodRef->collection.JPar[i].Grid.at(2 * j) +
-                        " , " + MathmodRef->collection.JPar[i].Grid.at(2 * j + 1) +
+                        0, "Grid = (" + QString::fromStdString(MathmodRef->collection.JPar[i].Grid.at(2 * j)) +
+                        " , " + QString::fromStdString(MathmodRef->collection.JPar[i].Grid.at(2 * j + 1)) +
                         ")");
                 }
             }
         }
         // Add Global parameters:
-        if (MathmodRef->collection.JPar[i].Csts.count() ||
-                MathmodRef->collection.JPar[i].Funct.count())
+        if (MathmodRef->collection.JPar[i].Csts.size() ||
+                MathmodRef->collection.JPar[i].Funct.size())
         {
             QTreeWidgetItem *parameteritem = new QTreeWidgetItem(nameitem);
             parameteritem->setText(0, "Parameters:");
-            if (MathmodRef->collection.JPar[i].Csts.count() > 0)
+            if (MathmodRef->collection.JPar[i].Csts.size() > 0)
             {
                 QTreeWidgetItem *cstitem = new QTreeWidgetItem(parameteritem);
                 cstitem->setText(0, "Constantes:");
-                for (int j = 0; j < MathmodRef->collection.JPar[i].Csts.count(); j++)
+                for (int j = 0; j < MathmodRef->collection.JPar[i].Csts.size(); j++)
                 {
                     QTreeWidgetItem *cstitem2 = new QTreeWidgetItem(cstitem);
-                    cstitem2->setText(0, MathmodRef->collection.JPar[i].Csts.at(j));
+                    cstitem2->setText(0, QString::fromStdString(MathmodRef->collection.JPar[i].Csts.at(j)));
                 }
             }
-            if (MathmodRef->collection.JPar[i].Funct.count() > 0)
+            if (MathmodRef->collection.JPar[i].Funct.size() > 0)
             {
                 QTreeWidgetItem *fctitem = new QTreeWidgetItem(parameteritem);
                 fctitem->setText(0, "Functions:");
-                for (int j = 0; j < MathmodRef->collection.JPar[i].Funct.count(); j++)
+                for (int j = 0; j < MathmodRef->collection.JPar[i].Funct.size(); j++)
                 {
                     QTreeWidgetItem *fctitem2 = new QTreeWidgetItem(fctitem);
-                    fctitem2->setText(0, MathmodRef->collection.JPar[i].Funct.at(j));
+                    fctitem2->setText(0, QString::fromStdString(MathmodRef->collection.JPar[i].Funct.at(j)));
                 }
             }
         }
@@ -3473,65 +3474,65 @@ void DrawingOptions::AddListModels(bool update)
     for (int i = 0; i < MathmodRef->collection.JIso.count(); ++i)
     {
         QTreeWidgetItem *nameitem = new QTreeWidgetItem(IsolistItem);
-        nameitem->setText(0, MathmodRef->collection.JIso[i].Name[0]);
-        if (MathmodRef->collection.JIso[i].Component.count() > 0)
+        nameitem->setText(0, QString::fromStdString(MathmodRef->collection.JIso[i].Name[0]));
+        if (MathmodRef->collection.JIso[i].Component.size() > 0)
         {
             QTreeWidgetItem *cmpitem = new QTreeWidgetItem(nameitem);
             cmpitem->setText(0, "Components");
-            for (int j = 0; j < MathmodRef->collection.JIso[i].Component.count();
+            for (int j = 0; j < MathmodRef->collection.JIso[i].Component.size();
                     j++)
             {
                 QTreeWidgetItem *cmpitem2 = new QTreeWidgetItem(cmpitem);
-                cmpitem2->setText(0, MathmodRef->collection.JIso[i].Component.at(j));
+                cmpitem2->setText(0, QString::fromStdString(MathmodRef->collection.JIso[i].Component.at(j)));
                 QTreeWidgetItem *cmpitem3 = new QTreeWidgetItem(cmpitem2);
                 cmpitem3->setText(0, "F(x,y,z) = " +
-                                  MathmodRef->collection.JIso[i].Fxyz.at(j));
+                                  QString::fromStdString(MathmodRef->collection.JIso[i].Fxyz.at(j)));
                 QTreeWidgetItem *cmpitem6 = new QTreeWidgetItem(cmpitem2);
                 cmpitem6->setText(
-                    0, "X = [" + MathmodRef->collection.JIso[i].Xmin.at(j) + ", " +
-                    MathmodRef->collection.JIso[i].Xmax.at(j) + "]");
+                    0, "X = [" + QString::fromStdString(MathmodRef->collection.JIso[i].Xmin.at(j)) + ", " +
+                    QString::fromStdString(MathmodRef->collection.JIso[i].Xmax.at(j)) + "]");
                 QTreeWidgetItem *cmpitem7 = new QTreeWidgetItem(cmpitem2);
                 cmpitem7->setText(
-                    0, "Y = [" + MathmodRef->collection.JIso[i].Ymin.at(j) + ", " +
-                    MathmodRef->collection.JIso[i].Ymax.at(j) + "]");
+                    0, "Y = [" + QString::fromStdString(MathmodRef->collection.JIso[i].Ymin.at(j)) + ", " +
+                    QString::fromStdString(MathmodRef->collection.JIso[i].Ymax.at(j)) + "]");
                 QTreeWidgetItem *cmpitem8 = new QTreeWidgetItem(cmpitem2);
                 cmpitem8->setText(
-                    0, "Z = [" + MathmodRef->collection.JIso[i].Zmin.at(j) + ", " +
-                    MathmodRef->collection.JIso[i].Zmax.at(j) + "]");
+                    0, "Z = [" + QString::fromStdString(MathmodRef->collection.JIso[i].Zmin.at(j)) + ", " +
+                    QString::fromStdString(MathmodRef->collection.JIso[i].Zmax.at(j)) + "]");
                 // Grid resolution:
                 if (MathmodRef->collection.JIso[i].Grid.size() > 0 &&
                         j < MathmodRef->collection.JIso[i].Grid.size())
                 {
                     QTreeWidgetItem *cmpitem9 = new QTreeWidgetItem(cmpitem2);
                     cmpitem9->setText(0, "Grid = " +
-                                      MathmodRef->collection.JIso[i].Grid.at(j));
+                                      QString::fromStdString(MathmodRef->collection.JIso[i].Grid.at(j)));
                 }
             }
         }
         // Add Global parameters:
-        if (MathmodRef->collection.JIso[i].Csts.count() ||
-                MathmodRef->collection.JIso[i].Funct.count())
+        if (MathmodRef->collection.JIso[i].Csts.size() ||
+                MathmodRef->collection.JIso[i].Funct.size())
         {
             QTreeWidgetItem *parameteritem = new QTreeWidgetItem(nameitem);
             parameteritem->setText(0, "Parameters:");
-            if (MathmodRef->collection.JIso[i].Csts.count() > 0)
+            if (MathmodRef->collection.JIso[i].Csts.size() > 0)
             {
                 QTreeWidgetItem *cstitem = new QTreeWidgetItem(parameteritem);
                 cstitem->setText(0, "Constantes:");
-                for (int j = 0; j < MathmodRef->collection.JIso[i].Csts.count(); j++)
+                for (int j = 0; j < MathmodRef->collection.JIso[i].Csts.size(); j++)
                 {
                     QTreeWidgetItem *cstitem2 = new QTreeWidgetItem(cstitem);
-                    cstitem2->setText(0, MathmodRef->collection.JIso[i].Csts.at(j));
+                    cstitem2->setText(0, QString::fromStdString(MathmodRef->collection.JIso[i].Csts.at(j)));
                 }
             }
-            if (MathmodRef->collection.JIso[i].Funct.count() > 0)
+            if (MathmodRef->collection.JIso[i].Funct.size() > 0)
             {
                 QTreeWidgetItem *fctitem = new QTreeWidgetItem(parameteritem);
                 fctitem->setText(0, "Functions:");
-                for (int j = 0; j < MathmodRef->collection.JIso[i].Funct.count(); j++)
+                for (int j = 0; j < MathmodRef->collection.JIso[i].Funct.size(); j++)
                 {
                     QTreeWidgetItem *fctitem2 = new QTreeWidgetItem(fctitem);
-                    fctitem2->setText(0, MathmodRef->collection.JIso[i].Funct.at(j));
+                    fctitem2->setText(0, QString::fromStdString(MathmodRef->collection.JIso[i].Funct.at(j)));
                 }
             }
         }
@@ -3546,7 +3547,7 @@ void DrawingOptions::AddListModels(bool update)
     for (int i = 0; i < MathmodRef->collection.JParIso.count(); ++i)
     {
         QTreeWidgetItem *nameitem = new QTreeWidgetItem(ParisolistItem);
-        nameitem->setText(0, MathmodRef->collection.JParIso[i].Name);
+        nameitem->setText(0, QString::fromStdString(MathmodRef->collection.JParIso[i].Name));
     }
     ParisolistItem->sortChildren(0, Qt::AscendingOrder);
     // My Selection:

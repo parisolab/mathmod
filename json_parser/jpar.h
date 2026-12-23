@@ -22,9 +22,9 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
-#include <QStringList>
+#include <string>
+#include <vector>
 #include <math.h>
-#include <qthread.h>
 #include <stdlib.h>
 
 class jpar
@@ -35,19 +35,19 @@ public:
     void read(const QJsonObject &json);
 
 public:
-    QStringList Name;
-    QStringList Csts;
-    QStringList Funct;
-    QStringList Grid;
-    QStringList Fx;
-    QStringList Fy;
-    QStringList Fz;
-    QStringList Fw;
-    QStringList Umin;
-    QStringList Umax;
-    QStringList Vmin;
-    QStringList Vmax;
-    QStringList Component;
+    std::vector<std::string> Name;
+    std::vector<std::string> Csts;
+    std::vector<std::string> Funct;
+    std::vector<std::string> Grid;
+    std::vector<std::string> Fx;
+    std::vector<std::string> Fy;
+    std::vector<std::string> Fz;
+    std::vector<std::string> Fw;
+    std::vector<std::string> Umin;
+    std::vector<std::string> Umax;
+    std::vector<std::string> Vmin;
+    std::vector<std::string> Vmax;
+    std::vector<std::string> Component;
 };
 
 #endif // JPAR_H

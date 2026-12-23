@@ -258,7 +258,8 @@ Parametersoptions::LoadCollectionModels(QJsonObject &Jcollection,
                    newjpariso.JIso = newjiso;
                 }
             }
-            a = newjpariso.Name = (array[i].toObject())["Name"].toString();
+            newjpariso.Name = (array[i].toObject())["Name"].toString().toStdString();
+            a = QString::fromStdString(newjpariso.Name);
             pariso.JParIso.append(newjpariso);
             lst.append(a);
         }

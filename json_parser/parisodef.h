@@ -20,6 +20,9 @@
 #ifndef PARISODEF_H
 #define PARISODEF_H
 
+#include <string>
+#include <vector>
+
 #include "jiso.h"
 #include "jpar.h"
 
@@ -32,7 +35,7 @@ public:
     jpar JPar;
     jiso JIso;
 public:
-    QString Name;
+    std::string Name;
     int Nbcomponent;
     int index;
 };

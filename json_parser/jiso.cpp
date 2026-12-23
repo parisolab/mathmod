@@ -30,78 +30,78 @@ void jiso::read(const QJsonObject &jason)
     {
         array = jason["Name"].toArray();
         for (int i = 0; i < array.size(); i++)
-            Name.append(array[i].toString());
+            Name.push_back(array[i].toString().toStdString());
     }
     if (jason["Const"].isArray())
     {
         array = jason["Const"].toArray();
         for (int i = 0; i < array.size(); i++)
-            Csts.append(array[i].toString());
+            Csts.push_back(array[i].toString().toStdString());
     }
     if (jason["Funct"].isArray())
     {
         array = jason["Funct"].toArray();
         for (int i = 0; i < array.size(); i++)
-            Funct.append(array[i].toString());
+            Funct.push_back(array[i].toString().toStdString());
     }
     if (jason["Grid"].isArray())
     {
         array = jason["Grid"].toArray();
         for (int i = 0; i < array.size(); i++)
-            Grid.append(array[i].toString());
+            Grid.push_back(array[i].toString().toStdString());
     }
     if (jason["Xmin"].isArray())
     {
         array = jason["Xmin"].toArray();
         for (int i = 0; i < array.size(); i++)
-            Xmin.append(array[i].toString());
+            Xmin.push_back(array[i].toString().toStdString());
     }
     if (jason["Xmax"].isArray())
     {
         array = jason["Xmax"].toArray();
         for (int i = 0; i < array.size(); i++)
-            Xmax.append(array[i].toString());
+            Xmax.push_back(array[i].toString().toStdString());
     }
     if (jason["Ymin"].isArray())
     {
         array = jason["Ymin"].toArray();
         for (int i = 0; i < array.size(); i++)
-            Ymin.append(array[i].toString());
+            Ymin.push_back(array[i].toString().toStdString());
     }
     if (jason["Ymax"].isArray())
     {
         array = jason["Ymax"].toArray();
         for (int i = 0; i < array.size(); i++)
-            Ymax.append(array[i].toString());
+            Ymax.push_back(array[i].toString().toStdString());
     }
     if (jason["Zmin"].isArray())
     {
         array = jason["Zmin"].toArray();
         for (int i = 0; i < array.size(); i++)
-            Zmin.append(array[i].toString());
+            Zmin.push_back(array[i].toString().toStdString());
     }
     if (jason["Zmax"].isArray())
     {
         array = jason["Zmax"].toArray();
         for (int i = 0; i < array.size(); i++)
-            Zmax.append(array[i].toString());
+            Zmax.push_back(array[i].toString().toStdString());
     }
     if (jason["Component"].isArray())
     {
         array = jason["Component"].toArray();
         for (int i = 0; i < array.size(); i++)
-            Component.append(array[i].toString());
+            Component.push_back(array[i].toString().toStdString());
     }
     if (jason["Fxyz"].isArray())
     {
         array = jason["Fxyz"].toArray();
         for (int i = 0; i < array.size(); i++)
-            Fxyz.append(array[i].toString());
+            Fxyz.push_back(array[i].toString().toStdString());
     }
     if (jason["Cnd"].isArray())
     {
         array = jason["Cnd"].toArray();
         for (int i = 0; i < array.size(); i++)
-            Cnd.append(array[i].toString());
+            Cnd.push_back(array[i].toString().toStdString());
     }
 }

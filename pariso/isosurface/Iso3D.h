@@ -121,7 +121,7 @@ public :
     static double *Results;
     static Voxel *GridVoxelVarPt;
     uint NbTriangleIsoSurface,NbPointIsoMap,NbPolyMin,NbVertexTmp;
-    QElapsedTimer times;
+    MmElapsedTimer times;
 public :
     Iso3D(uint, uint, int *);
     ~Iso3D() override;
