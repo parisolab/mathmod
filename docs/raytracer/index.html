@@ -129,6 +129,28 @@ flag checked between rows.</p>
       oil-slick hue sweep on reflections &mdash; soap bubbles, beetle shells.</li>
   <li><b>Area lights</b> (<code>RayTrace.Lighting.AreaRadius</code>): lights
       widened into disks for broad softbox-style highlights.</li>
+  <li><b>Procedural clouds</b> (<code>RayTrace.Background.Clouds</code>):
+      a 5-octave fBm value-noise cloud bank over the sky gradient (0&ndash;1),
+      smoothstep-thresholded into cumulus puffs and faded toward horizon
+      and zenith like a POV <code>sky_sphere</code> turbulence pigment.</li>
+  <li><b>Script camera</b> (<code>RayTrace.Camera.Position/Target/Up/FOV</code>):
+      pins an exact composition in model space instead of inheriting the
+      viewer angle (useful for POV-Ray ports).</li>
+  <li><b>Filmic tone mapping</b> (<code>RayTrace.Global.ToneMapping</code>:
+      <code>none</code>&nbsp;|&nbsp;<code>reinhard</code>&nbsp;|&nbsp;<code>filmic</code>):
+      highlights roll off instead of clipping on the linear, AA-averaged
+      colour before gamma &mdash; the &ldquo;photographic&rdquo; look.</li>
+  <li><b>Sky sun</b> (<code>RayTrace.Background.Sun</code>: Direction, Color,
+      Angle, Feather): an HDR disc (8&times; radiance) in the sky &mdash; pair
+      it with <code>filmic</code> tone mapping for a natural roll-off.</li>
+  <li><b>Horizon-tightened sky</b> (<code>RayTrace.Background.GradientPower</code>,
+      1&ndash;12): zooms the gradient about the horizon so the pale band
+      stays thin and the top colour arrives degrees above it &mdash; the POV
+      <code>sky_sphere</code> look (see <code>Red_Glass_Pyramid.js</code>).</li>
+  <li><b>Refractive glass</b> (<code>RayTrace.Glass</code>): Snell
+      transmission with Beer-Lambert absorption tinted by the texture
+      albedo, total internal reflection and a Fresnel mirror rim &mdash;
+      see <code>Red_Glass_Pyramid.js</code>.</li>
   <li><b>Multi-light rigs</b> (<code>RayTrace.Lighting.Lights</code>):
       POV-Ray <code>light_source</code>-style arrays — any number of lights,
       each with its own color, intensity, shininess, source type (point /
@@ -191,6 +213,7 @@ every key is optional and applies to every model kind (Iso3D, Param3D,
 Param3D_C, Param4D&hellip;).</p>
 <pre><code>"RayTrace": {
     "Global":     { "Batch": 256, "Eval2": false, "Samples": 4 },
+    "Glass":      { "Ior": 1.5 },
     "Tracing":    { "SphereTrace": true },
     "Lighting":   { "Shadows": true, "SoftRadius": 0.3, "AreaRadius": 0.6,
                     "Lights": [ { "Type": "area", "Position": [3, -2, 3],
@@ -295,6 +318,26 @@ Param3D_C, Param4D&hellip;).</p>
     broad soft highlights like a studio softbox. Shadows keep using the light
     centre (combine with SoftRadius for penumbrae). Ignored when an explicit
     <code>Lights</code> rig is present.</td></tr>
+<tr><td><code>Glass</code></td><td>true | { keys }</td><td>off</td>
+    <td><b>Refractive glass</b> &mdash; a faithful port of the POV-Ray
+    <code>interior{}</code> + <code>finish{}</code> glass model. Keys:
+    <code>Ior</code> (default 1.5), <code>FadeDistance</code> (default 1.5)
+    and <code>FadePower</code> (default 2) implement POV's interior fade
+    &mdash; transmittance = albedo<sup>(d/dist)^power</sup>: thick paths sink
+    deep into the colour, grazing thin paths stay bright &mdash; <code>Glow</code>
+    (default 0.2) adds the material's ambient+diffuse body (inner scattered
+    light). The mirror term is the Fresnel weight clamped between
+    <code>Reflection.Min/Max</code> (glass defaults 0.08&ndash;0.25 &mdash;
+    no blown-out rims). Total internal reflection included; shadows cast
+    through glass are <b>tinted by the glass colour</b>. Example:
+    <code>"Glass": { "Ior": 1.5, "FadeDistance": 1.5, "FadePower": 2,
+    "Glow": 0.2 }</code> with the texture colour as the fade colour
+    (see <code>Red_Glass_Pyramid.js</code>). <code>"Spec": R</code> weights
+    the additive white dielectric highlight (POV <code>finish{phong}</code> —
+    un-tinted, independent of Fresnel and absorption; default 1, 0 disables).
+    Tip: a zero channel in the
+    fade colour (e.g. G=B=0 for ruby) removes that channel from the
+    transmission entirely &mdash; any blue leak turns the glass magenta.</td></tr>
 <tr><td><code>Lighting.Lights</code></td><td>array of light objects</td><td>&mdash;</td>
     <td><b>Multi-light rig</b> (POV-Ray <code>light_source</code>-style):
     replaces the default/viewer light with any number of custom lights. Each
@@ -317,6 +360,18 @@ Param3D_C, Param4D&hellip;).</p>
     examples in <code>raytracer-realism.js</code> stay lit from any angle).
     In MathMod a script rig takes precedence over the viewer's
     Appearance-panel light.</td></tr>
+<tr><td><code>Materials</code> (script-level, sibling of Iso3D)</td><td>array, component-aligned</td><td>&mdash;</td>
+    <td><b>POV-style per-component materials</b> (textures.inc-style):
+    <code>{"Name": "Ruby_Glass"}</code> selects a built-in preset, or use
+    explicit keys: <code>Pigment.Rgb</code> (flat color),
+    <code>Normal.Bumps/Scale/Expr</code> (bump-mapped normals &mdash;
+    POV <code>normal{bumps}</code>, custom expression in x,y,z,t),
+    <code>Finish.PhongSize/Ambient/Diffuse</code>, <code>Metal</code>
+    (tinted mirror body), <code>Glass</code> (per-component glass with
+    Ior/FadeDistance/FadePower). Built-in presets: BumpYellow, Jade,
+    PinkAlabaster, NBglass, Ruby_Glass, Yellow_Glass, Vicks_Bottle_Glass,
+    Silver_Metal, Gold_Metal, Copper_Metal, Polished_Chrome, New_Brass,
+    Bright_Bronze, Soft_Silver. See <code>Pov_Starter.js</code>.</td></tr>
 <tr><td><code>Material</code></td><td>string or object</td><td>&mdash;</td>
     <td>POV-Ray-style material preset: the <code>Name</code> of a
     <code>MaterialList</code> entry in the loaded collection (case-insensitive),
@@ -326,7 +381,15 @@ Param3D_C, Param4D&hellip;).</p>
 <tr><td><code>Floor</code></td><td>bool or object</td><td>&mdash;</td>
     <td>Optional checker floor plane below the model (emissive,
     non-reflective, immune to the material color override): <code>true</code>
-    or <code>{&nbsp;"Checker": bool&nbsp;}</code>. An explicit value —
+    or <code>{&nbsp;"Checker": bool, "Pattern": "hex", "Low": a, "High": b, "Cells": n&nbsp;}</code>
+    — <code>Pattern:&nbsp;hex</code> switches to the POV-Ray hexagon tiling
+    (3 tones Low/mid/High via the <code>hexId()</code> builtin); <code>DistanceFade:&nbsp;R</code>
+    darkens the floor radially away from the model (tones &times; 1/(1+R&middot;r&sup2;) —
+    the dark far-floor band of the reference render, without fog); the
+    checker tones map parity 0&nbsp;&rarr;&nbsp;Low, 1&nbsp;&rarr;&nbsp;High
+    (default 0.35/0.90) and <code>Cells</code> divides the model extent
+    (default 8). Low-contrast tones (e.g. 0.55/0.85) keep the lens image
+    seen through glass smooth, like a POV-Ray hexagon floor. An explicit value —
     including <code>false</code> — overrides the checker-floor toggle in both
     directions. The plane is perpendicular to the viewer&rsquo;s screen-up
     direction (the viewer rotation the render camera reuses), so it rotates
