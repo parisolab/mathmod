@@ -41,6 +41,45 @@ static nlohmann::json mmToJsonA(const QJsonArray& a)
     return nlohmann::json::parse(QJsonDocument(a).toJson(QJsonDocument::Compact));
 }
 
+// Lenient nlohmann accessors for the model-JSON validators below (the script
+// JSON is type-lenient; QJson's toArray()/toString()/toInt() tolerated that,
+// nlohmann's accessors must be guarded — see MIGRATION.md).
+static const nlohmann::json& jarr(const nlohmann::json& j, const std::string& k)
+{
+    static const nlohmann::json kEmpty = nlohmann::json::array();
+    return (j.is_object() && j.contains(k) && j[k].is_array()) ? j[k] : kEmpty;
+}
+static const nlohmann::json& jget(const nlohmann::json& j, const std::string& k)
+{
+    static const nlohmann::json kNull;
+    return (j.is_object() && j.contains(k)) ? j[k] : kNull;
+}
+static bool jvalInt(const nlohmann::json& v, int& out)
+{
+    if (v.is_number()) { out = v.get<int>(); return true; }
+    if (v.is_string())
+    {
+        const std::string& s = v.get<std::string>();
+        char* end = nullptr;
+        const long l = std::strtol(s.c_str(), &end, 10);
+        if (end && end != s.c_str() && *end == '\0') { out = int(l); return true; }
+    }
+    return false;
+}
+static bool jvalUInt(const nlohmann::json& v, unsigned& out)
+{
+    if (v.is_number()) { out = v.get<unsigned>(); return true; }
+    if (v.is_string())
+    {
+        const std::string& s = v.get<std::string>();
+        char* end = nullptr;
+        const unsigned long u = std::strtoul(s.c_str(), &end, 10);
+        if (end && end != s.c_str() && *end == '\0') { out = unsigned(u); return true; }
+    }
+    out = 0;
+    return false;
+}
+
 // Layout of the shared Colors/Textures Component combo (comboBoxColorComponent):
 // index 0 = "All", index 1 = "Selected", index >= 2 = component (index - 2).
 namespace {
@@ -1188,7 +1227,7 @@ void DrawingOptions::DrawJsonModel(const QJsonObject &Jobj, int textureIndex,
     if (!MathmodRef->ParObjet->isRunning() &&
             !MathmodRef->IsoObjet->isRunning())
     {
-        if (Inspect & !VerifiedJsonModel(Jobj, Inspect))
+        if (Inspect & !VerifiedJsonModel(mmToJson(Jobj), Inspect))
             return;
         ShowJsonModel(Jobj, textureIndex);
         UpdateScriptEditorAndTreeObject();
@@ -1270,35 +1309,41 @@ QString DrawingOptions::MandatoryIsoFieldToQString(const MandatoryIsoField &idx)
     return(arg);
 }
 
-bool DrawingOptions::VerifyIsoFieldEmptySpace(const QJsonObject &QObj, const MandatoryIsoField &idx)
+bool DrawingOptions::VerifyIsoFieldEmptySpace(const nlohmann::json &QObj, const MandatoryIsoField &idx)
 {
-    QString arg = MandatoryIsoFieldToQString(idx);
-    if(QObj[arg].toArray().empty())
+    const std::string arg = MandatoryIsoFieldToQString(idx).toStdString();
+    const nlohmann::json arr = jarr(QObj, arg);
+    if(arr.empty())
         return false;
-    for(int i=0; i<(QObj[arg].toArray()).size(); i++)
+    for(size_t i=0; i<arr.size(); i++)
     {
-        if((QObj[arg].toArray())[i].toString().replace(" ","") == "")
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool DrawingOptions::VerifyParFieldEmptySpace(const QJsonObject &QObj, const MandatoryParField &idx)
-{
-    QString arg = MandatoryParFieldToQString(idx);
-    if(QObj[arg].toArray().empty())
-        return false;
-    for(int i=0; i<(QObj[arg].toArray()).size(); i++)
-    {
-        if((QObj[arg].toArray())[i].toString().replace(" ","") == "")
+        std::string s = arr[i].is_string() ? arr[i].get<std::string>() : std::string();
+        std::string t;
+        for(char c : s) if(c != ' ') t += c;
+        if(t.empty())
             return false;
     }
     return true;
 }
 
-bool DrawingOptions::VerifyParEmptySpace(const QJsonObject& QObj, bool T4D)
+bool DrawingOptions::VerifyParFieldEmptySpace(const nlohmann::json &QObj, const MandatoryParField &idx)
+{
+    const std::string arg = MandatoryParFieldToQString(idx).toStdString();
+    const nlohmann::json arr = jarr(QObj, arg);
+    if(arr.empty())
+        return false;
+    for(size_t i=0; i<arr.size(); i++)
+    {
+        std::string s = arr[i].is_string() ? arr[i].get<std::string>() : std::string();
+        std::string t;
+        for(char c : s) if(c != ' ') t += c;
+        if(t.empty())
+            return false;
+    }
+    return true;
+}
+
+bool DrawingOptions::VerifyParEmptySpace(const nlohmann::json& QObj, bool T4D)
 {
     for (std::vector<MandatoryParField>::const_iterator it =
                 MandParFields.begin();
@@ -1314,7 +1359,7 @@ bool DrawingOptions::VerifyParEmptySpace(const QJsonObject& QObj, bool T4D)
     return true;
 }
 
-bool DrawingOptions::VerifyIsoEmptySpace(const QJsonObject& QObj)
+bool DrawingOptions::VerifyIsoEmptySpace(const nlohmann::json& QObj)
 {
     for (std::vector<MandatoryIsoField>::const_iterator it =
                 MandIsoFields.begin();
@@ -1327,9 +1372,9 @@ bool DrawingOptions::VerifyIsoEmptySpace(const QJsonObject& QObj)
     return true;
 }
 
-bool DrawingOptions::VerifiedIsoJsonModel(const QJsonObject &QObj)
+bool DrawingOptions::VerifiedIsoJsonModel(const nlohmann::json &QObj)
 {
-    QJsonArray lst;
+    nlohmann::json lst;
     int NbFxyz;
     if (!VerifyIsoEmptySpace(QObj))
     {
@@ -1338,62 +1383,62 @@ bool DrawingOptions::VerifiedIsoJsonModel(const QJsonObject &QObj)
         return false;
     }
     // Fxyz
-    NbFxyz = (QObj["Fxyz"].toArray()).size();
-    if ((QObj["Xmax"].toArray()).size() != NbFxyz)
+    NbFxyz = int(jarr(QObj, "Fxyz").size());
+    if (int(jarr(QObj, "Xmax").size()) != NbFxyz)
     {
         scriptErrorType = XMAX_NBCOMPONENT_MISMATCH;
         ErrorMsg();
         return false;
     }
-    if ((QObj["Ymax"].toArray()).size() != NbFxyz)
+    if (int(jarr(QObj, "Ymax").size()) != NbFxyz)
     {
         scriptErrorType = YMAX_NBCOMPONENT_MISMATCH;
         ErrorMsg();
         return false;
     }
-    if ((QObj["Zmax"].toArray()).size() != NbFxyz)
+    if (int(jarr(QObj, "Zmax").size()) != NbFxyz)
     {
         scriptErrorType = ZMAX_NBCOMPONENT_MISMATCH;
         ErrorMsg();
         return false;
     }
-    if ((QObj["Xmin"].toArray()).size() != NbFxyz)
+    if (int(jarr(QObj, "Xmin").size()) != NbFxyz)
     {
         scriptErrorType = XMIN_NBCOMPONENT_MISMATCH;
         ErrorMsg();
         return false;
     }
-    if ((QObj["Ymin"].toArray()).size() != NbFxyz)
+    if (int(jarr(QObj, "Ymin").size()) != NbFxyz)
     {
         scriptErrorType = YMIN_NBCOMPONENT_MISMATCH;
         ErrorMsg();
         return false;
     }
-    if ((QObj["Zmin"].toArray()).size() != NbFxyz)
+    if (int(jarr(QObj, "Zmin").size()) != NbFxyz)
     {
         scriptErrorType = ZMIN_NBCOMPONENT_MISMATCH;
         ErrorMsg();
         return false;
     }
-    if ((QObj["Component"].toArray()).size() != NbFxyz)
+    if (int(jarr(QObj, "Component").size()) != NbFxyz)
     {
         scriptErrorType = COMPONENT_NBCOMPONENT_MISMATCH;
         ErrorMsg();
         return false;
     }
-    if (((lst = QObj["Grid"].toArray()).size() > 0))
+    lst = jarr(QObj, "Grid");
+    if(lst.size() > 0)
     {
-        if(lst.size() != NbFxyz)
+        if(int(lst.size()) != NbFxyz)
         {
             scriptErrorType = GRID_NBCOMPONENT_MISMATCH;
             ErrorMsg();
             return false;
         }
-        for(int i=0; i<lst.size(); i++)
+        for(int i=0; i<int(lst.size()); i++)
         {
-            bool ok=false;
-            int val=lst[i].toString().toInt(&ok);
-            if(!ok || val<0)
+            int val=0;
+            if(!jvalInt(lst[size_t(i)], val) || val<0)
             {
                 scriptErrorType = INVALID_GRID_VALUE;
                 ErrorMsg();
@@ -1402,7 +1447,8 @@ bool DrawingOptions::VerifiedIsoJsonModel(const QJsonObject &QObj)
         }
     }
     // variables
-    if (((lst = QObj["Vect"].toArray()).size() > 1))
+    lst = jarr(QObj, "Vect");
+    if (lst.size() > 1)
     {
         scriptErrorType = VECT_DIMENSION_ERROR;
         ErrorMsg();
@@ -1410,16 +1456,19 @@ bool DrawingOptions::VerifiedIsoJsonModel(const QJsonObject &QObj)
     }
     if (lst.size() > 0)
     {
-        for (int i = 0; i < lst.size(); i++)
-            if ((lst[i].toString()).toUInt() >= uint(Parameters->IsoMaxGrid))
+        for (int i = 0; i < int(lst.size()); i++)
+        {
+            unsigned v = 0; jvalUInt(lst[size_t(i)], v);
+            if (v >= uint(Parameters->IsoMaxGrid))
             {
                 scriptErrorType = GRID_SUPERIOR_TO_GRIDMAX;
                 ErrorMsg();
                 return false;
             }
+        }
     }
-    if (((QObj["Cnd"].toArray()).size() > 0) &&
-            ((QObj["Cnd"].toArray()).size() != NbFxyz))
+    if ((jarr(QObj, "Cnd").size() > 0) &&
+            (int(jarr(QObj, "Cnd").size()) != NbFxyz))
     {
         scriptErrorType = CND_NBCOMPONENT_MISMATCH;
         ErrorMsg();
@@ -1428,9 +1477,9 @@ bool DrawingOptions::VerifiedIsoJsonModel(const QJsonObject &QObj)
     return true;
 }
 
-bool DrawingOptions::VerifiedParJsonModel(const QJsonObject &QObj, bool T4D)
+bool DrawingOptions::VerifiedParJsonModel(const nlohmann::json &QObj, bool T4D)
 {
-    QJsonArray lst;
+    nlohmann::json lst;
     int NbFx;
     if (!VerifyParEmptySpace(QObj, T4D))
     {
@@ -1439,85 +1488,85 @@ bool DrawingOptions::VerifiedParJsonModel(const QJsonObject &QObj, bool T4D)
         return false;
     }
     // Fx
-    NbFx = (QObj["Fx"].toArray()).size();
+    NbFx = int(jarr(QObj, "Fx").size());
     // Fy
-    if ((QObj["Fy"].toArray()).size() != NbFx)
+    if (int(jarr(QObj, "Fy").size()) != NbFx)
     {
         scriptErrorType = FY_FX_MISMATCH;
         ErrorMsg();
         return false;
     }
     // Fz
-    if ((QObj["Fz"].toArray()).size() != NbFx)
+    if (int(jarr(QObj, "Fz").size()) != NbFx)
     {
         scriptErrorType = FZ_FX_MISMATCH;
         ErrorMsg();
         return false;
     }
-    if (((QObj["Fw"].toArray()).size() != 0) &&
-            ((QObj["Fw"].toArray()).size() != NbFx))
+    if ((jarr(QObj, "Fw").size() != 0) &&
+            (int(jarr(QObj, "Fw").size()) != NbFx))
     {
         scriptErrorType = FW_FX_MISMATCH;
         ErrorMsg();
         return false;
     }
-    if ((QObj["Umax"].toArray()).size() != NbFx)
+    if (int(jarr(QObj, "Umax").size()) != NbFx)
     {
         scriptErrorType = UMAX_NBCOMPONENT_MISMATCH;
         ErrorMsg();
         return false;
     }
-    if ((QObj["Vmax"].toArray()).size() != NbFx)
+    if (int(jarr(QObj, "Vmax").size()) != NbFx)
     {
         scriptErrorType = VMAX_NBCOMPONENT_MISMATCH;
         ErrorMsg();
         return false;
     }
-    if (((QObj["Wmax"].toArray()).size() > 0) &&
-            ((QObj["Wmax"].toArray()).size() != NbFx))
+    if ((jarr(QObj, "Wmax").size() > 0) &&
+            (int(jarr(QObj, "Wmax").size()) != NbFx))
     {
         scriptErrorType = WMAX_NBCOMPONENT_MISMATCH;
         ErrorMsg();
         return false;
     }
-    if ((QObj["Umin"].toArray()).size() != NbFx)
+    if (int(jarr(QObj, "Umin").size()) != NbFx)
     {
         scriptErrorType = UMIN_NBCOMPONENT_MISMATCH;
         ErrorMsg();
         return false;
     }
-    if ((QObj["Vmin"].toArray()).size() != NbFx)
+    if (int(jarr(QObj, "Vmin").size()) != NbFx)
     {
         scriptErrorType = VMIN_NBCOMPONENT_MISMATCH;
         ErrorMsg();
         return false;
     }
-    if (((QObj["Wmin"].toArray()).size() > 0) &&
-            ((QObj["Wmin"].toArray()).size() != NbFx))
+    if ((jarr(QObj, "Wmin").size() > 0) &&
+            (int(jarr(QObj, "Wmin").size()) != NbFx))
     {
         scriptErrorType = WMIN_NBCOMPONENT_MISMATCH;
         ErrorMsg();
         return false;
     }
-    if ((QObj["Component"].toArray()).size() != NbFx)
+    if (int(jarr(QObj, "Component").size()) != NbFx)
     {
         scriptErrorType = COMPONENT_NBCOMPONENT_MISMATCH;
         ErrorMsg();
         return false;
     }
-    if (((lst = QObj["Grid"].toArray()).size() > 0))
+    lst = jarr(QObj, "Grid");
+    if(lst.size() > 0)
     {
-        if(lst.size() != 2 * NbFx)
+        if(int(lst.size()) != 2 * NbFx)
         {
             scriptErrorType = GRID_NBCOMPONENT_MISMATCH;
             ErrorMsg();
             return false;
         }
-        for(int i=0; i<lst.size(); i++)
+        for(int i=0; i<int(lst.size()); i++)
         {
-            bool ok=false;
-            int val=lst[i].toString().toInt(&ok);
-            if(!ok || val<0)
+            int val=0;
+            if(!jvalInt(lst[size_t(i)], val) || val<0)
             {
                 scriptErrorType = INVALID_GRID_VALUE;
                 ErrorMsg();
@@ -1525,14 +1574,15 @@ bool DrawingOptions::VerifiedParJsonModel(const QJsonObject &QObj, bool T4D)
             }
         }
     }
-    if (((lst = QObj["Vect"].toArray()).size() > 1))
+    lst = jarr(QObj, "Vect");
+    if (lst.size() > 1)
     {
         scriptErrorType = VECT_DIMENSION_ERROR;
         ErrorMsg();
         return false;
     }
-    if (((QObj["Cnd"].toArray()).size() > 0) &&
-            ((QObj["Cnd"].toArray()).size() != NbFx))
+    if ((jarr(QObj, "Cnd").size() > 0) &&
+            (int(jarr(QObj, "Cnd").size()) != NbFx))
     {
         scriptErrorType = CND_NBCOMPONENT_MISMATCH;
         ErrorMsg();
@@ -1541,16 +1591,16 @@ bool DrawingOptions::VerifiedParJsonModel(const QJsonObject &QObj, bool T4D)
     return true;
 }
 
-bool DrawingOptions::VerifiedJsonModel(const QJsonObject &Jobj, bool Inspect)
+bool DrawingOptions::VerifiedJsonModel(const nlohmann::json &Jobj, bool Inspect)
 {
-    QJsonObject QObj;
+    nlohmann::json QObj;
     bool verif = false;
     bool T4D=false;
     if (!Inspect)
         return true;
-    if (Jobj["Iso3D"].isObject())
+    if (jget(Jobj, "Iso3D").is_object())
     {
-        QObj = Jobj["Iso3D"].toObject();
+        QObj = jget(Jobj, "Iso3D");
         verif = VerifiedIsoJsonModel(QObj);
         if (verif)
         {
@@ -1560,20 +1610,20 @@ bool DrawingOptions::VerifiedJsonModel(const QJsonObject &Jobj, bool Inspect)
         }
         return (verif);
     }
-    if (Jobj["Param3D"].isObject() || Jobj["Param3D_C"].isObject() ||
-        Jobj["Param4D"].isObject() || Jobj["Param4D_C"].isObject())
+    if (jget(Jobj, "Param3D").is_object() || jget(Jobj, "Param3D_C").is_object() ||
+        jget(Jobj, "Param4D").is_object() || jget(Jobj, "Param4D_C").is_object())
     {
-        if(Jobj["Param3D"].isObject())
-            QObj = Jobj["Param3D"].toObject();
-        else if(Jobj["Param4D"].isObject())
+        if(jget(Jobj, "Param3D").is_object())
+            QObj = jget(Jobj, "Param3D");
+        else if(jget(Jobj, "Param4D").is_object())
         {
-                QObj = Jobj["Param4D"].toObject();
+                QObj = jget(Jobj, "Param4D");
                 T4D = true;
         }
-        else if(Jobj["Param3D_C"].isObject())
-                QObj = Jobj["Param3D_C"].toObject();
-        else if(Jobj["Param4D_C"].isObject())
-                QObj = Jobj["Param4D_C"].toObject();
+        else if(jget(Jobj, "Param3D_C").is_object())
+                QObj = jget(Jobj, "Param3D_C");
+        else if(jget(Jobj, "Param4D_C").is_object())
+                QObj = jget(Jobj, "Param4D_C");
         MathmodRef->LocalScene.componentsinfos.ParisoNbComponents = 1;
         verif = VerifiedParJsonModel(QObj, T4D);
         if (verif)
@@ -1584,24 +1634,24 @@ bool DrawingOptions::VerifiedJsonModel(const QJsonObject &Jobj, bool Inspect)
         }
         return (verif);
     }
-    if (Jobj["ParIso"].isArray())
+    if (jget(Jobj, "ParIso").is_array())
     {
-        QJsonArray listeObj = Jobj["ParIso"].toArray();
-        QJsonArray listeIsoObj;
-        QJsonArray listeParObj;
-        for (int i = 0; i < listeObj.size(); i++)
-            if ((listeObj[i].toObject())["Iso3D"].isObject())
-                listeIsoObj.append(listeObj[i].toObject()["Iso3D"].toObject());
+        nlohmann::json listeObj = jarr(Jobj, "ParIso");
+        nlohmann::json listeIsoObj = nlohmann::json::array();
+        nlohmann::json listeParObj = nlohmann::json::array();
+        for (size_t i = 0; i < listeObj.size(); i++)
+            if (jget(listeObj[i], "Iso3D").is_object())
+                listeIsoObj.push_back(jget(listeObj[i], "Iso3D"));
             else
-                listeParObj.append(listeObj[i].toObject()["Param3D"].toObject());
+                listeParObj.push_back(jget(listeObj[i], "Param3D"));
         MathmodRef->LocalScene.componentsinfos.pariso = true;
-        MathmodRef->LocalScene.componentsinfos.ParisoNbComponents = listeIsoObj.size() + listeParObj.size();
+        MathmodRef->LocalScene.componentsinfos.ParisoNbComponents = int(listeIsoObj.size() + listeParObj.size());
         MathmodRef->LocalScene.componentsinfos.ParisoCurrentComponentIndex = 0;
-        for (int i = 0; i < listeIsoObj.size(); i++)
-            if (!VerifiedIsoJsonModel(listeIsoObj[i].toObject()))
+        for (size_t i = 0; i < listeIsoObj.size(); i++)
+            if (!VerifiedIsoJsonModel(listeIsoObj[i]))
                 return (false);
-        for (int i = 0; i < listeParObj.size(); i++)
-            if (!VerifiedParJsonModel(listeParObj[i].toObject()))
+        for (size_t i = 0; i < listeParObj.size(); i++)
+            if (!VerifiedParJsonModel(listeParObj[i]))
                 return (false);
     }
     return true;
@@ -2459,7 +2509,7 @@ int DrawingOptions::JSON_choice_activated(const QString &arg1)
         if ((QObj1 = array[i].toObject())["ParIso"].isArray() &&
                 (QObj1)["Name"].toString() == arg1)
         {
-            if (!VerifiedJsonModel((array[i].toObject())))
+            if (!VerifiedJsonModel(mmToJson((array[i].toObject()))))
                 return (0);
             ShowSliders(array[i].toObject());
             QJsonArray listeObj = QObj1["ParIso"].toArray();
@@ -2534,7 +2584,7 @@ int DrawingOptions::JSON_choice_activated(const QString &arg1)
                     .toArray()[0]
                     .toString() == arg1)
             {
-                if (!VerifiedJsonModel((array[i].toObject())))
+                if (!VerifiedJsonModel(mmToJson((array[i].toObject()))))
                     return (0);
                 ShowSliders(array[i].toObject());
                 // Colors
@@ -2568,7 +2618,7 @@ int DrawingOptions::JSON_choice_activated(const QString &arg1)
                      .toArray()[0]
                      .toString() == arg1))
             {
-                if (!VerifiedJsonModel((array[i].toObject())))
+                if (!VerifiedJsonModel(mmToJson((array[i].toObject()))))
                     return (0);
                 ShowSliders(array[i].toObject());
                 // Colors
@@ -2604,7 +2654,7 @@ int DrawingOptions::JSON_choice_activated(const QString &arg1)
                                           .toArray()[0]
                                           .toString() == arg1))
             {
-                if (!VerifiedJsonModel((array[i].toObject())))
+                if (!VerifiedJsonModel(mmToJson((array[i].toObject()))))
                     return (0);
                 ShowSliders(array[i].toObject());
                 // Colors

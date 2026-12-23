@@ -120,6 +120,16 @@ once (`mmJson(modelJson)` at the top of `buildScene`); the only Qt left in
 the bridge is the boundary itself (the `QJsonObject`/`QString&` parameters,
 the `mmJson` converter, and the viewer `QImage` texture path).
 
+**drawingoptions.cpp — model-JSON validation cluster converted.** The seven
+validators (`VerifiedJsonModel`, `VerifiedIsoJsonModel`, `VerifiedParJsonModel`,
+`VerifyIsoEmptySpace`, `VerifyParEmptySpace`, `VerifyIsoFieldEmptySpace`,
+`VerifyParFieldEmptySpace`) now speak nlohmann with local lenient getters
+(`jarr`/`jget`/`jvalInt`/`jvalUInt`). These are pure structural checks (field
+array sizes, Grid/Vect int-ness, mandatory-field non-emptiness) — the kind of
+logic that survives unchanged into a native GUI. The script JSON crosses the
+boundary once per load (`mmToJson(...)` at the five `VerifiedJsonModel` call
+sites). `ObjArrayToString` stays Qt (it produces a display QString).
+
 **uicontrolserver.cpp (TCP control protocol) — JSON layer converted.**
 `stateSnapshot`, `dispatchAction` (all ~30 actions), `handleRequest`,
 `errJson`, and `findSliderIndex` now speak nlohmann (`jstr`/`jnum`/`jint`/

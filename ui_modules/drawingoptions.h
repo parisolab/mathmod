@@ -188,15 +188,15 @@ public slots:
     void ShowJsonModel(const QJsonObject &, int textureIndex = -1);
     void DrawJsonModel(const QJsonObject &, int textureIndex = -1,
                        bool Inspect = true);
-    bool VerifiedJsonModel(const QJsonObject &, bool Inspect = true);
-    bool VerifiedIsoJsonModel(const QJsonObject &);
-    bool VerifyParEmptySpace(const QJsonObject &, bool T4D=false);
-    bool VerifyIsoEmptySpace(const QJsonObject &);
-    bool VerifyParFieldEmptySpace(const QJsonObject &, const MandatoryParField &);
+    bool VerifiedJsonModel(const nlohmann::json &, bool Inspect = true);
+    bool VerifiedIsoJsonModel(const nlohmann::json &);
+    bool VerifyParEmptySpace(const nlohmann::json &, bool T4D=false);
+    bool VerifyIsoEmptySpace(const nlohmann::json &);
+    bool VerifyParFieldEmptySpace(const nlohmann::json &, const MandatoryParField &);
     QString MandatoryParFieldToQString(const MandatoryParField &);
-    bool VerifyIsoFieldEmptySpace(const QJsonObject &, const MandatoryIsoField &);
+    bool VerifyIsoFieldEmptySpace(const nlohmann::json &, const MandatoryIsoField &);
     QString MandatoryIsoFieldToQString(const MandatoryIsoField &);
-    bool VerifiedParJsonModel(const QJsonObject &, bool T4D=false);
+    bool VerifiedParJsonModel(const nlohmann::json &, bool T4D=false);
     void AddObjectToMySelectionTree();
     void AddIsoObjectToTree(QTreeWidgetItem *, TreeStruct &);
     void AddParObjectToTree(QTreeWidgetItem *, TreeStruct &);
