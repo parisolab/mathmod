@@ -1,11 +1,13 @@
 // mm_native — Phase 3: a native macOS MathMod script viewer.
 //
 // Loads a MathMod JSON script and renders it through the FULLY Qt-FREE engine
-// stack (nlohmann parse -> raytracer), faithfully mirroring the Qt app's
-// scene assembly: Iso3D implicit + Param3D parametric surfaces (incl. the
-// RTSphereTrace DE-aware mode), the script's light rig, sky-with-sun, hex /
-// checker floor with radial fade, ambient occlusion, glass + Spec, and the
-// pinned or auto-framed camera. No Qt anywhere.
+// stack (nlohmann parse -> raytracer). Since migration step 2 the scene
+// ASSEMBLY is the shared rtscene module (rtscene/rscene.h) — the exact code
+// the Qt app's bridge runs: option parsing (glass, lights, sky, AO, fog,
+// reflection, tone mapping, ...), per-component domain bounds, script
+// Materials, the hex/checker floor and the light placement. This file keeps
+// only the viewer's own parts: raw-JSON surface extraction, Texture.Colors
+// channels, and the AppKit window / orbit interaction. No Qt anywhere.
 //
 //   build:  clang++ -std=c++17 -fobjc-arc -O2 mm_native/main.mm \
 //             raytracer/raytracer.cpp mathmodparser/mmp_parse.cc \
@@ -17,6 +19,7 @@
 
 #import <AppKit/AppKit.h>
 #include "raytracer/raytracer.h"
+#include "rtscene/rscene.h"
 #include "json_parser/nlohmann/json.hpp"
 
 #include <atomic>
@@ -34,121 +37,29 @@ using nlohmann::json;
 static const double kPi = 3.14159265358979323846;
 
 //============================================================================
-// Lenient JSON helpers (the script JSON is type-lenient; nlohmann's get<T>()
-// throws on a mismatch — see MIGRATION.md).
-//============================================================================
-
-static const json& jobj(const json& j, const char* k)
-{
-    static const json kE = json::object();
-    return (j.is_object() && j.contains(k) && j[k].is_object()) ? j[k] : kE;
-}
-static const json& jarr(const json& j, const char* k)
-{
-    static const json kE = json::array();
-    return (j.is_object() && j.contains(k) && j[k].is_array()) ? j[k] : kE;
-}
-static const json& jget(const json& j, const char* k)
-{
-    static const json kN;
-    return (j.is_object() && j.contains(k)) ? j[k] : kN;
-}
-static bool jnum(const json& j, const char* k, double& out)
-{
-    if (!j.is_object() || !j.contains(k)) return false;
-    const json& v = j[k];
-    if (v.is_number()) { out = v.get<double>(); return true; }
-    if (v.is_string())
-    {
-        char* end = nullptr;
-        const double d = std::strtod(v.get<std::string>().c_str(), &end);
-        if (end && end != v.get<std::string>().c_str()) { out = d; return true; }
-    }
-    return false;
-}
-static bool jbool(const json& j, const char* k, bool& out)
-{
-    if (!j.is_object() || !j.contains(k)) return false;
-    const json& v = j[k];
-    if (v.is_boolean()) { out = v.get<bool>(); return true; }
-    if (v.is_number())  { out = v.get<int>() != 0; return true; }
-    if (v.is_string())
-    {
-        std::string t = v.get<std::string>();
-        for (auto& c : t) c = (char)std::tolower((unsigned char)c);
-        out = (t == "true" || t == "1" || t == "yes");
-        return true;
-    }
-    return false;
-}
-static std::string jstr(const json& j, const char* k)
-{
-    return (j.is_object() && j.contains(k) && j[k].is_string())
-           ? j[k].get<std::string>() : std::string();
-}
-// [x,y,z] triple.
-static bool rgb3(const json& v, double& r, double& g, double& b)
-{
-    if (!v.is_array() || v.size() < 3) return false;
-    if (!v[0].is_number() || !v[1].is_number() || !v[2].is_number()) return false;
-    r = v[0].get<double>(); g = v[1].get<double>(); b = v[2].get<double>();
-    return true;
-}
-static std::string fmt6(double v)
-{
-    char b[64]; std::snprintf(b, sizeof b, "%.6f", v); return b;
-}
-static std::string toLower(std::string s)
-{
-    for (auto& c : s) c = (char)std::tolower((unsigned char)c);
-    return s;
-}
-
-//============================================================================
 // Script scene
+//
+// The scene ASSEMBLY lives in the shared rtscene module (step 2); only the
+// viewer-specific extraction stays here.
 //============================================================================
 
 struct ScriptScene
 {
     std::vector<Surface> surfaces;
-    // bounding box (model space) + derived sphere
-    bool haveBox = false;
-    double minx = -1, miny = -1, minz = -1, maxx = 1, maxy = 1, maxz = 1;
+    // The shared parsed script options ("RayTrace" + legacy RT* keys +
+    // "Materials") — identical parse to the Qt app's bridge.
+    rtscene::ScriptOptions opts;
+    // Scene bounding volume (model space) + derived framing sphere.
+    rtscene::Bounds bounds;
     Vec3 center{0, 0, 0};
     float radius = 1.0f;
-    // camera
+    // Effective camera: the script-pinned one ("RayTrace"."Camera") or the
+    // orbit view (set at render time).
     bool hasCamera = false;
     Camera cam;
-    // texture / glass
+    // Texture channels (script "Texture".Colors — the viewer-side path).
     std::vector<std::string> texChannels;
     bool texHsv = false;
-    bool glass = false;
-    double glassIor = 1.5, glassFadeD = 0, glassFadeP = 0, glassGlow = 0, glassSpec = 0;
-    // lights
-    std::vector<std::pair<Light, bool> > lights;   // bool = position defaulted
-    bool hasShadows = false; bool shadows = true;
-    double softRadius = 0;
-    // sky
-    bool hasSky = false;
-    Rgba skyTop{0.28, 0.32, 0.85, 1}, skyBottom{0.72, 0.74, 0.9, 1};
-    Vec3 skyAxis{0, 0, 1};
-    double skyPower = 5, skyClouds = 0;
-    bool hasFlatBg = false; Rgba flatBg{1, 1, 1, 1};
-    bool hasSun = false;
-    Vec3 sunDir{0.3, 0.8, 0.55}; Rgba sunColor{1, 1, 1, 1};
-    double sunAngle = 1.5, sunFeather = 0.9;
-    // floor
-    bool floorOn = false;
-    double floorLow = 0.35, floorHigh = 0.90;
-    int floorCells = 8;
-    std::string floorPattern;
-    double floorFade = 0;
-    // ambient occlusion
-    bool hasAO = false;
-    double aoRadius = 0.1, aoIntensity = 1.0;
-    // global
-    int samples = 4;
-    std::string toneMapping = "filmic";
 };
 
 static std::string readFile(const std::string& path)
@@ -159,10 +70,18 @@ static std::string readFile(const std::string& path)
                         std::istreambuf_iterator<char>());
 }
 
+// The script's top-level "Texture" node (object or empty).
+static const json& texNode(const json& j)
+{
+    static const json kE = json::object();
+    return (j.is_object() && j.contains("Texture") && j["Texture"].is_object())
+           ? j["Texture"] : kE;
+}
+
 static std::vector<double> numArr(const json& j, const char* k)
 {
     std::vector<double> out;
-    for (const auto& v : jarr(j, k))
+    for (const auto& v : rtscene::jarr(j, k))
     {
         if (v.is_number()) { out.push_back(v.get<double>()); continue; }
         // Scripts store domain bounds as STRINGS (e.g. "Xmin": ["-1.5"]); the
@@ -187,7 +106,7 @@ static std::string stripPrefix(const std::string& s)
 {
     size_t eq = s.find('=');
     if (eq == std::string::npos) return s;
-    std::string pre = toLower(s.substr(0, eq));
+    std::string pre = rtscene::lower(s.substr(0, eq));
     if (pre == "r" || pre == "g" || pre == "b" || pre == "a" || pre == "t"
         || pre == "h" || pre == "s" || pre == "v")
         return s.substr(eq + 1);
@@ -195,116 +114,8 @@ static std::string stripPrefix(const std::string& s)
 }
 
 //============================================================================
-// Floor builder (ported from the Qt app's mathmod.cpp — same hex/checker
-// expressions + radial fade; the viewer-rotation term is replaced by the
-// pinned camera's Up, which is what the Qt path uses when a camera is set).
-//============================================================================
-
-static Surface buildFloor(const ScriptScene& sc)
-{
-    const double ex = sc.maxx - sc.minx, ey = sc.maxy - sc.miny, ez = sc.maxz - sc.minz;
-    const double E = std::max(ex, std::max(ey, ez));
-    Surface floor;
-    if (E <= 1e-9) return floor;   // .implicitExpr stays empty -> caller skips
-
-    Vec3 up = sc.hasCamera ? sc.cam.up : Vec3(0, 0, 1);
-    if (up.length() < 1e-6) up = Vec3(0, 0, 1);
-    up = up.normalized();
-
-    const Vec3 cen((sc.minx + sc.maxx) * 0.5, (sc.miny + sc.maxy) * 0.5,
-                   (sc.minz + sc.maxz) * 0.5);
-    const double halfUp = 0.5 * (std::fabs(ex * up.x) + std::fabs(ey * up.y)
-                                 + std::fabs(ez * up.z));
-    const double margin = std::max(0.02 * halfUp, 0.005 * E);
-    const Vec3 org = cen - up * (halfUp + margin);
-
-    const Vec3 ref = std::fabs(up.z) < 0.9 ? Vec3(0, 0, 1) : Vec3(1, 0, 0);
-    const Vec3 axT = up.cross(ref).normalized();
-    const Vec3 axB = up.cross(axT).normalized();
-    const double cell = E / std::max(2, sc.floorCells);
-    const std::string cellS = fmt6(cell);
-
-    // (p - org) . axis, fully parenthesized (balanced — a malformed floor
-    // expression makes the tracer spin on every ray, costing minutes).
-    // Flat sum (p-org).axis. NOTE: the expression parser rejects the
-    // per-term-parenthesised form "((x-A)*(B))+((y-C)*(D))..." with decimal
-    // operands ("Operator expected"); the flat sum parses everywhere and the
-    // call sites below add the parentheses division / squaring need.
-    auto proj = [&](const Vec3& a) {
-        return "(x-(" + fmt6(org.x) + "))*(" + fmt6(a.x) + ")"
-             + "+(y-("  + fmt6(org.y) + "))*(" + fmt6(a.y) + ")"
-             + "+(z-("  + fmt6(org.z) + "))*(" + fmt6(a.z) + ")";
-    };
-
-    floor.kind = Surface::Implicit;
-    // Signed distance to the tilted plane: (p - org) . up = 0.
-    floor.implicitExpr = "(" + proj(up) + ")";
-    // The plane's |F| IS its exact distance field, so DE-aware sphere
-    // tracing converges to it in a handful of steps — the fixed-step scan
-    // (680 steps over the huge 8.5*E bounding sphere) re-marched the floor
-    // on every primary/secondary ray and dominated render time.
-    floor.sphereTrace = true;
-    floor.hasBound = true;
-    floor.boundCenter = org;
-    floor.boundRadius = float(8.5 * E);
-
-    std::string chan;
-    if (sc.floorPattern == "hex")
-    {
-        const std::string cexp =
-            "(hexId((" + proj(axT) + ")/(" + cellS + "),"
-          +        "(" + proj(axB) + ")/(" + cellS + ")))";
-        const double mid = 0.5 * (sc.floorLow + sc.floorHigh);
-        const std::string t0 = fmt6(sc.floorLow);
-        const std::string dt1 = fmt6(mid - sc.floorLow);
-        const std::string dt2 = fmt6(sc.floorHigh - mid);
-        chan = "(" + t0 + "+((" + dt1 + ")*(" + cexp + ">0.5))"
-             + "+((" + dt2 + ")*(" + cexp + ">1.5)))";
-    }
-    else
-    {
-        const std::string chk =
-            "(int(abs(" + proj(axT) + ")/(" + cellS + "))"
-          + "+int(abs(" + proj(axB) + ")/(" + cellS + ")))" + "%2";
-        chan = "(" + fmt6(sc.floorLow) + "+(("
-             + fmt6(sc.floorHigh - sc.floorLow) + ")*(" + chk + ")))";
-    }
-    if (sc.floorFade > 0.0)
-    {
-        const std::string pu = proj(axT);
-        const std::string pv = proj(axB);
-        chan = "((" + chan + ")/(1+" + fmt6(sc.floorFade) + "*((" + pu + ")*(" + pu
-             + ")+(" + pv + ")*(" + pv + "))))";
-    }
-    floor.shading.mode = Shading::Texture;
-    floor.shading.texture = {chan, chan, chan};
-    floor.emissive = false;
-    floor.noReflection = true;
-    floor.ignoreColorOverride = true;
-    return floor;
-}
-
-//============================================================================
 // Script loading
 //============================================================================
-
-static void applySurfaceMaterial(Surface& s, const ScriptScene& sc)
-{
-    if (!sc.texChannels.empty())
-    {
-        s.shading.mode = Shading::Texture;
-        s.shading.texture = sc.texChannels;
-        s.shading.hsv = sc.texHsv;
-    }
-    if (sc.glass)
-    {
-        s.glass = true;
-        s.glassIor = sc.glassIor;
-        s.glassFadeDist = sc.glassFadeD;
-        s.glassFadePower = sc.glassFadeP;
-        s.glassGlow = sc.glassGlow;
-    }
-}
 
 static bool loadScript(const std::string& path, ScriptScene& out, std::string& err)
 {
@@ -314,31 +125,14 @@ static bool loadScript(const std::string& path, ScriptScene& out, std::string& e
     try { J = json::parse(txt); }
     catch (const std::exception& e) { err = std::string("JSON error: ") + e.what(); return false; }
 
-    // ---- sphereTrace resolution (RayTrace.Tracing.SphereTrace | legacy) ----
-    bool rtSphereAll = false;
-    json rtSphereArr = json::array();
-    {
-        const json rtJ = jobj(J, "RayTrace");
-        json v = jobj(jobj(rtJ, "Tracing"), "SphereTrace");
-        if (!v.is_boolean() && !v.is_array())
-        {
-            const json& isoJ = jobj(J, "Iso3D");
-            if (isoJ.contains("RTSphereTrace")) v = isoJ["RTSphereTrace"];
-        }
-        if (v.is_boolean()) rtSphereAll = v.get<bool>();
-        else if (v.is_array()) rtSphereArr = v;
-    }
-
-    auto absorbBox = [&](double lo, double hi) {
-        out.minx = std::min(out.minx, lo); out.maxx = std::max(out.maxx, hi);
-        out.haveBox = true;
-    };
+    // ---- shared options (step 2: the same parse as the Qt bridge) --------
+    rtscene::parseScriptOptions(J, out.opts);
 
     // ---- Iso3D ----
     if (J.contains("Iso3D") && J["Iso3D"].is_object())
     {
         const json& iso = J["Iso3D"];
-        const json fx = jarr(iso, "Fxyz");
+        const json fx = rtscene::jarr(iso, "Fxyz");
         std::vector<double> xmin = numArr(iso, "Xmin"), xmax = numArr(iso, "Xmax");
         std::vector<double> ymin = numArr(iso, "Ymin"), ymax = numArr(iso, "Ymax");
         std::vector<double> zmin = numArr(iso, "Zmin"), zmax = numArr(iso, "Zmax");
@@ -348,43 +142,24 @@ static bool loadScript(const std::string& path, ScriptScene& out, std::string& e
             Surface s;
             s.kind = Surface::Implicit;
             s.implicitExpr = fx[i].get<std::string>();
-            bool perComp = false;
-            if (int(i) < int(rtSphereArr.size()))
-                perComp = rtSphereArr[i].is_boolean() && rtSphereArr[i].get<bool>();
-            s.sphereTrace = rtSphereAll || perComp;
+            // DE-aware sphere tracing (shared resolution: RayTrace.Tracing.
+            // SphereTrace true or per-component array + legacy RTSphereTrace).
+            s.sphereTrace = out.opts.sphereTraceFor(int(i));
             if (i < xmin.size() && i < xmax.size() && i < ymin.size() &&
                 i < ymax.size() && i < zmin.size() && i < zmax.size())
             {
-                out.minx = std::min(out.minx, xmin[i]); out.maxx = std::max(out.maxx, xmax[i]);
-                out.miny = std::min(out.miny, ymin[i]); out.maxy = std::max(out.maxy, ymax[i]);
-                out.minz = std::min(out.minz, zmin[i]); out.maxz = std::max(out.maxz, zmax[i]);
-                out.haveBox = true;
-                // Mirror the Qt bridge's no-mesh-bounds path EXACTLY:
-                // bounding sphere = half the domain diagonal, PLUS a domain
-                // box (hasBox) that clips implicit tracing to the component's
-                // sampling domain (inflated 3%/axis + 1e-3). Without the box
-                // the tracer sphere-traces the min() expression far outside
-                // the domain — seam artifacts (black notches) and many extra
+                // Shared domain-bounds path (step 2): bounding sphere = half
+                // the domain diagonal, PLUS the 3%-inflated domain box that
+                // clips implicit tracing to the component's sampling domain
+                // — the Qt bridge's no-mesh-bounds path, verbatim. Without
+                // it the tracer sphere-traces min() expressions far outside
+                // the domain: seam artifacts (black notches) and many extra
                 // steps per ray (the slowness).
-                const double x0 = xmin[i], x1 = xmax[i];
-                const double y0 = ymin[i], y1 = ymax[i];
-                const double z0 = zmin[i], z1 = zmax[i];
-                if (x0 <= x1 && y0 <= y1 && z0 <= z1)
-                {
-                    s.hasBound = true;
-                    s.boundCenter = Vec3((x0 + x1) * 0.5, (y0 + y1) * 0.5,
-                                         (z0 + z1) * 0.5);
-                    s.boundRadius = float(0.5 * std::sqrt((x1 - x0) * (x1 - x0)
-                                        + (y1 - y0) * (y1 - y0)
-                                        + (z1 - z0) * (z1 - z0)));
-                    s.hasBox = true;
-                    const float ex = float(x1 - x0) * 0.03f + 1e-3f;
-                    const float ey = float(y1 - y0) * 0.03f + 1e-3f;
-                    const float ez = float(z1 - z0) * 0.03f + 1e-3f;
-                    s.boxMin = Vec3(x0 - ex, y0 - ey, z0 - ez);
-                    s.boxMax = Vec3(x1 + ex, y1 + ey, z1 + ez);
-                }
+                rtscene::applyDomainBounds(s, out.bounds,
+                    xmin[i], ymin[i], zmin[i], xmax[i], ymax[i], zmax[i]);
             }
+            // Scene glass + the component's script material (shared).
+            rtscene::decorateSurface(s, int(i), out.opts);
             out.surfaces.push_back(s);
         }
     }
@@ -396,7 +171,8 @@ static bool loadScript(const std::string& path, ScriptScene& out, std::string& e
         const bool isComplex = (std::string(key) == "Param3D_C" ||
                                 std::string(key) == "Param4D_C");
         const json& pm = J[key];
-        const json fxs = jarr(pm, "Fx"), fys = jarr(pm, "Fy"), fzs = jarr(pm, "Fz");
+        const json fxs = rtscene::jarr(pm, "Fx"), fys = rtscene::jarr(pm, "Fy"),
+                   fzs = rtscene::jarr(pm, "Fz");
         std::vector<double> umin = numArr(pm, "Umin"), umax = numArr(pm, "Umax");
         std::vector<double> vmin = numArr(pm, "Vmin"), vmax = numArr(pm, "Vmax");
         size_t n = std::max(fxs.size(), std::max(fys.size(), fzs.size()));
@@ -420,232 +196,103 @@ static bool loadScript(const std::string& path, ScriptScene& out, std::string& e
             { std::snprintf(ub, sizeof ub, "%g", vmin[i]);
               std::snprintf(vb, sizeof vb, "%g", vmax[i]);
               s.vMin = ub; s.vMax = vb; }
+            // Scene glass + the component's script material (shared).
+            rtscene::decorateSurface(s, int(i), out.opts);
             out.surfaces.push_back(s);
         }
         // Parametric domain -> a generous box around the origin.
-        out.haveBox = true;
-        out.minx = std::min(out.minx, -2.0); out.maxx = std::max(out.maxx, 2.0);
-        out.miny = std::min(out.miny, -2.0); out.maxy = std::max(out.maxy, 2.0);
-        out.minz = std::min(out.minz, -2.0); out.maxz = std::max(out.maxz, 2.0);
+        out.bounds.absorb(-2.0, -2.0, -2.0, 2.0, 2.0, 2.0);
     }
 
     if (out.surfaces.empty()) { err = "script has no Iso3D/Param3D surfaces"; return false; }
 
     // ---- Texture.Colors (top level or RayTrace.Texture) ----
-    for (const json* tnode : {&jget(J, "Texture"), &jobj(jobj(J, "RayTrace"), "Texture")})
     {
-        if (!out.texChannels.empty()) break;
-        const json cols = jarr(*tnode, "Colors");
-        if (cols.empty()) continue;
-        std::string ch[4] = {"", "", "", ""};
-        bool have[4] = {false, false, false, false};
-        for (const auto& v : cols)
+        const json& texTop = texNode(J);
+        const json& texRT = rtscene::jobj(rtscene::jobj(J, "RayTrace"), "Texture");
+        for (const json* tnode : {&texTop, &texRT})
         {
-            if (!v.is_string()) continue;
-            std::string full = v.get<std::string>();
-            size_t eq = full.find('=');
-            if (eq == std::string::npos) continue;
-            std::string p = toLower(full.substr(0, eq));
-            std::string body = stripPrefix(full);
-            int idx = -1;
-            if (p == "r") idx = 0; else if (p == "g") idx = 1;
-            else if (p == "b") idx = 2; else if (p == "a" || p == "t") idx = 3;
-            else if (p == "h") { out.texHsv = true; idx = 0; }
-            else if (p == "s") { out.texHsv = true; idx = 1; }
-            else if (p == "v") { out.texHsv = true; idx = 2; }
-            if (idx >= 0) { ch[idx] = body; have[idx] = true; }
-        }
-        if (have[0] && have[1] && have[2])
-            out.texChannels = {ch[0], ch[1], ch[2], have[3] ? ch[3] : std::string("1")};
-    }
-
-    // ---- RayTrace ----
-    const json& rt = jobj(J, "RayTrace");
-
-    // Glass (+ Spec)
-    if (rt.contains("Glass"))
-    {
-        const json& g = rt["Glass"];
-        out.glass = g.is_object() || (g.is_boolean() && g.get<bool>());
-        if (g.is_object())
-        {
-            jnum(g, "Ior", out.glassIor);
-            jnum(g, "FadeDistance", out.glassFadeD);
-            jnum(g, "FadePower", out.glassFadeP);
-            jnum(g, "Glow", out.glassGlow);
-            jnum(g, "Spec", out.glassSpec);
-        }
-    }
-
-    // Lighting: Shadows / SoftRadius / Lights
-    const json& lighting = jobj(rt, "Lighting");
-    jbool(lighting, "Shadows", out.shadows);
-    out.hasShadows = lighting.contains("Shadows");
-    jnum(lighting, "SoftRadius", out.softRadius);
-    for (const json& lo : jarr(lighting, "Lights"))
-    {
-        // Use the Light struct's compiled defaults EXACTLY as the Qt
-        // bridge does (`Light L;` + script overrides). The struct carries
-        // ambient {0.18,0.18,0.20} / diffuse 0.65 / shininess 20 — the
-        // ambient term lifts unlit regions; zeroing it (as this viewer
-        // used to) leaves dark glass/shadow zones as hard black notches.
-        Light L;
-        bool defPos = true;
-        const std::string type = toLower(jstr(lo, "Type"));
-        if (type == "directional" || type == "parallel" || type == "sun")
-            L.directional = true;
-        double p0, p1, p2;
-        if (rgb3(jarr(lo, "Position"), p0, p1, p2))
-        { L.position = Vec3(p0, p1, p2); defPos = false; }
-        double d0, d1, d2;
-        if (rgb3(jarr(lo, "Direction"), d0, d1, d2))
-            L.direction = Vec3(d0, d1, d2);
-        double c0, c1, c2;
-        bool hasColor = rgb3(jarr(lo, "Color"), c0, c1, c2);
-        if (hasColor)
-        {
-            L.diffuse.r *= c0; L.diffuse.g *= c1; L.diffuse.b *= c2;
-            L.specular.r *= c0; L.specular.g *= c1; L.specular.b *= c2;
-        }
-        else
-        {
-            if (rgb3(jarr(lo, "Diffuse"), c0, c1, c2))
-                L.diffuse = Rgba{c0, c1, c2, 1};
-            if (rgb3(jarr(lo, "Specular"), c0, c1, c2))
-                L.specular = Rgba{c0, c1, c2, 1};
-        }
-        double inten;
-        if (jnum(lo, "Intensity", inten))
-        {
-            L.diffuse.r *= inten; L.diffuse.g *= inten; L.diffuse.b *= inten;
-            L.specular.r *= inten; L.specular.g *= inten; L.specular.b *= inten;
-        }
-        if (rgb3(jarr(lo, "Ambient"), c0, c1, c2))
-            L.ambient = Rgba{c0, c1, c2, 1};
-        jnum(lo, "Shininess", L.shininess);
-        double rad;
-        if (jnum(lo, "Radius", rad)) L.radius = rad > 0 ? rad : 0;
-        if ((type == "area" || type == "surface") && L.radius <= 0) L.radius = 0.25;
-        const json& att = jobj(lo, "Attenuation");
-        jnum(att, "Factor", L.attenFactor);
-        double ad; if (jnum(att, "Distance", ad) && ad > 0) L.attenDistance = ad;
-        out.lights.push_back(std::make_pair(L, defPos));
-    }
-
-    // Background / sky / sun
-    if (rt.contains("Background"))
-    {
-        const json& bg = rt["Background"];
-        double r, g, b;
-        if (bg.is_array() && rgb3(bg, r, g, b))
-        { out.hasFlatBg = true; out.flatBg = Rgba{r, g, b, 1}; }
-        if (bg.is_object())
-        {
-            double tr, tg, tb, br, bg2, bb;
-            if (rgb3(jarr(bg, "Top"), tr, tg, tb) && rgb3(jarr(bg, "Bottom"), br, bg2, bb))
+            if (!out.texChannels.empty()) break;
+            if (!tnode->is_object()) continue;
+            const json cols = rtscene::jarr(*tnode, "Colors");
+            if (cols.empty()) continue;
+            std::string ch[4] = {"", "", "", ""};
+            bool have[4] = {false, false, false, false};
+            for (const auto& v : cols)
             {
-                out.hasSky = true;
-                out.skyTop = Rgba{tr, tg, tb, 1};
-                out.skyBottom = Rgba{br, bg2, bb, 1};
-                double ax, ay, az;
-                if (rgb3(jarr(bg, "Axis"), ax, ay, az)) out.skyAxis = Vec3(ax, ay, az);
-                jnum(bg, "GradientPower", out.skyPower);
-                jnum(bg, "Clouds", out.skyClouds);
+                if (!v.is_string()) continue;
+                std::string full = v.get<std::string>();
+                size_t eq = full.find('=');
+                if (eq == std::string::npos) continue;
+                std::string p = rtscene::lower(full.substr(0, eq));
+                std::string body = stripPrefix(full);
+                int idx = -1;
+                if (p == "r") idx = 0; else if (p == "g") idx = 1;
+                else if (p == "b") idx = 2; else if (p == "a" || p == "t") idx = 3;
+                else if (p == "h") { out.texHsv = true; idx = 0; }
+                else if (p == "s") { out.texHsv = true; idx = 1; }
+                else if (p == "v") { out.texHsv = true; idx = 2; }
+                if (idx >= 0) { ch[idx] = body; have[idx] = true; }
             }
-            const json& sun = jobj(bg, "Sun");
-            double sd0, sd1, sd2;
-            if (rgb3(jarr(sun, "Direction"), sd0, sd1, sd2))
-            {
-                out.hasSun = true;
-                out.sunDir = Vec3(sd0, sd1, sd2);
-                double sr, sg, sb;
-                if (rgb3(jarr(sun, "Color"), sr, sg, sb))
-                    out.sunColor = Rgba{sr, sg, sb, 1};
-                jnum(sun, "Angle", out.sunAngle);
-                jnum(sun, "Feather", out.sunFeather);
-            }
+            if (have[0] && have[1] && have[2])
+                out.texChannels = {ch[0], ch[1], ch[2], have[3] ? ch[3] : std::string("1")};
         }
     }
-
-    // Floor
-    if (rt.contains("Floor"))
-    {
-        const json& fo = rt["Floor"];
-        if (fo.is_boolean()) out.floorOn = fo.get<bool>();
-        else if (fo.is_object())
+    if (!out.texChannels.empty())
+        for (auto& s : out.surfaces)
         {
-            out.floorOn = true;
-            bool chk = true; jbool(fo, "Checker", chk); out.floorOn = chk;
-            jnum(fo, "Low", out.floorLow);
-            jnum(fo, "High", out.floorHigh);
-            double cells; if (jnum(fo, "Cells", cells)) out.floorCells = std::max(2, std::min(512, int(cells)));
-            out.floorPattern = toLower(jstr(fo, "Pattern"));
-            jnum(fo, "DistanceFade", out.floorFade);
+            s.shading.mode = Shading::Texture;
+            s.shading.texture = out.texChannels;
+            s.shading.hsv = out.texHsv;
         }
-    }
 
-    // Ambient occlusion
-    const json& ao = jobj(rt, "AmbientOcclusion");
-    if (ao.contains("Radius"))
+    // ---- pinned script camera (shared parse) ----
+    if (out.opts.hasCamera)
     {
-        out.hasAO = true;
-        jnum(ao, "Radius", out.aoRadius);
-        jnum(ao, "Intensity", out.aoIntensity);
-    }
-
-    // Global: samples + tone mapping
-    const json& glob = jobj(rt, "Global");
-    double smp; if (jnum(glob, "Samples", smp)) out.samples = std::max(1, std::min(8, int(std::round(smp))));
-    out.toneMapping = toLower(jstr(glob, "ToneMapping"));
-
-    // Camera
-    if (jobj(rt, "Camera").contains("Position"))
-    {
-        const json& c = jobj(rt, "Camera");
-        auto vec = [&](const char* k, Vec3 dflt) -> Vec3 {
-            double x, y, z;
-            if (rgb3(jarr(c, k), x, y, z)) return Vec3(x, y, z);
-            return dflt;
-        };
         out.hasCamera = true;
-        out.cam.position = vec("Position", Vec3(0, -5, 2));
-        out.cam.target   = vec("Target", Vec3(0, 0, 0));
-        out.cam.up       = vec("Up", Vec3(0, 0, 1));
-        jnum(c, "FOV", out.cam.fovDegrees);
+        out.cam = out.opts.cam;
     }
 
-    for (auto& s : out.surfaces) applySurfaceMaterial(s, out);
-
-    // ---- bounding sphere ----
-    if (out.haveBox && out.maxx >= out.minx)
-    {
-        out.center = Vec3((out.minx + out.maxx) * 0.5, (out.miny + out.maxy) * 0.5,
-                          (out.minz + out.maxz) * 0.5);
-        double dx = out.maxx - out.center.x, dy = out.maxy - out.center.y,
-               dz = out.maxz - out.center.z;
-        out.radius = (float)(std::sqrt(dx*dx + dy*dy + dz*dz) * 1.05 + 1e-6);
-    }
-    else { out.center = Vec3(0, 0, 0); out.radius = 1.5f; }
+    // ---- framing sphere (shared Bounds: 0.5 * the box diagonal) ----
+    out.bounds.fallbackUnitBox();
+    out.center = out.bounds.center();
+    out.radius = float(out.bounds.radius());
     return true;
 }
 
 //============================================================================
 // Scene assembly + rendering
+//
+// Everything below is shared-module calls; the viewer adds only the
+// gamma-1.0 convention (it renders like the Qt app / viewer shader) and
+// the orbit default camera.
 //============================================================================
 
 static void setupScene(RayTracer& rt, const ScriptScene& sc)
 {
     for (const auto& s : sc.surfaces) rt.addSurface(s);
 
-    // Floor (decorates the scene; added after the model surfaces).
-    if (sc.floorOn)
+    // Shared script options: batch/AA, glass glow/spec, shadows, soft
+    // shadows, area radius, reflection, DOF, fog, AO, background/sky/sun,
+    // tone mapping, iridescence — only the keys the script sets.
+    rtscene::applyScriptOptions(rt, sc.opts);
+
+    // Floor (shared builder; added after the model surfaces). The pinned
+    // camera's Up defines the plane (as in the Qt app); the orbit viewer
+    // keeps the default Z-up.
+    if (sc.opts.floor.on)
     {
-        Surface fl = buildFloor(sc);
+        const Vec3 up = sc.hasCamera ? sc.cam.up : Vec3(0, 0, 1);
+        Surface fl = rtscene::buildFloor(sc.opts.floor,
+            sc.bounds.minx, sc.bounds.miny, sc.bounds.minz,
+            sc.bounds.maxx, sc.bounds.maxy, sc.bounds.maxz, up);
         if (!fl.implicitExpr.empty()) rt.addSurface(fl);
     }
 
-    // Camera.
-    if (!sc.hasCamera)
+    // Camera: script-pinned (shared), else the viewer's orbit default.
+    if (sc.hasCamera)
+        rt.setCamera(sc.cam);
+    else
     {
         Camera cam;
         const double fov = 45.0;
@@ -659,68 +306,17 @@ static void setupScene(RayTracer& rt, const ScriptScene& sc)
         cam.fovDegrees = fov;
         rt.setCamera(cam);
     }
-    else rt.setCamera(sc.cam);
 
-    // Lights: the script's rig when present, else a default studio pair.
-    rt.clearLights();
-    if (!sc.lights.empty())
-    {
-        for (auto& lp : sc.lights)
-        {
-            Light L = lp.first;
-            if (lp.second)   // position defaulted -> studio key offset
-                L.position = sc.center + Vec3(-2.5, 4.5, 5.5);
-            rt.addLight(L);
-        }
-    }
-    else
-    {
-        Light key;
-        key.position = sc.center + Vec3(-2.5, 4.5, 5.5);
-        key.ambient = Rgba{0, 0, 0, 1};
-        key.diffuse = Rgba{1.25, 1.22, 1.15, 1};
-        key.specular = Rgba{0.9, 0.9, 0.9, 1};
-        key.shininess = 70; key.radius = 0.12;
-        rt.addLight(key);
-        Light fill;
-        fill.position = sc.center + Vec3(4.0, -3.0, 3.0);
-        fill.ambient = Rgba{0.07, 0.07, 0.09, 1};
-        fill.diffuse = Rgba{0.5, 0.53, 0.62, 1};
-        fill.specular = Rgba{0.4, 0.4, 0.4, 1};
-        fill.shininess = 30;
-        rt.addLight(fill);
-    }
+    // Lights: shared placement — the script rig (default positions filled
+    // from the bounding volume) or the default studio light. The same code
+    // the Qt bridge runs, so lighting can never drift.
+    rtscene::placeLights(rt, sc.opts, sc.center, sc.radius);
 
-    // Shadows.
-    if (sc.hasShadows) rt.setShadows(sc.shadows);
-    if (sc.softRadius > 0) { rt.setSoftShadows(sc.softRadius); }
-
-    // Sky / background / sun.
-    if (sc.hasFlatBg) rt.setBackground(sc.flatBg);
-    if (sc.hasSky)
-    {
-        rt.setSkyGradient(sc.skyTop, sc.skyBottom, sc.skyAxis);
-        rt.setSkyGradientPower(sc.skyPower);
-        rt.setSkyClouds(sc.skyClouds);
-        if (sc.hasSun) rt.setSun(sc.sunDir, sc.sunColor, sc.sunAngle, sc.sunFeather);
-    }
-
-    // Glass global spec.
-    if (sc.glassSpec > 0) rt.setGlassSpec(sc.glassSpec);
-
-    // Ambient occlusion.
     // Match the Qt app exactly (mathmod.cpp rayTraceCurrentModel): the
     // tracer's compiled default gamma is 2.2, but the app renders with
     // gamma 1.0 so script shading responds linearly. Without this, dark
-    // glass regions are crushed to black (the "wedge" artifact).
+    // glass regions are crushed to black (the "black notch" artifact).
     rt.setGamma(1.0);
-    if (sc.hasAO) rt.setAmbientOcclusion(sc.aoRadius, sc.aoIntensity, 8);
-
-    // Tone mapping + anti-aliasing.
-    if (sc.toneMapping == "reinhard") rt.setToneMapping(1);
-    else if (sc.toneMapping == "filmic" || sc.toneMapping == "aces") rt.setToneMapping(2);
-    else rt.setToneMapping(0);
-    rt.setAntiAliasing(unsigned(sc.samples) * unsigned(sc.samples));
 }
 
 static MmImage renderScript(const ScriptScene& sc, int W, int H)
@@ -841,7 +437,7 @@ static RenderJob g_job;
                                   std::cos(_pitch) * std::sin(_yaw),
                                   std::sin(_pitch)) * _dist;
     cam.target = _center;
-    cam.up = Vec3(0, 0, 1);
+    cam.up = _scene.hasCamera ? _scene.cam.up : Vec3(0, 0, 1);
     cam.fovDegrees = fov;
 
     ScriptScene sc = _scene;
@@ -919,10 +515,27 @@ static ScriptScene demoScene()
     s.hasShininess = true; s.shininess = 90;
     s.hasBound = true; s.boundCenter = Vec3(0, 0, 0.8); s.boundRadius = 2.2;
     sc.surfaces.push_back(s);
+    sc.bounds.replace(-1.3, -1.3, -0.05, 1.3, 1.3, 1.7);
     sc.center = Vec3(0, 0, 0.8);
     sc.radius = 2.2f;
-    sc.minx = -1.3; sc.maxx = 1.3; sc.miny = -1.3; sc.maxy = 1.3;
-    sc.minz = -0.05; sc.maxz = 1.7; sc.haveBox = true;
+    // The demo keeps the viewer's two-light studio — seeded as a script-
+    // style rig so it still goes through the shared placement path (the
+    // script-less default light is the Qt bridge's dimmer studio key).
+    {
+        Light key;
+        key.position = sc.center + Vec3(-2.5, 4.5, 5.5);
+        key.ambient = Rgba{0, 0, 0, 1};
+        key.diffuse = Rgba{1.25, 1.22, 1.15, 1};
+        key.specular = Rgba{0.9, 0.9, 0.9, 1};
+        key.shininess = 70; key.radius = 0.12;
+        Light fill;
+        fill.position = sc.center + Vec3(4.0, -3.0, 3.0);
+        fill.ambient = Rgba{0.07, 0.07, 0.09, 1};
+        fill.diffuse = Rgba{0.5, 0.53, 0.62, 1};
+        fill.specular = Rgba{0.4, 0.4, 0.4, 1};
+        fill.shininess = 30;
+        sc.opts.lights = { {key, false}, {fill, false} };
+    }
     return sc;
 }
 
@@ -950,7 +563,7 @@ int main(int argc, char** argv)
         { fprintf(stderr, "[mm_native] %s\n", err.c_str()); return 1; }
         fprintf(stderr, "[mm_native] loaded %zu surface(s), %zu light(s), floor=%d "
                 "sphereTrace=%d from %s\n",
-                sc.surfaces.size(), sc.lights.size(), int(sc.floorOn),
+                sc.surfaces.size(), sc.opts.lights.size(), int(sc.opts.floor.on),
                 int(sc.surfaces.empty() ? false : sc.surfaces[0].sphereTrace),
                 scriptPath.c_str());
     }
@@ -963,17 +576,26 @@ int main(int argc, char** argv)
     fprintf(stderr, "[mm_native] rendering %dx%d (no Qt involved)...\n", W, H);
     if (dumpScene)
     {
+        const rtscene::ScriptOptions& o = sc.opts;
         printf("[dump] surfaces=%zu lights=%zu floorOn=%d\n",
-               sc.surfaces.size(), sc.lights.size(), (int)sc.floorOn);
+               sc.surfaces.size(), o.lights.size(), (int)o.floor.on);
         printf("[dump] camera hasCamera=%d pos=(%.4f,%.4f,%.4f) target=(%.4f,%.4f,%.4f) up=(%.4f,%.4f,%.4f) fov=%.4f\n",
                (int)sc.hasCamera, sc.cam.position.x, sc.cam.position.y, sc.cam.position.z,
                sc.cam.target.x, sc.cam.target.y, sc.cam.target.z,
                sc.cam.up.x, sc.cam.up.y, sc.cam.up.z, sc.cam.fovDegrees);
-        printf("[dump] samples=%d tone=%s gamma=1.0 shadows=%d softRadius=%.4f AO=%d(r=%.4f i=%.4f)\n",
-               sc.samples, sc.toneMapping.c_str(), (int)sc.shadows, sc.softRadius,
-               (int)sc.hasAO, sc.aoRadius, sc.aoIntensity);
-        printf("[dump] glass=%d ior=%.4f fadeD=%.4f fadeP=%.4f glow=%.4f spec=%.4f\n",
-               (int)sc.glass, sc.glassIor, sc.glassFadeD, sc.glassFadeP, sc.glassGlow, sc.glassSpec);
+        printf("[dump] aaSide=%s tone=%s gamma=1.0 shadowsExplicit=%d shadows=%d softRadius=%s AO=%d(r=%.4f i=%.4f)\n",
+               o.aaSide ? std::to_string(*o.aaSide).c_str() : "-", o.toneMapping.c_str(),
+               (int)o.shadowsExplicit, (int)o.shadows,
+               o.softRadius ? std::to_string(*o.softRadius).c_str() : "-",
+               (int)o.hasAO, o.aoRadius, o.aoIntensity);
+        printf("[dump] glass=%d ior=%.4f fadeD=%.4f fadeP=%.4f glow=%s spec=%s\n",
+               (int)o.glass.on, o.glass.ior, o.glass.fadeDist, o.glass.fadePower,
+               o.glass.glow ? std::to_string(*o.glass.glow).c_str() : "-",
+               o.glass.spec ? std::to_string(*o.glass.spec).c_str() : "-");
+        printf("[dump] bounds have=%d min=(%.3f,%.3f,%.3f) max=(%.3f,%.3f,%.3f) center=(%.3f,%.3f,%.3f) radius=%.4f\n",
+               (int)sc.bounds.have, sc.bounds.minx, sc.bounds.miny, sc.bounds.minz,
+               sc.bounds.maxx, sc.bounds.maxy, sc.bounds.maxz,
+               sc.center.x, sc.center.y, sc.center.z, sc.radius);
         for (size_t i = 0; i < sc.surfaces.size(); ++i)
         {
             const Surface& sf = sc.surfaces[i];
@@ -982,11 +604,11 @@ int main(int argc, char** argv)
                    sf.boundCenter.x, sf.boundCenter.y, sf.boundCenter.z, sf.boundRadius,
                    (int)sf.hasBox, (int)sf.glass);
         }
-        for (size_t i = 0; i < sc.lights.size(); ++i)
+        for (size_t i = 0; i < o.lights.size(); ++i)
         {
-            const Light& L = sc.lights[i].first;
+            const Light& L = o.lights[i].first;
             printf("[dump] light[%zu] type=%s dir=%d pos=(%.3f,%.3f,%.3f) radius=%.4f shininess=%.1f intenDiff=(%.3f,%.3f,%.3f) amb=(%.3f,%.3f,%.3f)\n",
-                   i, sc.lights[i].second ? "defpos" : "script", (int)L.directional,
+                   i, o.lights[i].second ? "defpos" : "script", (int)L.directional,
                    L.position.x, L.position.y, L.position.z, L.radius, L.shininess,
                    L.diffuse.r, L.diffuse.g, L.diffuse.b, L.ambient.r, L.ambient.g, L.ambient.b);
         }

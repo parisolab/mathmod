@@ -21,8 +21,11 @@
 #include "mathmod.h"
 #include "raytracerbridge.h"
 #include "../raytracer/raytracer.h"
+#include "../rtscene/rscene.h"   // the SHARED Qt-free scene module (step 2)
+#include "../json_parser/nlohmann/json.hpp"
 
 #include <QCoreApplication>
+#include <QJsonDocument>
 #include <QDialog>
 #include <QHBoxLayout>
 #include <QPointer>
@@ -2428,6 +2431,13 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
     // > Apply): a merged script JSON that never touches the stored model.
     const QJsonObject& modelJson = jsonOverride ? *jsonOverride
                                                 : RootObjet.CurrentJsonObject;
+    // Shared script options (step 2): the floor / camera / light-rig
+    // decisions below read the same parse as the bridge and the native
+    // viewer (buildScene applies the tracer-configuration part itself).
+    const nlohmann::json rayTrMJ =
+        nlohmann::json::parse(QJsonDocument(modelJson).toJson(QJsonDocument::Compact));
+    rtscene::ScriptOptions rayTrOpts;
+    rtscene::parseScriptOptions(rayTrMJ, rayTrOpts);
     // The viewer's fitted mesh bounds (model space, BoxMin/Max members) are
     // the real surface extent — prefer them over the JSON Xmin..Zmax for the
     // ray tracer's bounding spheres (see buildScene).
@@ -2483,160 +2493,41 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
     // instead of the dark background.
     // The script's "RayTrace"."Floor" (bool, or {"Checker": bool}) overrides
     // the UI toggle in both directions when present.
-    bool floorOn = rayTracerFloor;
-    // Optional checker tone + cell size: "Floor": { "Checker": true,
-    // "Low": 0.55, "High": 0.85, "Cells": 8 }. Low-contrast tones keep the
-    // lens image seen through glass smooth, like POV-Ray's hexagon floor.
-    double floorLow = 0.35, floorHigh = 0.90;
-    int floorCells = 8;
-    QString floorPattern;   // ""/"checker" | "hex" (POV hexagon floor)
-    // Radial darkening of the floor away from the model: tones are scaled
-    // by 1/(1 + DistanceFade * r^2) in plane coordinates — the reference
-    // render's dark far-floor band without global fog washing the objects.
-    double floorFade = 0.0;
-    {
-        const QJsonValue fv = modelJson["RayTrace"].toObject()["Floor"];
-        if (fv.isBool())                 floorOn = fv.toBool();
-        else if (fv.isObject())
-        {
-            const QJsonObject fo = fv.toObject();
-            floorOn = fo["Checker"].toBool(true);
-            if (fo["Low"].isDouble())   floorLow  = qBound(0.0, fo["Low"].toDouble(),  1.0);
-            if (fo["High"].isDouble())  floorHigh = qBound(0.0, fo["High"].toDouble(), 1.0);
-            if (fo["Cells"].isDouble()) floorCells = qBound(2, int(fo["Cells"].toDouble()), 512);
-            floorPattern = fo["Pattern"].toString().toLower();
-            if (fo["DistanceFade"].isDouble())
-                floorFade = qMax(0.0, fo["DistanceFade"].toDouble());
-        }
-    }
+    // The script's "RayTrace"."Floor" (bool, or an object with Checker /
+    // Low / High / Cells / Pattern / DistanceFade) overrides the UI toggle
+    // in both directions when present (parsed by the shared rtscene module).
+    bool floorOn = rayTrOpts.floor.present ? rayTrOpts.floor.on : rayTracerFloor;
     if (floorOn)
     {
-        const double ex = BoxMaxX - BoxMinX, ey = BoxMaxY - BoxMinY, ez = BoxMaxZ - BoxMinZ;
-        const double E = qMax(ex, qMax(ey, ez));
-        if (E > 1e-9)
+        // Viewer's screen-up in model space (inverse of the viewer
+        // rotation — the same mapping the RT camera uses below).
+        const QQuaternion invRot = rotation.conjugated();
+        raytracer::Vec3 up;
         {
-            // Viewer's screen-up in model space (inverse of the viewer
-            // rotation — the same mapping the RT camera uses below).
-            const QQuaternion invRot = rotation.conjugated();
-            raytracer::Vec3 up;
-            {
-                const QVector3D v = invRot.rotatedVector(QVector3D(0.0f, 1.0f, 0.0f));
-                raytracer::Vec3 tmp(v.x(), v.y(), v.z());
-                up = tmp.length() < 1e-6 ? raytracer::Vec3(0.0, 0.0, 1.0) : tmp.normalized();
-            }
-            // When the script pins a camera ("RayTrace"."Camera"), its Up
-            // frame defines the floor plane — the viewer rotation is
-            // irrelevant to a pinned composition, and mixing the two
-            // tilts the horizon diagonally across the render.
-            {
-                const QJsonObject pcm =
-                    modelJson["RayTrace"].toObject()["Camera"].toObject();
-                const QJsonArray pp = pcm["Position"].toArray();
-                const QJsonArray pt = pcm["Target"].toArray();
-                const auto ok3c = [](const QJsonArray& a) {
-                    return a.size() >= 3 && a[0].isDouble() && a[1].isDouble() && a[2].isDouble(); };
-                if (ok3c(pp) && ok3c(pt))
-                {
-                    const QJsonArray pu = pcm["Up"].toArray();
-                    up = ok3c(pu) ? raytracer::Vec3(pu[0].toDouble(), pu[1].toDouble(),
-                                                    pu[2].toDouble())
-                                  : raytracer::Vec3(0.0, 0.0, 1.0);
-                    if (up.length() < 1e-6) up = raytracer::Vec3(0.0, 0.0, 1.0);
-                    else up = up.normalized();
-                }
-            }
-
-            const raytracer::Vec3 cen(double((BoxMinX + BoxMaxX) / 2),
-                                      double((BoxMinY + BoxMaxY) / 2),
-                                      double((BoxMinZ + BoxMaxZ) / 2));
-            // HALF extent of the model box projected on the floor normal
-            // (half of each axis extent, summed by absolute value), then a
-            // small margin so the plane sits just under the model.
-            const double halfUp = 0.5 * (std::fabs(ex * up.x) + std::fabs(ey * up.y) + std::fabs(ez * up.z));
-            const double margin = qMax(0.02 * halfUp, 0.005 * E);
-            const raytracer::Vec3 org = cen - up * (halfUp + margin);
-
-            // Two orthonormal in-plane axes for the checker grid.
-            const raytracer::Vec3 ref = std::fabs(up.z) < 0.9
-                                ? raytracer::Vec3(0.0, 0.0, 1.0) : raytracer::Vec3(1.0, 0.0, 0.0);
-            const raytracer::Vec3 axT = up.cross(ref).normalized();
-            const raytracer::Vec3 axB = up.cross(axT).normalized();
-            const double cell = E / double(floorCells);
-
-            raytracer::Surface floor;
-            floor.kind = raytracer::Surface::Implicit;
-            // Signed distance to the tilted plane: (p - org) . up.
-            floor.implicitExpr =
-                ("((x-(" + QString::number(org.x, 'f', 6) + "))*(" + QString::number(up.x, 'f', 6)
-               + ")+(y-("  + QString::number(org.y, 'f', 6) + "))*(" + QString::number(up.y, 'f', 6)
-               + ")+(z-("  + QString::number(org.z, 'f', 6) + "))*(" + QString::number(up.z, 'f', 6) + "))").toStdString();
-            floor.hasBound = true;
-            floor.boundCenter = org;
-            floor.boundRadius = float(8.5 * E);
-            // No hasBox: the plane is tilted, a thin axis-aligned slab does
-            // not contain it — the bounding sphere clips the scan instead.
-            // Build by concatenation, NOT QString::arg: the formula ends with
-            // the literal modulo operator "%2", and arg() would replace every
-            // "%2" placeholder (all instances of the lowest marker) — which
-            // destroyed the operator and made the texture fail to parse.
-            const QString cellS = QString::number(cell, 'f', 6);
-            auto proj = [&](const raytracer::Vec3& a)
-            {
-                return "((x-(" + QString::number(org.x, 'f', 6) + "))*(" + QString::number(a.x, 'f', 6)
-                     + ")+(y-("  + QString::number(org.y, 'f', 6) + "))*(" + QString::number(a.y, 'f', 6)
-                     + ")+(z-("  + QString::number(org.z, 'f', 6) + "))*(" + QString::number(a.z, 'f', 6) + "))";
-            };
-            std::string chan;
-            if (floorPattern == "hex")
-            {
-                // POV-style 3-tone hexagon tiling via the hexId() builtin:
-                // the cell colour id 0..2 of the nearest unit hex cell
-                // (neighbours always differ), scaled by the cell size.
-                const std::string cexp =
-                    "(hexId((" + proj(axT).toStdString() + ")/(" + cellS.toStdString() + "),"
-                    +        "(" + proj(axB).toStdString() + ")/(" + cellS.toStdString() + ")))";
-                // tone selector: c in {0,1,2} -> Low / mid / High. Kept in
-                // step-function form so hexId() is evaluated only TWICE per
-                // channel (the naive a0/a1/a2 selector repeated it 4x — the
-                // floor is the busiest surface in glass scenes).
-                const double mid = 0.5 * (floorLow + floorHigh);
-                const std::string t0 = QString::number(floorLow, 'f', 6).toStdString();
-                const std::string dt1 = QString::number(mid - floorLow, 'f', 6).toStdString();
-                const std::string dt2 = QString::number(floorHigh - mid, 'f', 6).toStdString();
-                chan = "(" + t0 + "+((" + dt1 + ")*(" + cexp + ">0.5))"
-                     + "+((" + dt2 + ")*(" + cexp + ">1.5)))";
-            }
-            else
-            {
-                const std::string chk =
-                    ("(int(abs(" + proj(axT).toStdString() + ")/(" + cellS.toStdString() + "))"
-                     "+int(abs(" + proj(axB).toStdString() + ")/(" + cellS.toStdString() + ")))" + "%2");
-                // Matte-white / gray checker: the parity expression returns 0/1,
-                // so map it linearly per channel — 0 -> gray square, 1 -> matte
-                // white square — instead of pure black/white.
-                chan =
-                    ("(" + QString::number(floorLow, 'f', 6).toStdString()
-                   + "+((" + QString::number(floorHigh - floorLow, 'f', 6).toStdString()
-                   + "*(" + chk + ")))");
-            }
-            // Radial distance fade (optional): darken the far floor.
-            if (floorFade > 0.0)
-            {
-                const std::string pu = proj(axT).toStdString();
-                const std::string pv = proj(axB).toStdString();
-                chan = "((" + chan + ")/(1+" + QString::number(floorFade, 'f', 6).toStdString()
-                     + "*(" + pu + "*" + pu + "+" + pv + "*" + pv + ")))";
-            }
-            // NOT emissive: the floor receives the lights so shadows —
-            // including the glass-tinted coloured shadows — land on it.
-            // (noReflection still keeps it out of the reflection passes.)
-            floor.shading.mode = raytracer::Shading::Texture;
-            floor.shading.texture = { chan, chan, chan };
-            floor.emissive = false;
-            floor.noReflection = true;
-            floor.ignoreColorOverride = true;
-            rt->addSurface(floor);
+            const QVector3D v = invRot.rotatedVector(QVector3D(0.0f, 1.0f, 0.0f));
+            raytracer::Vec3 tmp(v.x(), v.y(), v.z());
+            up = tmp.length() < 1e-6 ? raytracer::Vec3(0.0, 0.0, 1.0) : tmp.normalized();
         }
+        // When the script pins a camera ("RayTrace"."Camera"), its Up
+        // frame defines the floor plane — the viewer rotation is
+        // irrelevant to a pinned composition, and mixing the two
+        // tilts the horizon diagonally across the render.
+        if (rayTrOpts.hasCamera)
+            up = rayTrOpts.cam.up;
+
+        // Shared floor builder (step 2): identical code in the native
+        // viewer — tilted hex/checker plane with radial fade; the plane's
+        // |F| is its exact distance field (sphere tracing on). NOT
+        // emissive (the floor receives the lights so the glass-tinted
+        // coloured shadows land on it), non-reflective and immune to the
+        // material color override. Returns an empty surface when the model
+        // box is degenerate.
+        raytracer::Surface floor = rtscene::buildFloor(
+            rayTrOpts.floor,
+            double(BoxMinX), double(BoxMinY), double(BoxMinZ),
+            double(BoxMaxX), double(BoxMaxY), double(BoxMaxZ), up);
+        if (!floor.implicitExpr.empty())
+            rt->addSurface(floor);
     }
 
     // Reuse the viewer's camera instead of the bridge's automatic one.
@@ -2663,40 +2554,16 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
         cam.fovDegrees = 60.0;             // same vertical FOV as the viewer
         rt->setCamera(cam);
 
-        // A script camera overrides the viewer camera when set:
+        // A script camera overrides the viewer camera when set (shared
+        // parse: Position + Target required, Up defaults to +Z, FOV 60):
         //   "RayTrace"."Camera": { "Position": [x,y,z], "Target": [x,y,z],
         //                          "Up": [x,y,z], "FOV": degrees }
-        // (model space; lets a scene pin an exact composition, e.g. a POV
-        // port, instead of inheriting the viewer angle).
-        {
-            const QJsonObject sc =
-                modelJson["RayTrace"].toObject()["Camera"].toObject();
-            const QJsonArray pos = sc["Position"].toArray();
-            const QJsonArray tgt = sc["Target"].toArray();
-            const auto ok3 = [](const QJsonArray& a) {
-                return a.size() >= 3 && a[0].isDouble() && a[1].isDouble() && a[2].isDouble(); };
-            if (ok3(pos) && ok3(tgt))
-            {
-                raytracer::Camera sc2;
-                sc2.position = raytracer::Vec3(pos[0].toDouble(), pos[1].toDouble(),
-                                               pos[2].toDouble());
-                sc2.target   = raytracer::Vec3(tgt[0].toDouble(), tgt[1].toDouble(),
-                                               tgt[2].toDouble());
-                const QJsonArray upv = sc["Up"].toArray();
-                sc2.up = ok3(upv) ? raytracer::Vec3(upv[0].toDouble(), upv[1].toDouble(),
-                                                    upv[2].toDouble())
-                                  : raytracer::Vec3(0.0, 0.0, 1.0);
-                sc2.fovDegrees = sc["FOV"].toDouble(60.0);
-                rt->setCamera(sc2);
-            }
-        }
+        rtscene::applyScriptCamera(*rt, rayTrOpts);
 
         // Script-driven multi-light rig ("RayTrace"."Lighting"."Lights"):
         // the bridge already installed those lights; the viewer-driven light
         // below is skipped so the rig is not replaced.
-        const QJsonArray scriptLights =
-            modelJson["RayTrace"].toObject()["Lighting"].toObject()["Lights"].toArray();
-        if (scriptLights.isEmpty())
+        if (rayTrOpts.lights.empty())
         {
         // Match the viewer's shading: the Appearance panel's ambient /
         // diffuse / specular colors and shininess drive the ray tracer's
@@ -2729,11 +2596,8 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
         // "RayTrace"."Lighting"."AreaRadius" widens the (viewer-driven)
         // light into an area light — applied here because setLight replaces
         // the whole Light struct (the bridge's earlier radius would be lost).
-        {
-            const QJsonValue rar = modelJson["RayTrace"].toObject()["Lighting"].toObject()["AreaRadius"];
-            if (rar.isDouble() && rar.toDouble() > 0.0)
-                light.radius = rar.toDouble();
-        }
+        if (rayTrOpts.areaRadius)
+            light.radius = *rayTrOpts.areaRadius;
         rt->setLight(light);
         } // scriptLights.isEmpty()
     }

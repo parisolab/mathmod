@@ -34,6 +34,7 @@ HEADERS   = ui_modules/drawingoptions.h \
             mathmodparser/impl/mmp_parse_grammar.h \
             mathmodparser/impl/mmp_parse_expr.h \
             raytracer/raytracer.h \
+            rtscene/rscene.h \
             ui_modules/raytracerbridge.h \
             ui_modules/appi18n.h
 SOURCES   = ui_modules/drawingoptions.cpp \
@@ -62,6 +63,7 @@ SOURCES   = ui_modules/drawingoptions.cpp \
             ui_modules/addparam.cpp \
             ui_modules/uicontrolserver.cpp \
             raytracer/raytracer.cpp \
+            rtscene/rscene.cpp \
             ui_modules/raytracerbridge.cpp \
             ui_modules/appi18n.cpp
 

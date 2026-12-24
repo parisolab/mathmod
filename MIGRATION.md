@@ -221,3 +221,76 @@ bounded `batchScanImplicit` sphere-trace path: clean image, and ~38x faster
 (33 s vs 749 s at 800x600; 33 s vs the Qt app's 124 s at 1024x768).
 Also added `--dump-scene` to print the parsed scene (camera, bounds, glass,
 lights) for parity debugging.
+
+## Step 2 — the shared scene module (`rtscene/`) — DONE
+
+The Phase-3 hunt found three separate drifts between the Qt app and the
+native viewer (string-typed bounds, gamma, floor distance field). Step 2
+removes the class of bug: the scene assembly that turns a script JSON into
+ray-tracer state now lives in ONE Qt-free module, `rtscene/rscene.{h,cpp}`,
+and both applications call it.
+
+**What moved into `rtscene/`** (extracted from the Qt bridge — the reference
+behavior — and the duplicated native/floor copies):
+
+- the lenient nlohmann getters (`jnum`/`jbool`/`jstr`/`mv_bool`/`jobj`/
+  `jarr`/`rgb3`/`trim`/`lower`; `jnum` now also parses numeric strings, the
+  union of the two former getter families),
+- the whole `"RayTrace"` option parse + apply: batch mode/size, AA samples,
+  glass (per-surface flags + scene-wide Glow/Spec), shadows (+ legacy
+  `RTShadows`), soft shadows, area radius, the multi-light rig, reflection
+  override, depth of field, fog, AO, background/sky/sun, tone mapping,
+  iridescence, the pinned `"Camera"`, and `Tracing.SphereTrace` resolution,
+- the script `"Materials"` array (POV presets + explicit keys) — the native
+  viewer did not support materials at all before,
+- the per-surface **domain bounds** (bounding sphere + 3%-inflated box) and
+  the scene `Bounds` volume,
+- the checker/hex **floor** builder (flat-sum expression form, sphere
+  tracing on — the Phase-3 parity fixes; the Qt app's floor now gets the
+  floor-sphere-trace speedup too),
+- camera/lights from the bounding volume (`autoCamera`, `placeLights`,
+  `applyScriptCamera`).
+
+**Callers now:**
+
+- `ui_modules/raytracerbridge.cpp` — keeps only the Qt-side parts: the
+  `QJsonObject→nlohmann` boundary, constants/sliders/internal functions/
+  imports from the pariso master thread, the viewer's mesh-bounds path,
+  per-component viewer shading (image textures, procedural slots,
+  front/back colors) and the parametric coarse-sampling bounds fallback.
+  1329 → 603 lines.
+- `ui_modules/mathmod.cpp rayTraceCurrentModel` — the floor/camera/light
+  blocks now read `rtscene::ScriptOptions` (one parse) and call
+  `buildFloor`/`applyScriptCamera`; the duplicated QJson floor-expression
+  code is gone.
+- `mm_native/main.mm` — keeps only raw-JSON surface extraction, the
+  `Texture.Colors` channels and the AppKit/orbit UI; everything else is
+  `rtscene` calls. Build (note the extra source):
+
+      clang++ -std=c++17 -fobjc-arc -O2 mm_native/main.mm \
+        rtscene/rscene.cpp raytracer/raytracer.cpp \
+        mathmodparser/mmp_parse.cc mathmodparser/mmp_vm.cc \
+        -I. -framework AppKit -framework CoreGraphics -o mm_native/mm_native
+
+  (`rscene.cpp` includes `mathmodparser/mmp_bridge.h` for the header-only
+  `mmpswitch` batch-mode knob; `MathMod.pro` gained `rtscene/rscene.{h,cpp}`.)
+
+**Verified:** Qt 6.12 app builds and links clean; `Red_Glass_Pyramid.js`
+renders identically in geometry/bounds/camera/glass before and after (the
+only pixel change is lighting: the native now uses the Qt bridge's script-
+light defaults — ambient 0, base diffuse 0.62 — instead of its former
+`Light`-struct defaults 0.18/0.65, which WAS a drift); Honey_Drop,
+Jelly_Cube and Pov_Starter render correctly through the shared path. The
+script-less built-in demo seeds its two-light studio through the shared
+light rig (the script-less default light is the Qt bridge's dimmer key).
+
+**Deliberately still app-side (not drift material):** the apps' default
+camera presentation (Qt reuses the viewer rotation; the native orbits),
+`gamma 1.0` (both set it), and the viewer-driven light in the Qt app.
+
+**Known remaining gaps (documented, not yet shared):** the native viewer
+does not register the script's `Const`/internal functions/`Import` entries
+(the bridge pulls those from the pariso master thread — wiring them from
+raw JSON is the next parity step), parametric scene bounds differ (the Qt
+app coarse-samples the formulas; the native uses a ±2 origin box), and the
+bridge still rejects `Param4D` models at the entry check.
