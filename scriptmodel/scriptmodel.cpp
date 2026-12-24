@@ -365,6 +365,161 @@ double ScriptModel::evalScalar(const std::string& expr, bool& ok) const
 }
 
 //============================================================================
+// Parametric bounds sampling (frontends without mesh bounds)
+//============================================================================
+
+// The raw domain string ("Umin" etc.) of component i; "" when absent.
+static std::string domainExpr(const nlohmann::json& node, const char* key,
+                              size_t i)
+{
+    const nlohmann::json& arr = jarr(node, key);
+    if (i >= arr.size())
+        return std::string();
+    if (arr[i].is_string())
+        return arr[i].get<std::string>();
+    if (arr[i].is_number())
+        return std::to_string(arr[i].get<double>());
+    return std::string();
+}
+
+bool ScriptModel::sampleParametricBounds(rtscene::Bounds& out,
+                                         std::string& error, int NS) const
+{
+    error.clear();
+    if (!m_valid) { error = m_error; return false; }
+    if (m_isIso)
+        return false;   // implicit models take the domain-box path
+
+    // The parametric model node (Param4D included: its fx/fy/fz use u,v,t).
+    static const nlohmann::json kEmptyNode = nlohmann::json::object();
+    const nlohmann::json* node = &kEmptyNode;
+    for (const char* key : {"Param3D", "Param3D_C", "Param4D", "Param4D_C"})
+        if (m_script.is_object() && m_script.contains(key)
+            && m_script[key].is_object())
+        { node = &m_script[key]; break; }
+    if (node == &kEmptyNode)
+        return false;
+
+    const std::string fvars = m_isComplex ? "u,v,t,Z" : "u,v,t";
+
+    // ---- compile the model's internal functions once --------------------
+    // (constants + sliders + pi; pi joins the constants because fvars has
+    // no pi slot — the same data the tracer's registration uses)
+    std::vector<MPParser>  fctR;
+    std::vector<MPParserC> fctC;
+    for (const Funct& f : m_functs)
+    {
+        if (m_isComplex)
+        {
+            MPParserC fp;
+            for (const Constant& c : m_consts)   fp.AddConstant(c.name, c.value);
+            for (const Constant& sl : m_sliders) fp.AddConstant(sl.name, sl.value);
+            fp.AddConstant("pi", kPi);
+            if (fp.Parse(f.expr, fvars.c_str()) < 0)
+                fctC.push_back(fp);
+        }
+        else
+        {
+            MPParser fp;
+            for (const Constant& c : m_consts)   fp.AddConstant(c.name, c.value);
+            for (const Constant& sl : m_sliders) fp.AddConstant(sl.name, sl.value);
+            fp.AddConstant("pi", kPi);
+            if (fp.Parse(f.expr, fvars.c_str()) < 0)
+                fctR.push_back(fp);
+        }
+    }
+
+    // ---- sample every component's three channels over its domain --------
+    const nlohmann::json& fxs = jarr(*node, "Fx");
+    const nlohmann::json& fys = jarr(*node, "Fy");
+    const nlohmann::json& fzs = jarr(*node, "Fz");
+    const size_t n = std::max(fxs.size(), std::max(fys.size(), fzs.size()));
+    bool sampled = false;
+    for (size_t i = 0; i < n && !sampled; ++i)
+    {
+        if (i >= fxs.size() || i >= fys.size() || i >= fzs.size())
+            continue;
+        if (!fxs[i].is_string() || !fys[i].is_string() || !fzs[i].is_string())
+            continue;
+
+        // Domains: evaluated with the model's constants + sliders; the
+        // Surface default ("0"/"1") applies when a pair does not evaluate.
+        double u0 = 0.0, u1 = 1.0, v0 = 0.0, v1 = 1.0;
+        {
+            bool okA = false, okB = false;
+            const double a = evalScalar(domainExpr(*node, "Umin", i), okA);
+            const double b = evalScalar(domainExpr(*node, "Umax", i), okB);
+            if (okA && okB) { u0 = a; u1 = b; }
+            bool okC = false, okD = false;
+            const double c = evalScalar(domainExpr(*node, "Vmin", i), okC);
+            const double d = evalScalar(domainExpr(*node, "Vmax", i), okD);
+            if (okC && okD) { v0 = c; v1 = d; }
+        }
+        if (u1 < u0) std::swap(u0, u1);
+        if (v1 < v0) std::swap(v0, v1);
+
+        // Channel parsers with the functions linked in.
+        std::vector<MPParser>  prec(3);
+        std::vector<MPParserC> pccx(3);
+        bool compileOk = true;
+        for (int ch = 0; ch < 3 && compileOk; ++ch)
+        {
+            const std::string& e = ch == 0 ? fxs[i].get<std::string>()
+                                 : ch == 1 ? fys[i].get<std::string>()
+                                           : fzs[i].get<std::string>();
+            if (m_isComplex)
+            {
+                pccx[ch] = MPParserC();
+                for (size_t j = 0; j < fctC.size(); ++j)
+                    pccx[ch].AddFunction(m_functs[j].name, fctC[j]);
+                if (pccx[ch].Parse(e, fvars.c_str()) >= 0)
+                    compileOk = false;
+            }
+            else
+            {
+                prec[ch] = MPParser();
+                for (size_t j = 0; j < fctR.size(); ++j)
+                    prec[ch].AddFunction(m_functs[j].name, fctR[j]);
+                if (prec[ch].Parse(e, fvars.c_str()) >= 0)
+                    compileOk = false;
+            }
+        }
+        if (!compileOk)
+            continue;
+
+        for (int gi = 0; gi <= NS; ++gi)
+        {
+            const double u = u0 + (u1 - u0) * double(gi) / NS;
+            for (int gj = 0; gj <= NS; ++gj)
+            {
+                const double v = v0 + (v1 - v0) * double(gj) / NS;
+                double x, y, z;
+                if (m_isComplex)
+                {
+                    MPParserC::Cplx cv[4] = { MPParserC::Cplx(u, 0.0),
+                        MPParserC::Cplx(v, 0.0), MPParserC::Cplx(0.0, 0.0),
+                        MPParserC::Cplx(u, v) };
+                    x = pccx[0].Eval(cv).real();
+                    y = pccx[1].Eval(cv).real();
+                    z = pccx[2].Eval(cv).real();
+                }
+                else
+                {
+                    double var[3] = { u, v, 0.0 };
+                    x = prec[0].Eval(var);
+                    y = prec[1].Eval(var);
+                    z = prec[2].Eval(var);
+                }
+                if (std::isfinite(x) && std::isfinite(y) && std::isfinite(z))
+                    out.absorb(x, y, z, x, y, z);
+            }
+        }
+        sampled = out.valid();   // the first sampled component frames the box
+    }
+    return sampled;
+}
+
+//============================================================================
 // Scene assembly (the old mathmodbridge::buildScene body)
 //============================================================================
 

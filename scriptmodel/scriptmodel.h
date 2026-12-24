@@ -100,6 +100,17 @@ public:
     // variable. Sets ok=false on failure.
     double evalScalar(const std::string& expr, bool& ok) const;
 
+    // Coarse-grid sample of the model's parametric formulas over their
+    // evaluated domains — the Qt app's NS-samples-per-axis last-resort
+    // bounds path. Frontends without mesh bounds use it for camera
+    // framing: the model's functions/constants/sliders are compiled once
+    // and linked into per-channel parsers (MPParser::AddFunction).
+    // Returns false when the model is implicit or nothing finite was
+    // sampled (the caller keeps its fallback box); `out` is only
+    // modified when samples land.
+    bool sampleParametricBounds(rtscene::Bounds& out, std::string& error,
+                                int NS = 48) const;
+
     // ---- scene assembly (master-thread mode) ------------------------------
     // The old mathmodbridge::buildScene: surfaces (from the pariso master
     // thread) + rtscene options/materials/bounds + camera + lights.

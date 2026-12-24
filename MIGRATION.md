@@ -283,7 +283,21 @@ collections may contain DUPLICATE model names (the default
 `mathmodcollection.js` has three "Blobby_Torus" entries — two ParIso);
 `findModel` returns the first, like the GUI list, and ParIso entries are
 (not yet) ray-traceable — the "no surfaces" error for such a pick is
-correct behavior.
+correct behavior. `--index N` (default 0) disambiguates same-named
+entries (`--model Blobby_Torus --index 2` renders the Param3D one); the
+name listing prints `[i]` indices.
+
+**Parametric bounds sampling (parity gap CLOSED):** `ScriptModel::
+sampleParametricBounds(Bounds&, error, NS=48)` is the Qt app's coarse
+sampler, JSON-mode: the model's internal functions are compiled once
+(constants + sliders + pi), linked into per-channel parsers
+(`MPParser::AddFunction`), and the fx/fy/fz formulas are sampled over
+their evaluated domains (first component that samples wins). The native
+viewer uses it for the scene bounds instead of the ±2 origin box, so
+camera framing now matches the actual surface — same NS=48 last-resort
+path as the bridge. Verified: Planar_Enneper bounds `(-2.04,-2.04,-0.75)
+.. (2.04,2.04,0.75)` (sampled, was ±2), Blobby_Torus `--index 2` framed
+correctly, Red_Glass_Pyramid byte-identical.
 
 ## Step 3b — the `ScriptModel` facade — DONE
 

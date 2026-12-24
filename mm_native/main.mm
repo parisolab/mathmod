@@ -257,8 +257,15 @@ static bool loadScriptJson(const json& J, ScriptScene& out, std::string& err)
             rtscene::decorateSurface(s, int(i), out.opts);
             out.surfaces.push_back(s);
         }
-        // Parametric domain -> a generous box around the origin.
-        out.bounds.absorb(-2.0, -2.0, -2.0, 2.0, 2.0, 2.0);
+        // Scene bounds: coarse-sample the formulas over their domains
+        // (the Qt app's NS=48 last-resort path) instead of the origin
+        // box — camera framing then matches the actual surface.
+        std::string berr;
+        rtscene::Bounds sample;
+        if (!out.sm.sampleParametricBounds(sample, berr))
+            out.bounds.absorb(-2.0, -2.0, -2.0, 2.0, 2.0, 2.0);
+        else
+            out.bounds = sample;
     }
 
     if (out.surfaces.empty()) { err = "script has no Iso3D/Param3D surfaces"; return false; }
@@ -614,6 +621,7 @@ static ScriptScene demoScene()
 int main(int argc, char** argv)
 {
     std::string scriptPath, collectionPath, modelName, outPath = "/tmp/mm_native.png";
+    int modelIndex = 0;   // --index: which same-named collection entry
     bool headless = false;
     int W = 800, H = 600;
     bool dumpScene = false;
@@ -623,6 +631,7 @@ int main(int argc, char** argv)
         if (a == "--script" && i + 1 < argc) scriptPath = argv[++i];
         else if (a == "--collection" && i + 1 < argc) collectionPath = argv[++i];
         else if (a == "--model" && i + 1 < argc) modelName = argv[++i];
+        else if (a == "--index" && i + 1 < argc) modelIndex = std::atoi(argv[++i]);
         else if (a == "--render" && i + 1 < argc) { outPath = argv[++i]; headless = true; }
         else if (a == "--width" && i + 1 < argc) W = std::max(64, std::atoi(argv[++i]));
         else if (a == "--height" && i + 1 < argc) H = std::max(64, std::atoi(argv[++i]));
@@ -644,16 +653,32 @@ int main(int argc, char** argv)
         {
             fprintf(stderr, "[mm_native] --model is required; first models:\n");
             for (size_t i = 0; i < col.models.size() && i < 20; ++i)
-                fprintf(stderr, "  %s\n", col.models[i].name.c_str());
+                fprintf(stderr, "  [%zu] %s\n", i, col.models[i].name.c_str());
             return 1;
         }
-        const scriptmodel::CollectionEntry* entry = col.findModel(modelName);
-        if (!entry)
+        // Collections may contain same-named entries (different kinds —
+        // e.g. three "Blobby_Torus": two ParIso, one Param3D). --index N
+        // (default 0, first match — the GUI list's order) disambiguates.
+        std::vector<const scriptmodel::CollectionEntry*> matches;
+        for (const scriptmodel::CollectionEntry& e : col.models)
+            if (e.name == modelName)
+                matches.push_back(&e);
+        if (matches.empty())
         {
             fprintf(stderr, "[mm_native] model '%s' not found (%zu available)\n",
                     modelName.c_str(), col.models.size());
             return 1;
         }
+        if (modelIndex < 0 || size_t(modelIndex) >= matches.size())
+        {
+            fprintf(stderr, "[mm_native] '%s' has %zu entr(y/ies); --index 0..%zu\n",
+                    modelName.c_str(), matches.size(), matches.size() - 1);
+            return 1;
+        }
+        const scriptmodel::CollectionEntry* entry = matches[modelIndex];
+        if (matches.size() > 1)
+            fprintf(stderr, "[mm_native] '%s': %zu entries, using --index %d\n",
+                    modelName.c_str(), matches.size(), modelIndex);
         sourceLabel = collectionPath + " :: " + modelName;
         if (!loadScriptJson(entry->script, sc, err))
         { fprintf(stderr, "[mm_native] %s\n", err.c_str()); return 1; }
