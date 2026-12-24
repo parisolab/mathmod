@@ -21,7 +21,6 @@
 #ifndef ISOTRANSFORMATION
 #define ISOTRANSFORMATION
 
-#include <QtCore>
 #include "../commun.h"
 
 

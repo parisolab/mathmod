@@ -199,58 +199,6 @@ void  Iso3D::InitGeneratorStruct()
 ErrorMessage  Iso3D::AddThickness()
 {
     ErrorMessage NoError;
-    /*QString T = IsoTh.ThExpression;
-    // masterthread parsing
-    for(uint i=0; i<masterthread->componentsNumber; i++)
-    {
-        QString I=QString::number(i);
-        QString fct("psh((0),(FFFxyz"+I+"(x+(1/1000000),y,z,t,i_indx,j_indx,k_indx,max_ijk)-FFFxyz"+I+"(x,y,z,t,i_indx,j_indx,k_indx,max_ijk))/(1/1000000))"
-                                                                                                              "*psh((1),(FFFxyz"+I+"(x,y+(1/1000000),z,t,i_indx,j_indx,k_indx,max_ijk)-FFFxyz"+I+"(x,y,z,t,i_indx,j_indx,k_indx,max_ijk))/(1/1000000))"
-                                                                                            "*psh((2),(FFFxyz"+I+"(x,y,z+(1/1000000),t,i_indx,j_indx,k_indx,max_ijk)-FFFxyz"+I+"(x,y,z,t,i_indx,j_indx,k_indx,max_ijk))/(1/1000000))"
-                                                                                            "*psh((3),("+T+"/sqrt(get(0)*get(0)+ get(1)*get(1)+ get(2)*get(2))))");
-        if(IsoTh.ShowUpperSurf)  fct+= "*(FFFxyz"+I+"(x+get(0)*get(3),y+get(1)*get(3),z+get(2)*get(3),t,i_indx,j_indx,k_indx,max_ijk))";
-        if(IsoTh.ShowBottomSurf)  fct+= "*(FFFxyz"+I+"(x-get(0)*get(3),y-get(1)*get(3),z-get(2)*get(3),t,i_indx,j_indx,k_indx,max_ijk))";
-        if(IsoTh.ShowOriginalSurf)
-        {
-            if(IsoTh.ShowUpperSurf || IsoTh.ShowBottomSurf) fct+= "*(FFFxyz"+I+"(x,y,z,t,i_indx,j_indx,k_indx,max_ijk))";
-            else fct = "(FFFxyz"+I+"(x,y,z,t,i_indx,j_indx,k_indx,max_ijk))";
-        }
-        IsoTh.FctWithTh.append(fct);
-        std::string str = fct.toStdString();
-        const char* p = str.c_str();
-        if ((masterthread->stdError.iErrorIndex = masterthread->implicitMPParser[i].Parse(p,"x,y,z,t,i_indx,j_indx,k_indx,max_ijk")) >= 0)
-        {
-            masterthread->stdError.strError = masterthread->ImplicitStructs[i].fxyz;
-            return masterthread->stdError;
-        }
-    }
-    // workerthreads parsing
-    for(uint nbthreads=0; nbthreads+1<WorkerThreadsNumber; nbthreads++)
-    {
-        for(uint index=0; index< masterthread->componentsNumber; index++)
-        {
-            QString I=QString::number(index);
-            QString fct("psh((0),(FFFxyz"+I+"(x+(1/1000000),y,z,t,i_indx,j_indx,k_indx,max_ijk)-FFFxyz"+I+"(x,y,z,t,i_indx,j_indx,k_indx,max_ijk))/(1/1000000))"
-                                                                                                                  "*psh((1),(FFFxyz"+I+"(x,y+(1/1000000),z,t,i_indx,j_indx,k_indx,max_ijk)-FFFxyz"+I+"(x,y,z,t,i_indx,j_indx,k_indx,max_ijk))/(1/1000000))"
-                                                                                                "*psh((2),(FFFxyz"+I+"(x,y,z+(1/1000000),t,i_indx,j_indx,k_indx,max_ijk)-FFFxyz"+I+"(x,y,z,t,i_indx,j_indx,k_indx,max_ijk))/(1/1000000))"
-                                                                                                "*psh((3),("+T+"/sqrt(get(0)*get(0)+ get(1)*get(1)+ get(2)*get(2))))");
-            if(IsoTh.ShowUpperSurf)  fct+= "*(FFFxyz"+I+"(x+get(0)*get(3),y+get(1)*get(3),z+get(2)*get(3),t,i_indx,j_indx,k_indx,max_ijk))";
-            if(IsoTh.ShowBottomSurf)  fct+= "*(FFFxyz"+I+"(x-get(0)*get(3),y-get(1)*get(3),z-get(2)*get(3),t,i_indx,j_indx,k_indx,max_ijk))";
-            if(IsoTh.ShowOriginalSurf)
-            {
-                if(IsoTh.ShowUpperSurf || IsoTh.ShowBottomSurf) fct+= "*(FFFxyz"+I+"(x,y,z,t,i_indx,j_indx,k_indx,max_ijk))";
-                else fct = "(FFFxyz"+I+"(x,y,z,t,i_indx,j_indx,k_indx,max_ijk))";
-            }
-            std::string str = fct.toStdString();
-            const char* p = str.c_str();
-            if ((masterthread->stdError.iErrorIndex = workerthreads[nbthreads].implicitMPParser[index].Parse(p,"x,y,z,t,i_indx,j_indx,k_indx,max_ijk")) >= 0)
-            {
-                masterthread->stdError.strError = masterthread->ImplicitStructs[index].fxyz;
-                return masterthread->stdError;
-            }
-        }
-    }
-    */
     return NoError;
 }
 ErrorMessage  Iso3D::ScaleIso()

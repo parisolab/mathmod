@@ -288,6 +288,14 @@ light rig (the script-less default light is the Qt bridge's dimmer key).
 camera presentation (Qt reuses the viewer rotation; the native orbits),
 `gamma 1.0` (both set it), and the viewer-driven light in the Qt app.
 
+**Qt audit after step 2:** the engine (`mathmodparser/`, `raytracer/`,
+`pariso/`, `rtscene/`, and `json_parser/` minus the vendored nlohmann) is
+now *literally* zero-Qt — the stale `#include <QtCore>` in
+`isotransformation.h` and the commented-out QString block in
+`Iso3D.cpp::AddThickness` were removed. The only Qt outside `ui_modules/`
+is `jcollection` (parisodef.h), Qt on purpose: the GUI's model/texture/
+material lists that feed the GUI loaders directly.
+
 **Known remaining gaps (documented, not yet shared):** the native viewer
 does not register the script's `Const`/internal functions/`Import` entries
 (the bridge pulls those from the pariso master thread — wiring them from
