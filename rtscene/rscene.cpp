@@ -581,9 +581,14 @@ void parseScriptOptions(const nlohmann::json& J, ScriptOptions& out)
     }
     // Glass/transmission: true, or an object with the optional keys Ior,
     // FadeDistance, FadePower (POV interior fade), Glow and Spec.
+    // NOTE: the absent-key case must yield a NULL json, not an empty object
+    // — the object-form truthiness check (gjv.is_object()) would otherwise
+    // turn glass ON for every script without a "RayTrace" object (the
+    // "default material" regression: all surfaces rendered as clear glass).
     {
-        const nlohmann::json& gjv = jobj(rtObj, "Glass");
-        out.glass.present = rtObj.is_object() && rtObj.contains("Glass");
+        const bool hasGlass = rtObj.is_object() && rtObj.contains("Glass");
+        const nlohmann::json gjv = hasGlass ? rtObj["Glass"] : nlohmann::json();
+        out.glass.present = hasGlass;
         bool gb = false;
         out.glass.on = mv_bool(gjv, gb) ? gb : gjv.is_object();
         if (gjv.is_object())

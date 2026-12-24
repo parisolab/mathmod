@@ -284,6 +284,25 @@ Jelly_Cube and Pov_Starter render correctly through the shared path. The
 script-less built-in demo seeds its two-light studio through the shared
 light rig (the script-less default light is the Qt bridge's dimmer key).
 
+**Regression found & fixed same day (the "default material" bug):** the
+extraction had turned the bridge's absent-`"Glass"` sentinel from a NULL
+json into `jobj()`'s empty object — and the glass truthiness check
+(`mv_bool(...) ? b : gjv.is_object()`) reads an empty object as "glass
+on", so EVERY script without a `"RayTrace"` object rendered as clear
+glass (dark, fresnel-glossy) after step 2. Fix in `parseScriptOptions`:
+the absent key must yield `nlohmann::json()` (null). Lesson recorded in
+the source: **`jobj()` is for READING sub-keys, never for key-presence
+truthiness.** Red_Glass_Pyramid (script with Glass) renders
+byte-identical before/after the fix.
+
+A second, latent bug surfaced during the same hunt and was fixed in
+`MathMod::rayTraceCurrentModel`: the viewer camera AND the viewer-driven
+light were both gated on `difMaximum > 0` (the mesh fit). The light only
+needs the viewer orientation, and a pinned script camera needs no fit at
+all — both are now installed unconditionally (headlight anchors behind
+the bounding-box center when no fit exists yet), so a script can never
+silently fall back to the bridge's dim default studio light.
+
 **Deliberately still app-side (not drift material):** the apps' default
 camera presentation (Qt reuses the viewer rotation; the native orbits),
 `gamma 1.0` (both set it), and the viewer-driven light in the Qt app.

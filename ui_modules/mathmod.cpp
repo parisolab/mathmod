@@ -2536,35 +2536,54 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
     // drawn fit-normalized as x_norm = hauteur_fenetre*(x_model + decalage)/
     // difMaximum (PutObjectInsideCube), so the camera derived in normalized
     // space is mapped back to the ray tracer's model space here.
+    // The viewer's orientation (R inverse) and eye-space pan are always
+    // valid — only the normalized-space -> model-space camera mapping needs
+    // the mesh fit (difMaximum).
+    const QQuaternion inv = rotation.conjugated();         // R inverse
+    const QVector3D pan(panX, panY, -cameraDistance);
+    const QVector3D dir = inv.rotatedVector(QVector3D(0.0f, 0.0f, -1.0f));
+    const raytracer::Vec3 camDir(dir.x(), dir.y(), dir.z());
+
+    // Viewer camera (needs the mesh fit: the normalized-space eye maps back
+    // through s = hauteur_fenetre / difMaximum).
+    raytracer::Camera cam;
     if (difMaximum > 0.0)
     {
-        const QQuaternion inv = rotation.conjugated();         // R inverse
-        const QVector3D pan(panX, panY, -cameraDistance);
         const QVector3D posNorm = inv.rotatedVector(-pan);      // eye position, normalized space
-        const QVector3D dir = inv.rotatedVector(QVector3D(0.0f, 0.0f, -1.0f));
         const QVector3D up = inv.rotatedVector(QVector3D(0.0f, 1.0f, 0.0f));
         const float s = float(hauteur_fenetre / difMaximum);
-        raytracer::Camera cam;
         const QVector3D eyePos = posNorm / s
                                 - QVector3D(float(decalage_xo), float(decalage_yo), float(decalage_zo));
         cam.position = raytracer::Vec3(eyePos.x(), eyePos.y(), eyePos.z());
-        const raytracer::Vec3 camDir(dir.x(), dir.y(), dir.z());
         cam.target = cam.position + camDir;   // any point along the viewing direction
         cam.up = raytracer::Vec3(up.x(), up.y(), up.z());
         cam.fovDegrees = 60.0;             // same vertical FOV as the viewer
         rt->setCamera(cam);
+    }
+    // else: the bridge's auto-framed camera (placed from the bounding
+    // volume in buildScene) stays — no silent re-lighting below either.
 
-        // A script camera overrides the viewer camera when set (shared
-        // parse: Position + Target required, Up defaults to +Z, FOV 60):
-        //   "RayTrace"."Camera": { "Position": [x,y,z], "Target": [x,y,z],
-        //                          "Up": [x,y,z], "FOV": degrees }
-        rtscene::applyScriptCamera(*rt, rayTrOpts);
+    // A script camera overrides the viewer camera when set (shared parse:
+    // Position + Target required, Up defaults to +Z, FOV 60). It is a
+    // pinned model-space composition — it does NOT need the mesh fit, so it
+    // is applied unconditionally (a script that pins a camera must render
+    // the pinned view even before the viewer fitted the mesh):
+    //   "RayTrace"."Camera": { "Position": [x,y,z], "Target": [x,y,z],
+    //                          "Up": [x,y,z], "FOV": degrees }
+    rtscene::applyScriptCamera(*rt, rayTrOpts);
 
-        // Script-driven multi-light rig ("RayTrace"."Lighting"."Lights"):
-        // the bridge already installed those lights; the viewer-driven light
-        // below is skipped so the rig is not replaced.
-        if (rayTrOpts.lights.empty())
-        {
+    // Script-driven multi-light rig ("RayTrace"."Lighting"."Lights"):
+    // the bridge already installed those lights; the viewer-driven light
+    // below is skipped so the rig is not replaced.
+    //
+    // The viewer-driven light is installed UNCONDITIONALLY: it only needs
+    // the viewer's orientation (always valid), never the mesh fit. Gating
+    // it on difMaximum used to leave scripts WITHOUT a "RayTrace" object
+    // lit by the bridge's dim default studio light whenever the fit had not
+    // run yet — the render looked like an unexplained "default material"
+    // (dark, top-left key light) instead of matching the viewer.
+    if (rayTrOpts.lights.empty())
+    {
         // Match the viewer's shading: the Appearance panel's ambient /
         // diffuse / specular colors and shininess drive the ray tracer's
         // Blinn-Phong light — the same model as the viewer's fragment
@@ -2581,8 +2600,16 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
         {
             // Directional headlight (the viewer's default): the ray tracer
             // has no distance falloff, so a point light far behind the eye
-            // along the viewing axis reproduces it.
-            light.position = cam.position - camDir * 1000.0;
+            // along the viewing axis reproduces it. Without a mesh fit there
+            // is no normalized-space eye — anchor behind the bounding-box
+            // center along the same viewing axis instead (direction is all
+            // that matters for a 1000-unit-away point light).
+            raytracer::Vec3 eye = cam.position;
+            if (difMaximum <= 0.0)
+                eye = raytracer::Vec3(double((BoxMinX + BoxMaxX) / 2),
+                                      double((BoxMinY + BoxMaxY) / 2),
+                                      double((BoxMinZ + BoxMaxZ) / 2));
+            light.position = eye - camDir * 1000.0;
         }
         else
         {
@@ -2599,8 +2626,7 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
         if (rayTrOpts.areaRadius)
             light.radius = *rayTrOpts.areaRadius;
         rt->setLight(light);
-        } // scriptLights.isEmpty()
-    }
+    } // rayTrOpts.lights.empty()
 
     // Shared progress counter: render() (worker thread) stores the percent
     // done into it; the dialog polls it on a timer. The shared_ptr keeps the
