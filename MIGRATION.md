@@ -178,3 +178,46 @@ The full interactive *mesh* viewer (QOpenGLWidget → NSOpenGLView/Metal, with
 the pariso mesher) remains the large Phase-3 milestone after this.
 
 ### 2c — this document (DONE)
+
+### Phase 3 — scene-assembly parity fixes (Red_Glass_Pyramid investigation)
+
+The native viewer's scene assembly was diffed against the Qt app's
+(`raytracerbridge.cpp` + `mathmod.cpp rayTraceCurrentModel`) and three real
+mismatches were found and fixed in `mm_native/main.mm`:
+
+1. **Gamma** — the tracer's compiled default is `gamma = 2.2`, but the Qt app
+   renders with `setGamma(1.0)` (linear, matching the viewer shader). Without
+   it the native crushed dark glass regions to pure black — the "black notch"
+   artifact on glass scenes. Fixed: `rt.setGamma(1.0)`.
+2. **Domain box (`hasBox`)** — the bridge clips implicit tracing to the
+   component's sampling domain (inflated 3%/axis + 1e-3) and uses
+   `boundRadius = 0.5·sqrt(extents²)`. The native now mirrors this exactly.
+3. **Floor expression** — the plane/projection strings must be a *flat sum*
+   `(x-(A))*(B)+(y-(C))*(D)+(z-(E))*(F)`; the expression parser rejects the
+   per-term-parenthesised form with decimal operands ("Operator expected"),
+   and a malformed floor expression makes the tracer spin (minutes per frame).
+
+Investigation notes (verified by controlled renders):
+- The remaining dark regions on multi-sphere glass scenes are **physically
+  view-dependent**: sight lines that pass through 2+ glass spheres accumulate
+  Beer-Lambert absorption (G=0 tint → green dies at the first crossing). They
+  nearly vanish from elevated camera angles and are prominent at low ones.
+  They originate in the Dec-22-evening glass rework (commit `ceb4b5f`:
+  recursive Snell transmission + cumulative fade), *after* the earlier "clean"
+  reference renders — the pre-rework tracer (`2e070af`) had no glass system.
+- Render cost is dominated by **ambient occlusion + soft shadows** (~60% of
+  trace time on the pyramid); glass recursion depth is *not* a significant
+  factor (depth 4→1 measured no change).
+
+**Root cause of the native viewer's black notches + slowness (found & fixed):**
+`numArr()` in `mm_native/main.mm` only accepted JSON *numbers* for the domain
+bounds (`Xmin`..`Zmax`), but scripts store them as *strings* (`"Xmin": ["-1.5"]`).
+The Qt bridge evaluates those strings through the parser; the native parsed
+nothing → the Iso3D surface got **no bounding sphere/box** (`hasBound=0`) → the
+tracer's marcher selection fell through to `batchNewtonImplicit` (the unbounded
+path), whose Newton steps tunnel through thin/min()-seam sheets (black notches)
+and march the whole ray (slow). With bounds parsed, the surface takes the
+bounded `batchScanImplicit` sphere-trace path: clean image, and ~38x faster
+(33 s vs 749 s at 800x600; 33 s vs the Qt app's 124 s at 1024x768).
+Also added `--dump-scene` to print the parsed scene (camera, bounds, glass,
+lights) for parity debugging.

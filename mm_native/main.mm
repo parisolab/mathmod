@@ -163,7 +163,22 @@ static std::vector<double> numArr(const json& j, const char* k)
 {
     std::vector<double> out;
     for (const auto& v : jarr(j, k))
-        if (v.is_number()) out.push_back(v.get<double>());
+    {
+        if (v.is_number()) { out.push_back(v.get<double>()); continue; }
+        // Scripts store domain bounds as STRINGS (e.g. "Xmin": ["-1.5"]); the
+        // Qt bridge evaluates them through the parser. Parse numeric strings
+        // here too — without parsed bounds the surface gets no bounding
+        // sphere/box, the tracer falls back to the Newton marcher (which
+        // tunnels through thin sheets -> black notches, and is slow) instead
+        // of the bounded sphere-trace scan.
+        if (v.is_string())
+        {
+            const std::string s = v.get<std::string>();
+            char* end = nullptr;
+            const double d = std::strtod(s.c_str(), &end);
+            if (end && end != s.c_str()) out.push_back(d);
+        }
+    }
     return out;
 }
 
@@ -211,15 +226,24 @@ static Surface buildFloor(const ScriptScene& sc)
 
     // (p - org) . axis, fully parenthesized (balanced — a malformed floor
     // expression makes the tracer spin on every ray, costing minutes).
+    // Flat sum (p-org).axis. NOTE: the expression parser rejects the
+    // per-term-parenthesised form "((x-A)*(B))+((y-C)*(D))..." with decimal
+    // operands ("Operator expected"); the flat sum parses everywhere and the
+    // call sites below add the parentheses division / squaring need.
     auto proj = [&](const Vec3& a) {
-        return "((x-(" + fmt6(org.x) + "))*(" + fmt6(a.x) + "))"
-             + "+((y-("  + fmt6(org.y) + "))*(" + fmt6(a.y) + "))"
-             + "+((z-("  + fmt6(org.z) + "))*(" + fmt6(a.z) + ")))";
+        return "(x-(" + fmt6(org.x) + "))*(" + fmt6(a.x) + ")"
+             + "+(y-("  + fmt6(org.y) + "))*(" + fmt6(a.y) + ")"
+             + "+(z-("  + fmt6(org.z) + "))*(" + fmt6(a.z) + ")";
     };
 
     floor.kind = Surface::Implicit;
     // Signed distance to the tilted plane: (p - org) . up = 0.
-    floor.implicitExpr = proj(up);
+    floor.implicitExpr = "(" + proj(up) + ")";
+    // The plane's |F| IS its exact distance field, so DE-aware sphere
+    // tracing converges to it in a handful of steps — the fixed-step scan
+    // (680 steps over the huge 8.5*E bounding sphere) re-marched the floor
+    // on every primary/secondary ray and dominated render time.
+    floor.sphereTrace = true;
     floor.hasBound = true;
     floor.boundCenter = org;
     floor.boundRadius = float(8.5 * E);
@@ -249,8 +273,8 @@ static Surface buildFloor(const ScriptScene& sc)
     {
         const std::string pu = proj(axT);
         const std::string pv = proj(axB);
-        chan = "((" + chan + ")/(1+" + fmt6(sc.floorFade) + "*(" + pu + "*" + pu
-             + "+" + pv + "*" + pv + ")))";
+        chan = "((" + chan + ")/(1+" + fmt6(sc.floorFade) + "*((" + pu + ")*(" + pu
+             + ")+(" + pv + ")*(" + pv + "))))";
     }
     floor.shading.mode = Shading::Texture;
     floor.shading.texture = {chan, chan, chan};
@@ -335,6 +359,31 @@ static bool loadScript(const std::string& path, ScriptScene& out, std::string& e
                 out.miny = std::min(out.miny, ymin[i]); out.maxy = std::max(out.maxy, ymax[i]);
                 out.minz = std::min(out.minz, zmin[i]); out.maxz = std::max(out.maxz, zmax[i]);
                 out.haveBox = true;
+                // Mirror the Qt bridge's no-mesh-bounds path EXACTLY:
+                // bounding sphere = half the domain diagonal, PLUS a domain
+                // box (hasBox) that clips implicit tracing to the component's
+                // sampling domain (inflated 3%/axis + 1e-3). Without the box
+                // the tracer sphere-traces the min() expression far outside
+                // the domain — seam artifacts (black notches) and many extra
+                // steps per ray (the slowness).
+                const double x0 = xmin[i], x1 = xmax[i];
+                const double y0 = ymin[i], y1 = ymax[i];
+                const double z0 = zmin[i], z1 = zmax[i];
+                if (x0 <= x1 && y0 <= y1 && z0 <= z1)
+                {
+                    s.hasBound = true;
+                    s.boundCenter = Vec3((x0 + x1) * 0.5, (y0 + y1) * 0.5,
+                                         (z0 + z1) * 0.5);
+                    s.boundRadius = float(0.5 * std::sqrt((x1 - x0) * (x1 - x0)
+                                        + (y1 - y0) * (y1 - y0)
+                                        + (z1 - z0) * (z1 - z0)));
+                    s.hasBox = true;
+                    const float ex = float(x1 - x0) * 0.03f + 1e-3f;
+                    const float ey = float(y1 - y0) * 0.03f + 1e-3f;
+                    const float ez = float(z1 - z0) * 0.03f + 1e-3f;
+                    s.boxMin = Vec3(x0 - ex, y0 - ey, z0 - ez);
+                    s.boxMax = Vec3(x1 + ex, y1 + ey, z1 + ez);
+                }
             }
             out.surfaces.push_back(s);
         }
@@ -435,11 +484,12 @@ static bool loadScript(const std::string& path, ScriptScene& out, std::string& e
     jnum(lighting, "SoftRadius", out.softRadius);
     for (const json& lo : jarr(lighting, "Lights"))
     {
+        // Use the Light struct's compiled defaults EXACTLY as the Qt
+        // bridge does (`Light L;` + script overrides). The struct carries
+        // ambient {0.18,0.18,0.20} / diffuse 0.65 / shininess 20 — the
+        // ambient term lifts unlit regions; zeroing it (as this viewer
+        // used to) leaves dark glass/shadow zones as hard black notches.
         Light L;
-        L.ambient = Rgba{0, 0, 0, 1};
-        L.diffuse = Rgba{0.62, 0.62, 0.62, 1};
-        L.specular = Rgba{0.50, 0.50, 0.50, 1};
-        L.shininess = 24.0;
         bool defPos = true;
         const std::string type = toLower(jstr(lo, "Type"));
         if (type == "directional" || type == "parallel" || type == "sun")
@@ -659,6 +709,11 @@ static void setupScene(RayTracer& rt, const ScriptScene& sc)
     if (sc.glassSpec > 0) rt.setGlassSpec(sc.glassSpec);
 
     // Ambient occlusion.
+    // Match the Qt app exactly (mathmod.cpp rayTraceCurrentModel): the
+    // tracer's compiled default gamma is 2.2, but the app renders with
+    // gamma 1.0 so script shading responds linearly. Without this, dark
+    // glass regions are crushed to black (the "wedge" artifact).
+    rt.setGamma(1.0);
     if (sc.hasAO) rt.setAmbientOcclusion(sc.aoRadius, sc.aoIntensity, 8);
 
     // Tone mapping + anti-aliasing.
@@ -875,11 +930,16 @@ int main(int argc, char** argv)
 {
     std::string scriptPath, outPath = "/tmp/mm_native.png";
     bool headless = false;
+    int W = 800, H = 600;
+    bool dumpScene = false;
     for (int i = 1; i < argc; ++i)
     {
         std::string a = argv[i];
         if (a == "--script" && i + 1 < argc) scriptPath = argv[++i];
         else if (a == "--render" && i + 1 < argc) { outPath = argv[++i]; headless = true; }
+        else if (a == "--width" && i + 1 < argc) W = std::max(64, std::atoi(argv[++i]));
+        else if (a == "--height" && i + 1 < argc) H = std::max(64, std::atoi(argv[++i]));
+        else if (a == "--dump-scene") dumpScene = true;
     }
 
     ScriptScene sc;
@@ -900,8 +960,38 @@ int main(int argc, char** argv)
         fprintf(stderr, "[mm_native] no script given — using built-in demo\n");
     }
 
-    const int W = 800, H = 600;
     fprintf(stderr, "[mm_native] rendering %dx%d (no Qt involved)...\n", W, H);
+    if (dumpScene)
+    {
+        printf("[dump] surfaces=%zu lights=%zu floorOn=%d\n",
+               sc.surfaces.size(), sc.lights.size(), (int)sc.floorOn);
+        printf("[dump] camera hasCamera=%d pos=(%.4f,%.4f,%.4f) target=(%.4f,%.4f,%.4f) up=(%.4f,%.4f,%.4f) fov=%.4f\n",
+               (int)sc.hasCamera, sc.cam.position.x, sc.cam.position.y, sc.cam.position.z,
+               sc.cam.target.x, sc.cam.target.y, sc.cam.target.z,
+               sc.cam.up.x, sc.cam.up.y, sc.cam.up.z, sc.cam.fovDegrees);
+        printf("[dump] samples=%d tone=%s gamma=1.0 shadows=%d softRadius=%.4f AO=%d(r=%.4f i=%.4f)\n",
+               sc.samples, sc.toneMapping.c_str(), (int)sc.shadows, sc.softRadius,
+               (int)sc.hasAO, sc.aoRadius, sc.aoIntensity);
+        printf("[dump] glass=%d ior=%.4f fadeD=%.4f fadeP=%.4f glow=%.4f spec=%.4f\n",
+               (int)sc.glass, sc.glassIor, sc.glassFadeD, sc.glassFadeP, sc.glassGlow, sc.glassSpec);
+        for (size_t i = 0; i < sc.surfaces.size(); ++i)
+        {
+            const Surface& sf = sc.surfaces[i];
+            printf("[dump] surf[%zu] kind=%d exprLen=%zu sphereTrace=%d hasBound=%d center=(%.3f,%.3f,%.3f) radius=%.4f hasBox=%d glass=%d\n",
+                   i, (int)sf.kind, sf.implicitExpr.size(), (int)sf.sphereTrace, (int)sf.hasBound,
+                   sf.boundCenter.x, sf.boundCenter.y, sf.boundCenter.z, sf.boundRadius,
+                   (int)sf.hasBox, (int)sf.glass);
+        }
+        for (size_t i = 0; i < sc.lights.size(); ++i)
+        {
+            const Light& L = sc.lights[i].first;
+            printf("[dump] light[%zu] type=%s dir=%d pos=(%.3f,%.3f,%.3f) radius=%.4f shininess=%.1f intenDiff=(%.3f,%.3f,%.3f) amb=(%.3f,%.3f,%.3f)\n",
+                   i, sc.lights[i].second ? "defpos" : "script", (int)L.directional,
+                   L.position.x, L.position.y, L.position.z, L.radius, L.shininess,
+                   L.diffuse.r, L.diffuse.g, L.diffuse.b, L.ambient.r, L.ambient.g, L.ambient.b);
+        }
+        return 0;
+    }
     MmImage mm = renderScript(sc, W, H);
     if (mm.isNull()) { fprintf(stderr, "[mm_native] render failed\n"); return 1; }
 
