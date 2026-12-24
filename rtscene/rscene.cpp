@@ -127,6 +127,118 @@ bool ieq(const std::string& a, const char* b)
 }
 
 //============================================================================
+// Viewer appearance state — per-component shading resolution (moved from
+// the bridge in step 3a; the logic is the viewer's precedence unchanged).
+//============================================================================
+
+static std::string squeezeWs(const std::string& s)
+{
+    std::string o;
+    for (char ch : s)
+        if (ch != '\n' && ch != '\t' && ch != ' ')
+            o += ch;
+    return o;
+}
+
+// Parse one per-component procedural slot (the raw Texture/Pigment JSON
+// block held by the viewer) into ray-tracer shading. Returns false when the
+// slot is unusable.
+static bool slotToShading(const nlohmann::json& slot, bool isPigment,
+                          Shading& sh)
+{
+    if (!isPigment)
+    {
+        sh.mode = Shading::Texture;
+        std::string joined;
+        for (const nlohmann::json& cv : jarr(slot, "Colors"))
+        {
+            std::string s = cv.is_string() ? cv.get<std::string>() : std::string();
+            joined += s + ";";
+            const size_t eq = s.find('=');     // strip the "R=" style prefix
+            if (eq != std::string::npos) s = s.substr(eq + 1);
+            s = trim(s);
+            if (!s.empty()) sh.texture.push_back(s);
+        }
+        // HSV textures: same detection as DrawingOptions::LoadTexture.
+        if (joined.find("H=") != std::string::npos) sh.hsv = true;
+    }
+    else
+    {
+        sh.mode = Shading::Pigment;
+        sh.gradient = squeezeWs(jstr(slot, "Gradient"));
+        for (const nlohmann::json& cv : jarr(slot, "Colors"))
+            for (const nlohmann::json& vv : jarr(jobj(cv, "Color"), "Vrgba"))
+                if (vv.is_string())
+                    sh.stops.push_back(vv.get<std::string>());
+    }
+    const std::string noiseStr = squeezeWs(jstr(slot, "Noise"));
+    if (!noiseStr.empty()) sh.noise = noiseStr;
+    if (isPigment)
+        return !sh.gradient.empty() && sh.stops.size() >= 5;
+    return !sh.texture.empty();
+}
+
+Shading componentShading(const ViewerState& viewer, int component,
+                         const Shading& globalShading,
+                         bool isIso, bool hasMeshBounds,
+                         const Vec3& meshMin, const Vec3& meshMax)
+{
+    Shading sh;
+    const size_t ci = component >= 0 ? size_t(component) : 0;   // single-type model: local == global index
+    if (viewer.imageTextureEnabled
+        && ci < viewer.componentImages.size()
+        && !viewer.componentImages[ci].isNull())
+    {
+        sh.mode = Shading::Image;
+        sh.image = viewer.componentImages[ci];
+        sh.imageProjection = viewer.imageTextureProjection;
+        if (isIso && hasMeshBounds)
+        {
+            // FLAT on an isosurface: planar (x,y) within the mesh bounds
+            // (the viewer's UVs are the same normalized planar projection).
+            sh.flatMode = 1;
+            sh.flatMinX = meshMin.x; sh.flatMaxX = meshMax.x;
+            sh.flatMinY = meshMin.y; sh.flatMaxY = meshMax.y;
+        }
+        return sh;
+    }
+    if (ci < viewer.components.size()
+        && !viewer.components[ci].texture.is_null()
+        && slotToShading(viewer.components[ci].texture,
+                         viewer.components[ci].isPigment, sh))
+        return sh;
+    if (globalShading.mode != Shading::Flat)
+    {
+        Shading g = globalShading;
+        // The HSV flag lives on the global shading (set by the caller from
+        // the model's texture string) and/or on a component slot — keep
+        // whichever is set; sh.hsv alone is false on this path.
+        g.hsv = g.hsv || sh.hsv;
+        return g;
+    }
+    // Nothing procedural: the viewer draws with the component color —
+    // frontcols on front faces, backcols on back faces (palette form: RGBA
+    // quadruples per component).
+    if (component >= 0)
+    {
+        const size_t c4 = size_t(component) * 4;
+        if (c4 + 3 < viewer.frontcols.size() && c4 + 3 < viewer.backcols.size())
+        {
+            sh.flatColor = Rgba{double(viewer.frontcols[c4]),
+                                double(viewer.frontcols[c4 + 1]),
+                                double(viewer.frontcols[c4 + 2]),
+                                double(viewer.frontcols[c4 + 3])};
+            sh.hasBackColor = true;
+            sh.backColor = Rgba{double(viewer.backcols[c4]),
+                                double(viewer.backcols[c4 + 1]),
+                                double(viewer.backcols[c4 + 2]),
+                                double(viewer.backcols[c4 + 3])};
+        }
+    }
+    return sh;
+}
+
+//============================================================================
 // Model classification
 //============================================================================
 

@@ -222,6 +222,86 @@ bounded `batchScanImplicit` sphere-trace path: clean image, and ~38x faster
 Also added `--dump-scene` to print the parsed scene (camera, bounds, glass,
 lights) for parity debugging.
 
+## Step 3b — the `ScriptModel` facade — DONE
+
+The Qt app's ray-tracer path no longer goes through a GUI-side bridge at
+all: `scriptmodel/scriptmodel.h/.cpp` is a Qt-free facade that owns every
+piece of knowledge a frontend needs about a loaded script model, and
+`ui_modules/raytracerbridge.{h,cpp}` is DELETED.
+
+- **Two construction modes, one registration path.**
+  `ScriptModel(script, iso, par)` — master-thread mode (the Qt app):
+  constants, sliders, user functions and the resolved `Import` built-ins
+  are copied from the pariso master thread (the source of truth the mesher
+  also uses). `ScriptModel::fromJson(script)` — JSON mode (frontends
+  without pariso): the script's `Const`/`Funct`/`Import` lists are parsed
+  directly (pariso's `';'`-separated `name=expr` format; constants are
+  evaluated sequentially with mathmodparser; imports resolve against
+  pariso's `InternalFunctions` table with the GUI's matcher semantics).
+  Both modes fill the SAME normalized vectors, so `registerInto(rt)` is
+  one code path everywhere.
+- **`buildScene`** (the old bridge body) is now `ScriptModel::buildScene`
+  (master-thread mode); it calls `registerInto` + `globalShading` itself.
+  `evalScalar` (model constants + sliders + pi) became a member too — the
+  native viewer can adopt it when it needs parser-evaluated domains.
+- **The native viewer closed its last registration gap**: `mm_native`
+  now links `scriptmodel/scriptmodel.cpp` + `pariso/commun.cpp` (the
+  import table's home) and registers the script's constants, internal
+  functions and imports before tracing — scripts that call user functions
+  or use constants now render natively (they used to fail to parse).
+  NOTE the MathMod `Funct` convention: `name=expr` WITHOUT parentheses
+  (`"bump=sin(...)"`), matching the collection's `"Fx=u"` style.
+- Native build line (updated in `main.mm`'s header):
+
+      clang++ -std=c++17 -fobjc-arc -O2 mm_native/main.mm \
+        rtscene/rscene.cpp scriptmodel/scriptmodel.cpp \
+        pariso/commun.cpp raytracer/raytracer.cpp \
+        mathmodparser/mmp_parse.cc mathmodparser/mmp_vm.cc \
+        -I. -framework AppKit -framework CoreGraphics -o mm_native/mm_native
+
+**Verified:** Qt app + native both build; Tetrahedral and
+Red_Glass_Pyramid Qt renders are byte-identical across the migration
+(`8174a2bb…` / `9d1d34c2…`); the native RGP render is byte-identical
+(`e67a2619…`); a new native capability test (script with `Const` +
+`Funct` called from `Fxyz`) renders correctly, with the constant path
+proven by `a=2.0` making `a*8*x*y*z` byte-identical to `16*x*y*z`.
+Known JSON-mode gaps (documented): sliders are not registered (no
+`Slider` values to freeze without the GUI), and per-model `Texture`
+global shading stays the master-thread mode's job (the native viewer has
+its own `Texture.Colors` flow).
+
+## Step 3a — Qt-free bridge (`ViewerState`) — DONE
+
+The first step of making the Qt GUI a pure frontend: `mathmodbridge::
+buildScene` no longer touches Qt at all.
+
+- **`rtscene::ViewerState`** (rscene.h): a plain-data snapshot of the GUI's
+  appearance state that affects shading — front/back palette colors, per-
+  component procedural texture/pigment slots (nlohmann form), per-component
+  image textures (`MmImage`), the image-texture toggle/projection, and the
+  CND block toggles. The GUI fills it in `rayTraceCurrentModel`; the bridge
+  consumes it. `rtscene::componentShading` (the viewer's precedence: image >
+  component slot > global texture > pigment > component color) moved from
+  the bridge into the shared module.
+- **`buildScene` signature**: `(const nlohmann::json& J, Iso3D*, Par3D*,
+  RayTracer&, std::string& error, hasMeshBounds, meshMin, meshMax,
+  const ViewerState*)` — the QJsonObject→nlohmann conversion now happens at
+  the GUI's own boundary (mathmod.cpp reuses its existing parse), and the
+  error is a `std::string`. The bridge includes the pariso headers directly
+  (no `mathmod.h`, no Qt headers, no Qt symbols — verified by grep).
+- `qimageToMm` moved to the Qt side (mathmod.cpp).
+
+**Verified:** both reference renders (Tetrahedral — palette path;
+Red_Glass_Pyramid — glass/lights/floor/camera path) are **byte-identical**
+before and after the refactor (Qt 6.12 app, driven headlessly via the TCP
+control protocol).
+
+**What is left before "Qt = frontend":** step 3b — a Qt-free `ScriptModel`
+facade over pariso (load/run/mesh/bounds + constants/functions/imports),
+which would also close the native viewer's last parity gap (it cannot yet
+register the script's constants, internal functions or imports); step 3c —
+an nlohmann collection reader beside `jcollection`.
+
 ## Step 2 — the shared scene module (`rtscene/`) — DONE
 
 The Phase-3 hunt found three separate drifts between the Qt app and the

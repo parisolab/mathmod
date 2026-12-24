@@ -110,6 +110,52 @@ struct ModelKind
 ModelKind classifyModel(const nlohmann::json& J);
 
 // ---------------------------------------------------------------------------
+// Viewer appearance state — the GUI-side facts that affect how a component
+// shades (colors, procedural texture slots, image-as-texture, CND block
+// toggles), captured as PLAIN data. The GUI fills one of these when the
+// model is drawn/loaded; the scene builder consumes it, so scene assembly
+// never touches widget state (step 3a: the Qt app's bridge becomes Qt-free).
+// ---------------------------------------------------------------------------
+struct ComponentTextureSlot
+{
+    // The procedural texture/pigment slot in script-JSON form
+    // (null = none).
+    nlohmann::json texture;
+    bool isPigment = false;
+};
+
+struct ViewerState
+{
+    // Per-component colors, MathMod palette form: RGBA quadruples
+    // (frontcols drawn on front faces, backcols on back faces), up to 100
+    // components. Empty = no palette (the tracer default applies).
+    std::vector<float> frontcols;
+    std::vector<float> backcols;
+
+    // CND triangle-block toggles (the viewer draws both blocks by default).
+    bool cndVerify = true;
+    bool cndNotVerify = true;
+
+    // Image-as-texture (an image mapped onto components with the viewer's
+    // UVs).
+    bool imageTextureEnabled = false;
+    int  imageTextureProjection = 0;   // 0 = FLAT (u,v)/planar, 1 = SPHERICAL
+    // Per-component procedural slots and image textures, indexed by
+    // component (empty vectors = no per-component state).
+    std::vector<ComponentTextureSlot> components;
+    std::vector<raytracer::MmImage> componentImages;
+};
+
+// Resolve one component's shading, mirroring the viewer's precedence:
+// image-as-texture > per-component procedural slot > global texture >
+// global pigment > component color (front/back palette) > default.
+raytracer::Shading componentShading(const ViewerState& viewer, int component,
+                                    const raytracer::Shading& globalShading,
+                                    bool isIso, bool hasMeshBounds,
+                                    const raytracer::Vec3& meshMin,
+                                    const raytracer::Vec3& meshMax);
+
+// ---------------------------------------------------------------------------
 // The scene bounding volume (model space). Mirrors the bridge's accumulator:
 // starts empty; absorb() widens it; center()/radius() derive the framing
 // sphere (radius falls back to 1.0 on a degenerate box).

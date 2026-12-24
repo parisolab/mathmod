@@ -19,7 +19,7 @@
  ***************************************************************************/
 #include <cstdio>   // TEMP: render-camera logging
 #include "mathmod.h"
-#include "raytracerbridge.h"
+#include "../scriptmodel/scriptmodel.h"   // Qt-free model facade (step 3b)
 #include "../raytracer/raytracer.h"
 #include "../rtscene/rscene.h"   // the SHARED Qt-free scene module (step 2)
 #include "../json_parser/nlohmann/json.hpp"
@@ -2286,6 +2286,22 @@ void MathMod::keyPressEvent(QKeyEvent *e)
 //            metallic tints the specular highlight with the albedo.
 //   finish { reflection { min, max, metallic, falloff, fresnel } }
 //   interior { ior }         -> the reflection block.
+// Viewer QImage -> engine MmImage (0xAARRGGBB rows; the engine is Qt-free,
+// so texture images cross the boundary as plain buffers). Moved here from
+// the bridge in step 3a.
+static raytracer::MmImage qimageToMm(const QImage& im)
+{
+    raytracer::MmImage out;
+    if (im.isNull())
+        return out;
+    const QImage rgb = im.convertToFormat(QImage::Format_RGB32);
+    out.width = rgb.width();
+    out.height = rgb.height();
+    const unsigned* src = reinterpret_cast<const unsigned*>(rgb.constBits());
+    out.pixels.assign(src, src + std::size_t(out.width) * std::size_t(out.height));
+    return out;
+}
+
 static void applyRayTracerMaterial(raytracer::RayTracer& rt, const QJsonObject& mat)
 {
     if (mat.isEmpty())
@@ -2391,7 +2407,7 @@ void MathMod::setViewerMaterial(int index)
 void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
 {
     raytracer::RayTracer *rt = new raytracer::RayTracer();
-    QString error;
+    std::string error;
 
     // Appearance -> Ray Tracer realism defaults (shadows, soft shadows,
     // depth of field, fog, batch size). Applied BEFORE buildScene so the
@@ -2444,14 +2460,49 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
     const bool haveMeshBounds = PutObjectInsideCubeOk
         && BoxMinX < BoxMaxX && BoxMinY < BoxMaxY && BoxMinZ < BoxMaxZ
         && BoxMaxX < 1e8f && BoxMaxY < 1e8f && BoxMaxZ < 1e8f;
-    if (!mathmodbridge::buildScene(modelJson, IsoObjet, ParObjet, *rt, error,
-                                   haveMeshBounds,
-                                   raytracer::Vec3(double(BoxMinX), double(BoxMinY), double(BoxMinZ)),
-                                   raytracer::Vec3(double(BoxMaxX), double(BoxMaxY), double(BoxMaxZ)),
-                                   this))
+    // Step 3a: snapshot the GUI's appearance state as plain data — the
+    // bridge is now Qt-free (script JSON in nlohmann form, colors, texture
+    // slots, image textures, CND toggles).
+    rtscene::ViewerState viewerState;
+    viewerState.cndVerify    = LocalScene.cndoptions[0];
+    viewerState.cndNotVerify = LocalScene.cndoptions[1];
+    viewerState.imageTextureEnabled    = imageTextureEnabled;
+    viewerState.imageTextureProjection = imageTextureProjection;
+    viewerState.frontcols.assign(LocalScene.frontcols,
+                                 LocalScene.frontcols + 400);
+    viewerState.backcols.assign(LocalScene.backcols,
+                                LocalScene.backcols + 400);
+    viewerState.components.resize(m_componentTextures.size());
+    for (size_t c = 0; c < m_componentTextures.size(); ++c)
+    {
+        viewerState.components[c].isPigment = m_componentTextures[c].isPigment;
+        viewerState.components[c].texture =
+            m_componentTextures[c].json.isEmpty()
+            ? nlohmann::json()
+            : nlohmann::json::parse(QJsonDocument(m_componentTextures[c].json)
+                                        .toJson(QJsonDocument::Compact));
+    }
+    viewerState.componentImages.resize(m_imageTextureComponents.size());
+    for (size_t c = 0; c < m_imageTextureComponents.size(); ++c)
+        viewerState.componentImages[c] =
+            qimageToMm(m_imageTextureComponents[c].image);
+    // Step 3b: the Qt-free ScriptModel facade (the old mathmodbridge) —
+    // the same object any frontend (e.g. mm_native) drives.
+    scriptmodel::ScriptModel model(rayTrMJ, IsoObjet, ParObjet);
+    if (!model.valid())
     {
         delete rt;
-        QMessageBox::warning(this, tr("Ray tracer"), error);
+        QMessageBox::warning(this, tr("Ray tracer"),
+                             QString::fromStdString(model.error()));
+        return;
+    }
+    if (!model.buildScene(*rt, error, &viewerState, haveMeshBounds,
+                          raytracer::Vec3(double(BoxMinX), double(BoxMinY), double(BoxMinZ)),
+                          raytracer::Vec3(double(BoxMaxX), double(BoxMaxY), double(BoxMaxZ))))
+    {
+        delete rt;
+        QMessageBox::warning(this, tr("Ray tracer"),
+                             QString::fromStdString(error));
         return;
     }
 

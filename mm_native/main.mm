@@ -10,9 +10,11 @@
 // channels, and the AppKit window / orbit interaction. No Qt anywhere.
 //
 //   build:  clang++ -std=c++17 -fobjc-arc -O2 mm_native/main.mm \
-//             raytracer/raytracer.cpp mathmodparser/mmp_parse.cc \
-//             mathmodparser/mmp_vm.cc -I. -framework AppKit \
-//             -framework CoreGraphics -o mm_native/mm_native
+//             rtscene/rscene.cpp scriptmodel/scriptmodel.cpp \
+//             pariso/commun.cpp raytracer/raytracer.cpp \
+//             mathmodparser/mmp_parse.cc mathmodparser/mmp_vm.cc \
+//             -I. -framework AppKit -framework CoreGraphics \
+//             -o mm_native/mm_native
 //   run:    mm_native/mm_native --script mymodel.json      (window + orbit)
 //           mm_native/mm_native --script mymodel.json --render out.png
 //           mm_native/mm_native                            (built-in demo)
@@ -20,6 +22,7 @@
 #import <AppKit/AppKit.h>
 #include "raytracer/raytracer.h"
 #include "rtscene/rscene.h"
+#include "scriptmodel/scriptmodel.h"
 #include "json_parser/nlohmann/json.hpp"
 
 #include <atomic>
@@ -49,6 +52,11 @@ struct ScriptScene
     // The shared parsed script options ("RayTrace" + legacy RT* keys +
     // "Materials") — identical parse to the Qt app's bridge.
     rtscene::ScriptOptions opts;
+    // The Qt-free model facade (step 3b, JSON mode): the script's
+    // constants, internal functions and imported built-ins — registered
+    // into the tracer before the surfaces, exactly like the Qt app's
+    // master-thread mode does.
+    scriptmodel::ScriptModel sm;
     // Scene bounding volume (model space) + derived framing sphere.
     rtscene::Bounds bounds;
     Vec3 center{0, 0, 0};
@@ -127,6 +135,8 @@ static bool loadScript(const std::string& path, ScriptScene& out, std::string& e
 
     // ---- shared options (step 2: the same parse as the Qt bridge) --------
     rtscene::parseScriptOptions(J, out.opts);
+    // ---- model facade (step 3b): Const/Funct/Import registration --------
+    out.sm = scriptmodel::ScriptModel::fromJson(J);
 
     // ---- Iso3D ----
     if (J.contains("Iso3D") && J["Iso3D"].is_object())
@@ -322,6 +332,9 @@ static void setupScene(RayTracer& rt, const ScriptScene& sc)
 static MmImage renderScript(const ScriptScene& sc, int W, int H)
 {
     RayTracer rt;
+    // Model registration FIRST (constants, internal functions, imports) —
+    // the surfaces' expressions may call them.
+    sc.sm.registerInto(rt);
     setupScene(rt, sc);
     return rt.render(W, H);
 }
