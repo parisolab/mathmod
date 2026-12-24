@@ -36,6 +36,7 @@ HEADERS   = ui_modules/drawingoptions.h \
             raytracer/raytracer.h \
             rtscene/rscene.h \
             scriptmodel/scriptmodel.h \
+            scriptmodel/collection.h \
             ui_modules/appi18n.h
 SOURCES   = ui_modules/drawingoptions.cpp \
             ui_modules/about.cpp \
@@ -65,6 +66,7 @@ SOURCES   = ui_modules/drawingoptions.cpp \
             raytracer/raytracer.cpp \
             rtscene/rscene.cpp \
             scriptmodel/scriptmodel.cpp \
+            scriptmodel/collection.cpp \
             ui_modules/appi18n.cpp
 
 FORMS     = ui_forms/drawingoptions.ui \

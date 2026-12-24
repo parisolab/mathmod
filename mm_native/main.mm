@@ -11,18 +11,21 @@
 //
 //   build:  clang++ -std=c++17 -fobjc-arc -O2 mm_native/main.mm \
 //             rtscene/rscene.cpp scriptmodel/scriptmodel.cpp \
-//             pariso/commun.cpp raytracer/raytracer.cpp \
-//             mathmodparser/mmp_parse.cc mathmodparser/mmp_vm.cc \
+//             scriptmodel/collection.cpp pariso/commun.cpp \
+//             raytracer/raytracer.cpp mathmodparser/mmp_parse.cc \
+//             mathmodparser/mmp_vm.cc \
 //             -I. -framework AppKit -framework CoreGraphics \
 //             -o mm_native/mm_native
 //   run:    mm_native/mm_native --script mymodel.json      (window + orbit)
 //           mm_native/mm_native --script mymodel.json --render out.png
+//           mm_native/mm_native --collection mycollection.js --model Name
 //           mm_native/mm_native                            (built-in demo)
 
 #import <AppKit/AppKit.h>
 #include "raytracer/raytracer.h"
 #include "rtscene/rscene.h"
 #include "scriptmodel/scriptmodel.h"
+#include "scriptmodel/collection.h"
 #include "json_parser/nlohmann/json.hpp"
 
 #include <atomic>
@@ -125,14 +128,8 @@ static std::string stripPrefix(const std::string& s)
 // Script loading
 //============================================================================
 
-static bool loadScript(const std::string& path, ScriptScene& out, std::string& err)
+static bool loadScriptJson(const json& J, ScriptScene& out, std::string& err)
 {
-    const std::string txt = readFile(path);
-    if (txt.empty()) { err = "cannot read " + path; return false; }
-    json J;
-    try { J = json::parse(txt); }
-    catch (const std::exception& e) { err = std::string("JSON error: ") + e.what(); return false; }
-
     // ---- shared options (step 2: the same parse as the Qt bridge) --------
     rtscene::parseScriptOptions(J, out.opts);
     // ---- model facade (step 3b): Const/Funct/Import registration --------
@@ -268,6 +265,16 @@ static bool loadScript(const std::string& path, ScriptScene& out, std::string& e
     out.center = out.bounds.center();
     out.radius = float(out.bounds.radius());
     return true;
+}
+
+static bool loadScript(const std::string& path, ScriptScene& out, std::string& err)
+{
+    const std::string txt = readFile(path);
+    if (txt.empty()) { err = "cannot read " + path; return false; }
+    json J;
+    try { J = json::parse(txt); }
+    catch (const std::exception& e) { err = std::string("JSON error: ") + e.what(); return false; }
+    return loadScriptJson(J, out, err);
 }
 
 //============================================================================
@@ -554,7 +561,7 @@ static ScriptScene demoScene()
 
 int main(int argc, char** argv)
 {
-    std::string scriptPath, outPath = "/tmp/mm_native.png";
+    std::string scriptPath, collectionPath, modelName, outPath = "/tmp/mm_native.png";
     bool headless = false;
     int W = 800, H = 600;
     bool dumpScene = false;
@@ -562,6 +569,8 @@ int main(int argc, char** argv)
     {
         std::string a = argv[i];
         if (a == "--script" && i + 1 < argc) scriptPath = argv[++i];
+        else if (a == "--collection" && i + 1 < argc) collectionPath = argv[++i];
+        else if (a == "--model" && i + 1 < argc) modelName = argv[++i];
         else if (a == "--render" && i + 1 < argc) { outPath = argv[++i]; headless = true; }
         else if (a == "--width" && i + 1 < argc) W = std::max(64, std::atoi(argv[++i]));
         else if (a == "--height" && i + 1 < argc) H = std::max(64, std::atoi(argv[++i]));
@@ -570,21 +579,50 @@ int main(int argc, char** argv)
 
     ScriptScene sc;
     std::string err;
-    if (!scriptPath.empty())
+    std::string sourceLabel;
+    if (!collectionPath.empty())
     {
+        // Collection mode (step 3c): pick one model out of a collection
+        // file with the ENGINE-side reader (scriptmodel::Collection).
+        scriptmodel::Collection col;
+        if (!col.loadFromFile(collectionPath))
+        { fprintf(stderr, "[mm_native] %s\n", col.error().c_str()); return 1; }
+        fprintf(stderr, "[mm_native] collection: %zu model(s)\n", col.models.size());
+        if (modelName.empty())
+        {
+            fprintf(stderr, "[mm_native] --model is required; first models:\n");
+            for (size_t i = 0; i < col.models.size() && i < 20; ++i)
+                fprintf(stderr, "  %s\n", col.models[i].name.c_str());
+            return 1;
+        }
+        const scriptmodel::CollectionEntry* entry = col.findModel(modelName);
+        if (!entry)
+        {
+            fprintf(stderr, "[mm_native] model '%s' not found (%zu available)\n",
+                    modelName.c_str(), col.models.size());
+            return 1;
+        }
+        sourceLabel = collectionPath + " :: " + modelName;
+        if (!loadScriptJson(entry->script, sc, err))
+        { fprintf(stderr, "[mm_native] %s\n", err.c_str()); return 1; }
+    }
+    else if (!scriptPath.empty())
+    {
+        sourceLabel = scriptPath;
         if (!loadScript(scriptPath, sc, err))
         { fprintf(stderr, "[mm_native] %s\n", err.c_str()); return 1; }
-        fprintf(stderr, "[mm_native] loaded %zu surface(s), %zu light(s), floor=%d "
-                "sphereTrace=%d from %s\n",
-                sc.surfaces.size(), sc.opts.lights.size(), int(sc.opts.floor.on),
-                int(sc.surfaces.empty() ? false : sc.surfaces[0].sphereTrace),
-                scriptPath.c_str());
     }
     else
     {
+        sourceLabel = "built-in demo";
         sc = demoScene();
         fprintf(stderr, "[mm_native] no script given — using built-in demo\n");
     }
+    fprintf(stderr, "[mm_native] loaded %zu surface(s), %zu light(s), floor=%d "
+            "sphereTrace=%d from %s\n",
+            sc.surfaces.size(), sc.opts.lights.size(), int(sc.opts.floor.on),
+            int(sc.surfaces.empty() ? false : sc.surfaces[0].sphereTrace),
+            sourceLabel.c_str());
 
     fprintf(stderr, "[mm_native] rendering %dx%d (no Qt involved)...\n", W, H);
     if (dumpScene)
@@ -670,9 +708,9 @@ int main(int argc, char** argv)
                       styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
                                  | NSWindowStyleMaskResizable)
                         backing:NSBackingStoreBuffered defer:NO];
-        std::string title = scriptPath.empty()
+        std::string title = sourceLabel == "built-in demo"
             ? std::string("MathMod native viewer (demo)")
-            : std::string("MathMod native viewer — ") + scriptPath;
+            : std::string("MathMod native viewer — ") + sourceLabel;
         [win setTitle:[NSString stringWithUTF8String:title.c_str()]];
         [win setContentView:view];
         [win center];

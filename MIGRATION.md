@@ -222,6 +222,41 @@ bounded `batchScanImplicit` sphere-trace path: clean image, and ~38x faster
 Also added `--dump-scene` to print the parsed scene (camera, bounds, glass,
 lights) for parity debugging.
 
+## Step 3c — the engine-side collection reader — DONE
+
+`scriptmodel/collection.{h,cpp}` reads a MathMod collection file (the
+`{"MathModels": [...], "TexturesList", "MaterialList", "PigmentsList"}`
+format) into plain nlohmann data — `CollectionEntry { name, script, kind
+flags }` + the auxiliary lists, with `findModel(name)` and
+`findMaterial(name)` (the RT "Material" preset lookup semantics: trimmed,
+case-insensitive, returns the entry's `Material` object). The GUI's
+`jcollection` stays Qt-typed ON PURPOSE (its QJsonArray members feed the
+widget loaders); this is its engine counterpart for non-Qt frontends, not
+a replacement.
+
+**The native viewer gained collection support:**
+
+    mm_native --collection mycollection.js --model Name [--render out.png]
+
+(`--model` omitted → lists the first 20 names). `loadScript` was split
+into `loadScriptJson(J, ...)` + a path wrapper so collection entries feed
+the exact same scene assembly.
+
+**Verified:** the real `mathmodcollection.js` parses (421 models);
+Tetrahedral (Iso3D) and Planar_Enneper (Param3D whose Fx/Fy/Fz reference
+the script's constants — proving JSON-mode Const+Funct registration
+through the collection path) render; unknown model → clean error; the
+`--script` path is byte-identical (`e67a2619…`).
+
+**Known native gap surfaced by this test (pre-existing, documented):**
+collection entries may carry a MESHER-style top-level `Texture` (channels
+using `i_indx`/`j_indx` grid indices — the GUI applies those to mesh
+vertex colors, never to the ray tracer). The native's own
+`Texture.Colors` flow tries to register them with the tracer and logs a
+parse error (the render proceeds without them). The native's texture flow
+should skip mesher-style channels the way the GUI's RT path does — a
+follow-up, not a 3c regression.
+
 ## Step 3b — the `ScriptModel` facade — DONE
 
 The Qt app's ray-tracer path no longer goes through a GUI-side bridge at
