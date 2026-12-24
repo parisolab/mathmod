@@ -89,27 +89,73 @@ static const json& texNode(const json& j)
            ? j["Texture"] : kE;
 }
 
-static std::vector<double> numArr(const json& j, const char* k)
+// Domain-bound array evaluation, via the model facade's expression
+// evaluator (ScriptModel::evalScalar: constants + sliders + pi, the same
+// parser flow the Qt bridge uses). Scripts store bounds as arbitrary
+// expression strings — plain numbers ("−1.5"), "2*pi", or constant
+// expressions ("3/10+umin/100" with umin a slider). Without evaluated
+// bounds the surface gets no bounding sphere/box and the tracer falls back
+// to the Newton marcher (black notches + slowness), or traces the wrong
+// domain.
+static std::vector<double> evalNumArr(const json& j, const char* k,
+                                      const scriptmodel::ScriptModel& sm)
 {
     std::vector<double> out;
     for (const auto& v : rtscene::jarr(j, k))
     {
-        if (v.is_number()) { out.push_back(v.get<double>()); continue; }
-        // Scripts store domain bounds as STRINGS (e.g. "Xmin": ["-1.5"]); the
-        // Qt bridge evaluates them through the parser. Parse numeric strings
-        // here too — without parsed bounds the surface gets no bounding
-        // sphere/box, the tracer falls back to the Newton marcher (which
-        // tunnels through thin sheets -> black notches, and is slow) instead
-        // of the bounded sphere-trace scan.
-        if (v.is_string())
-        {
-            const std::string s = v.get<std::string>();
-            char* end = nullptr;
-            const double d = std::strtod(s.c_str(), &end);
-            if (end && end != s.c_str()) out.push_back(d);
-        }
+        std::string s;
+        if (v.is_string()) s = v.get<std::string>();
+        else if (v.is_number()) { out.push_back(v.get<double>()); continue; }
+        if (s.empty()) continue;
+        bool ok = false;
+        const double d = sm.evalScalar(s, ok);
+        if (ok) out.push_back(d);
     }
     return out;
+}
+
+// The raw domain string of component i (for the tracer's own domain
+// evaluation — Surface::uMin.. accept constant expressions). Empty when
+// absent; the Surface defaults ("0"/"1") then apply.
+static std::string domainStr(const json& j, const char* k, size_t i)
+{
+    const json& arr = rtscene::jarr(j, k);
+    if (i >= arr.size()) return std::string();
+    if (arr[i].is_string()) return arr[i].get<std::string>();
+    if (arr[i].is_number()) return std::to_string(arr[i].get<double>());
+    return std::string();
+}
+
+// True when a texture channel references the MESHER's grid-index variables
+// (i_indx / j_indx / indx / max_i / max_j). Collection entries may carry a
+// mesher-style top-level "Texture" whose channels are computed per MESH
+// VERTEX from the grid indices — the GUI applies those to the mesh's
+// vertex colors and NEVER feeds them to the ray tracer (its shading parsers
+// know x,y,z,u,v,t + constants + functions only). Such channels are skipped
+// here, mirroring the GUI's RT path: a model whose only texture is
+// mesher-style renders with flat shading in both apps.
+static bool usesMesherIndices(const std::string& s)
+{
+    static const char* ids[] = {"i_indx", "j_indx", "indx", "max_i", "max_j"};
+    auto isIdChar = [](char c) {
+        return std::isalnum((unsigned char)c) || c == '_';
+    };
+    size_t i = 0;
+    while (i < s.size())
+    {
+        if (isIdChar(s[i]))
+        {
+            size_t j = i;
+            while (j < s.size() && isIdChar(s[j])) ++j;
+            const std::string word = s.substr(i, j - i);
+            for (const char* id : ids)
+                if (word == id)
+                    return true;
+            i = j;
+        }
+        else ++i;
+    }
+    return false;
 }
 
 // Strip the "R=" / "G=" style prefix from a texture channel string.
@@ -140,9 +186,12 @@ static bool loadScriptJson(const json& J, ScriptScene& out, std::string& err)
     {
         const json& iso = J["Iso3D"];
         const json fx = rtscene::jarr(iso, "Fxyz");
-        std::vector<double> xmin = numArr(iso, "Xmin"), xmax = numArr(iso, "Xmax");
-        std::vector<double> ymin = numArr(iso, "Ymin"), ymax = numArr(iso, "Ymax");
-        std::vector<double> zmin = numArr(iso, "Zmin"), zmax = numArr(iso, "Zmax");
+        std::vector<double> xmin = evalNumArr(iso, "Xmin", out.sm),
+                            xmax = evalNumArr(iso, "Xmax", out.sm);
+        std::vector<double> ymin = evalNumArr(iso, "Ymin", out.sm),
+                            ymax = evalNumArr(iso, "Ymax", out.sm);
+        std::vector<double> zmin = evalNumArr(iso, "Zmin", out.sm),
+                            zmax = evalNumArr(iso, "Zmax", out.sm);
         for (size_t i = 0; i < fx.size(); ++i)
         {
             if (!fx[i].is_string()) continue;
@@ -180,8 +229,10 @@ static bool loadScriptJson(const json& J, ScriptScene& out, std::string& err)
         const json& pm = J[key];
         const json fxs = rtscene::jarr(pm, "Fx"), fys = rtscene::jarr(pm, "Fy"),
                    fzs = rtscene::jarr(pm, "Fz");
-        std::vector<double> umin = numArr(pm, "Umin"), umax = numArr(pm, "Umax");
-        std::vector<double> vmin = numArr(pm, "Vmin"), vmax = numArr(pm, "Vmax");
+        std::vector<double> umin = evalNumArr(pm, "Umin", out.sm),
+                            umax = evalNumArr(pm, "Umax", out.sm);
+        std::vector<double> vmin = evalNumArr(pm, "Vmin", out.sm),
+                            vmax = evalNumArr(pm, "Vmax", out.sm);
         size_t n = std::max(fxs.size(), std::max(fys.size(), fzs.size()));
         for (size_t i = 0; i < n; ++i)
         {
@@ -194,15 +245,14 @@ static bool loadScriptJson(const json& J, ScriptScene& out, std::string& err)
             s.fy = fys[i].get<std::string>();
             s.fz = fzs[i].get<std::string>();
             s.complexSurface = isComplex;
-            char ub[64], vb[64];
-            if (i < umin.size() && i < umax.size())
-            { std::snprintf(ub, sizeof ub, "%g", umin[i]);
-              std::snprintf(vb, sizeof vb, "%g", umax[i]);
-              s.uMin = ub; s.uMax = vb; }
-            if (i < vmin.size() && i < vmax.size())
-            { std::snprintf(ub, sizeof ub, "%g", vmin[i]);
-              std::snprintf(vb, sizeof vb, "%g", vmax[i]);
-              s.vMin = ub; s.vMax = vb; }
+            // Pass the RAW domain strings to the tracer (Surface::uMin..
+            // evaluate constant expressions with the registered constants
+            // and sliders — exactly what the Qt bridge hands it); the
+            // numeric values above are only for the scene bounds.
+            const std::string u0 = domainStr(pm, "Umin", i), u1 = domainStr(pm, "Umax", i);
+            if (!u0.empty() && !u1.empty()) { s.uMin = u0; s.uMax = u1; }
+            const std::string v0 = domainStr(pm, "Vmin", i), v1 = domainStr(pm, "Vmax", i);
+            if (!v0.empty() && !v1.empty()) { s.vMin = v0; s.vMax = v1; }
             // Scene glass + the component's script material (shared).
             rtscene::decorateSurface(s, int(i), out.opts);
             out.surfaces.push_back(s);
@@ -239,7 +289,9 @@ static bool loadScriptJson(const json& J, ScriptScene& out, std::string& err)
                 else if (p == "h") { out.texHsv = true; idx = 0; }
                 else if (p == "s") { out.texHsv = true; idx = 1; }
                 else if (p == "v") { out.texHsv = true; idx = 2; }
-                if (idx >= 0) { ch[idx] = body; have[idx] = true; }
+                // Mesher-style channels (grid-index variables) are not
+            // tracer-eligible — skip them (see usesMesherIndices).
+            if (idx >= 0 && !usesMesherIndices(body)) { ch[idx] = body; have[idx] = true; }
             }
             if (have[0] && have[1] && have[2])
                 out.texChannels = {ch[0], ch[1], ch[2], have[3] ? ch[3] : std::string("1")};

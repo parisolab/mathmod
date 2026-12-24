@@ -32,6 +32,7 @@
 #include "../rtscene/rscene.h"
 #include "../json_parser/nlohmann/json.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <string>
@@ -214,6 +215,47 @@ void ScriptModel::fillFromJson(const nlohmann::json& script)
             if (name.empty() || expr.empty())
                 continue;
             m_functs.push_back({name, expr});
+        }
+    }
+    // ---- sliders: frozen at their default position ------------------------
+    // "Sliders" carries parallel Name/Position arrays (Position = the
+    // slider's initial value — the value the GUI freezes into the tracer;
+    // a frontend without GUI state has no "current" position, so the
+    // default IS the value). The node may live at the entry level (next
+    // to the model) or inside the model node.
+    {
+        const nlohmann::json* sliders = nullptr;
+        if (script.is_object() && script.contains("Sliders"))
+            sliders = &script["Sliders"];
+        else if (node->contains("Sliders"))
+            sliders = &(*node)["Sliders"];
+        if (sliders && sliders->is_object())
+        {
+            const std::vector<nlohmann::json> names = sliders->contains("Name")
+                && (*sliders)["Name"].is_array() ? (*sliders)["Name"].get<std::vector<nlohmann::json>>()
+                : std::vector<nlohmann::json>();
+            const std::vector<nlohmann::json> pos = sliders->contains("Position")
+                && (*sliders)["Position"].is_array() ? (*sliders)["Position"].get<std::vector<nlohmann::json>>()
+                : std::vector<nlohmann::json>();
+            const size_t n = std::min(names.size(), pos.size());
+            for (size_t i = 0; i < n; ++i)
+            {
+                std::string nm;
+                if (names[i].is_string()) nm = names[i].get<std::string>();
+                else if (names[i].is_number()) nm = std::to_string(names[i].get<double>());
+                double v = 0.0;
+                if (pos[i].is_string())
+                {
+                    char* end = nullptr;
+                    v = std::strtod(pos[i].get<std::string>().c_str(), &end);
+                    if (!end || end == pos[i].get<std::string>().c_str()) continue;
+                }
+                else if (pos[i].is_number()) v = pos[i].get<double>();
+                else continue;
+                if (nm.empty() || nm == "pi" || nm == "ThreadId")
+                    continue;
+                m_sliders.push_back({nm, v});
+            }
         }
     }
     // ---- imports: resolved against pariso's InternalFunctions table ------

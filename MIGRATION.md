@@ -248,14 +248,42 @@ the script's constants — proving JSON-mode Const+Funct registration
 through the collection path) render; unknown model → clean error; the
 `--script` path is byte-identical (`e67a2619…`).
 
-**Known native gap surfaced by this test (pre-existing, documented):**
-collection entries may carry a MESHER-style top-level `Texture` (channels
-using `i_indx`/`j_indx` grid indices — the GUI applies those to mesh
-vertex colors, never to the ray tracer). The native's own
-`Texture.Colors` flow tries to register them with the tracer and logs a
-parse error (the render proceeds without them). The native's texture flow
-should skip mesher-style channels the way the GUI's RT path does — a
-follow-up, not a 3c regression.
+**Mesher-texture-channel filter (follow-up, DONE):** collection entries
+may carry a MESHER-style top-level `Texture` (channels using
+`i_indx`/`j_indx`/`max_i`/`max_j` grid indices — the GUI computes those
+per mesh vertex and NEVER feeds them to the ray tracer, whose real-mode
+shading parsers know `x,y,z,u,v,t` + constants + functions only). The
+native's `Texture.Colors` flow now skips such channels
+(`usesMesherIndices()` in main.mm — identifier-token scan, whole-word
+match), mirroring the GUI's RT path: a model whose only texture is
+mesher-style renders with flat shading in both apps. Verified:
+Planar_Enneper renders with no parse error; RT-style channels (e.g.
+Red_Glass_Pyramid) are untouched (byte-identical render).
+
+**Parser-evaluated domains + slider defaults (same follow-up, DONE):**
+the filter test exposed that the native's plain-`strtod` bound parsing
+also failed on expression domains — `"2*pi"` and constant expressions
+like `"3/10+umin/100"` (referencing a SLIDER) silently fell back to the
+`[0,1]` defaults, so every native parametric with a symbolic domain
+traced the wrong region (Planar_Enneper's `cos(v)/u` diverged at u=0 and
+rendered nothing). Fixed in two places:
+- `ScriptModel` JSON mode now parses the entry's `"Sliders"` defaults
+  (parallel `Name`/`Position` arrays — Position IS the frozen value a
+  GUI-less frontend has), so `evalScalar` resolves constant expressions
+  that reference sliders, exactly like the bridge freezing
+  `SliderValues`.
+- the native evaluates every domain (Iso3D `Xmin..Zmax`, Param3D
+  `Umin..Vmax`) through `ScriptModel::evalScalar`, and hands the RAW
+  domain strings to `Surface::uMin..` (the tracer evaluates constant
+  expressions with the registered constants — the same strings the Qt
+  bridge passes).
+Verified: Planar_Enneper renders its surface (was blank); Blobby_Torus
+(2*pi domains) renders; Red_Glass_Pyramid byte-identical. Note:
+collections may contain DUPLICATE model names (the default
+`mathmodcollection.js` has three "Blobby_Torus" entries — two ParIso);
+`findModel` returns the first, like the GUI list, and ParIso entries are
+(not yet) ray-traceable — the "no surfaces" error for such a pick is
+correct behavior.
 
 ## Step 3b — the `ScriptModel` facade — DONE
 
