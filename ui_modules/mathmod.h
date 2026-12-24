@@ -36,6 +36,7 @@
 #include <QImage>
 #include <qthread.h>
 #include <stdlib.h>
+#include "../scriptmodel/collection.h"
 #include "../json_parser/parisodef.h"
 #include "../ui_modules/ParisoMathObject.h"
 #include <QOpenGLFunctions>
@@ -85,6 +86,11 @@ public:
     int xyzactivated, isomesh, uvactivated, uvactivated4D;
     ParisoMathObject RootObjet;
     jcollection collection;
+    // The engine-side collection (migration GUI-convergence): the core
+    // reader (scriptmodel::Collection) owns the loaded file's model list,
+    // names, kinds and MaterialList — the GUI widgets map FROM it instead
+    // of re-deriving the knowledge.
+    scriptmodel::Collection scriptCollection;
     QString labelinfos;
     int FistTimecalibrate = -1;
     double hauteur_fenetre,difMaximum,decalage_xo,decalage_yo,decalage_zo;

@@ -2302,6 +2302,43 @@ static raytracer::MmImage qimageToMm(const QImage& im)
     return out;
 }
 
+// nlohmann -> QJsonObject (recursive). The engine-side collection reads
+// MaterialList entries as plain nlohmann; applyRayTracerMaterial consumes
+// QJsonObject, so the lookup result crosses once, here.
+static QJsonObject qobjFromNlohmann(const nlohmann::json &j);
+
+static QJsonValue qvalueFromNlohmann(const nlohmann::json &j);
+
+static QJsonArray qarrayFromNlohmann(const nlohmann::json &j)
+{
+    QJsonArray a;
+    for (const nlohmann::json &v : j)
+        a.append(qvalueFromNlohmann(v));
+    return a;
+}
+
+static QJsonValue qvalueFromNlohmann(const nlohmann::json &j)
+{
+    if (j.is_object())  return QJsonValue(qobjFromNlohmann(j));
+    if (j.is_array())   return QJsonValue(qarrayFromNlohmann(j));
+    if (j.is_boolean()) return QJsonValue(j.get<bool>());
+    if (j.is_number())  return QJsonValue(double(j.get<double>()));
+    if (j.is_string())  return QJsonValue(QString::fromStdString(j.get<std::string>()));
+    return QJsonValue();
+}
+
+static QJsonObject qobjFromNlohmann(const nlohmann::json &j)
+{
+    QJsonObject o;
+    if (j.is_object())
+    {
+        for (auto it = j.begin(); it != j.end(); ++it)
+            o.insert(QString::fromStdString(it.key()),
+                     qvalueFromNlohmann(it.value()));
+    }
+    return o;
+}
+
 static void applyRayTracerMaterial(raytracer::RayTracer& rt, const QJsonObject& mat)
 {
     if (mat.isEmpty())
@@ -2515,14 +2552,14 @@ void MathMod::rayTraceCurrentModel(const QJsonObject* jsonOverride)
         const QJsonValue mv = modelJson["RayTrace"].toObject()["Material"];
         if (mv.isString())
         {
-            const QString want = mv.toString().trimmed().toLower();
-            for (int i = 0; i < collection.JMaterials.size(); ++i)
-            {
-                const QJsonObject m = collection.JMaterials[i]
-                                          .toObject()["Material"].toObject();
-                if (m["Name"].toString().trimmed().toLower() == want)
-                { mat = m; break; }
-            }
+            // The core lookup (scriptmodel::Collection::findMaterial — the
+            // same semantics the native viewer uses): trimmed,
+            // case-insensitive name against the loaded collection's
+            // MaterialList.
+            const nlohmann::json &m = scriptCollection.findMaterial(
+                mv.toString().trimmed().toStdString());
+            if (m.is_object())
+                mat = qobjFromNlohmann(m);
         }
         else if (mv.isObject())
             mat = mv.toObject();

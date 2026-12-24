@@ -18,6 +18,7 @@
  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA            *
  ***************************************************************************/
 #include "drawingoptions.h"
+#include "../scriptmodel/collection.h"
 #include "pariso/commun.h"
 #include "appi18n.h"
 #include <qmessagebox.h>
@@ -2840,7 +2841,10 @@ void DrawingOptions::LoadNewFileModels(bool upd)
     if (upd)
         ClearCollectionState();
     MathmodRef->RootObjet.ReadJsonFile(mathmodcollection, JSONMathModels);
-    PopulateCollectionFromJson(JSONMathModels);
+    // Core load may fail for non-collection files (single-model scripts):
+    // the lists then stay as the old code left them (no MathModels array).
+    MathmodRef->scriptCollection.loadFromFile(mathmodcollection.toStdString());
+    PopulateCollection(MathmodRef->scriptCollection);
     AddListModels(upd);
 }
 
@@ -2854,98 +2858,86 @@ void DrawingOptions::ClearCollectionState()
     MathmodRef->collection.JPar.clear();
     MathmodRef->collection.JIso.clear();
     MathmodRef->collection.JParIso.clear();
+    MathmodRef->scriptCollection = scriptmodel::Collection();
 }
 
-void DrawingOptions::PopulateCollectionFromJson(QJsonObject &models)
+// GUI-convergence: populate the widget-side lists (JIso/JPar/JParIso and
+// the model combo) FROM the engine-side scriptmodel::Collection — the core
+// reader that owns the file's entry set, kinds and names. The GUI no longer
+// re-derives WHICH entries exist or what they are called; it maps core
+// entries onto its view-model structs (jiso/jpar/jpariso feed the property
+// panels) in file order, exactly as before.
+static QString modelNameOf(const nlohmann::json &node)
 {
-    QJsonArray array = models["MathModels"].toArray();
-    QStringList lst;
-    QString a;
-    QJsonObject jsobj;
-    for (int i = 0; i < array.size(); i++)
+    if (node.is_object() && node.contains("Name") && node["Name"].is_array()
+        && node["Name"].size() > 0)
     {
-        if ((array[i].toObject())["Iso3D"].isObject())
+        const nlohmann::json &v = node["Name"][0];
+        if (v.is_string()) return QString::fromStdString(v.get<std::string>());
+        if (v.is_number()) return QString::number(v.get<double>());
+    }
+    return QString();
+}
+
+void DrawingOptions::PopulateCollection(const scriptmodel::Collection &core)
+{
+    QStringList lst;
+    for (const scriptmodel::CollectionEntry &entry : core.models)
+    {
+        const nlohmann::json &script = entry.script;
+        if (entry.isPariso)
         {
-            jiso newjiso;
-            jsobj = (array[i].toObject())["Iso3D"].toObject();
-            newjiso.read(mmToJson(jsobj));
-            MathmodRef->collection.JIso.append(newjiso);
-            a = (jsobj)["Name"].toArray()[0].toString();
-            lst.append(a);
-        }
-        else if ((array[i].toObject())["Param3D"].isObject())
-        {
-            jpar newjpar;
-            jsobj = ((array[i].toObject())["Param3D"].toObject());
-            newjpar.read(mmToJson(jsobj));
-            MathmodRef->collection.JPar.append(newjpar);
-            a = (jsobj)["Name"].toArray()[0].toString();
-            lst.append(a);
-        }
-        else if ((array[i].toObject())["Param4D"].isObject())
-        {
-            jpar newjpar;
-            jsobj = ((array[i].toObject())["Param4D"].toObject());
-            newjpar.read(mmToJson(jsobj));
-            MathmodRef->collection.JPar.append(newjpar);
-            a = (jsobj)["Name"].toArray()[0].toString();
-            lst.append(a);
-        }
-        else if ((array[i].toObject())["Param3D_C"].isObject())
-        {
-            jpar newjpar;
-            jsobj = ((array[i].toObject())["Param3D_C"].toObject());
-            newjpar.read(mmToJson(jsobj));
-            MathmodRef->collection.JPar.append(newjpar);
-            a = (jsobj)["Name"].toArray()[0].toString();
-            lst.append(a);
-        }
-        else if ((array[i].toObject())["Param4D_C"].isObject())
-        {
-            jpar newjpar;
-            jsobj = ((array[i].toObject())["Param4D_C"].toObject());
-            newjpar.read(mmToJson(jsobj));
-            MathmodRef->collection.JPar.append(newjpar);
-            a = (jsobj)["Name"].toArray()[0].toString();
-            lst.append(a);
-        }
-        else if ((array[i].toObject())["ParIso"].isArray())
-        {
+            // The GUI's part set: Param3D / Param3D_C / Param4D_C / Iso3D
+            // (no Param4D), the entry-level "Name" titles the list.
             jpariso newjpariso;
-            jpar newjpar;
-            jiso newjiso;
-            QJsonArray jsarray = ((array[i].toObject())["ParIso"].toArray());
-            for(int i=0; i<jsarray.size(); i++)
+            for (const nlohmann::json &part : script["ParIso"])
             {
-                if ((jsarray[i].toObject())["Param3D"].isObject())
+                if (!part.is_object())
+                    continue;
+                if (part.contains("Param3D") && part["Param3D"].is_object())
                 {
-                   jsobj =  (jsarray[i].toObject())["Param3D"].toObject();
-                   newjpar.read(mmToJson(jsobj));
-                   newjpariso.JPar = newjpar;
+                    jpar j; j.read(part["Param3D"]); newjpariso.JPar = j;
                 }
-                else if ((jsarray[i].toObject())["Param3D_C"].isObject())
+                else if (part.contains("Param3D_C") && part["Param3D_C"].is_object())
                 {
-                   jsobj =  (jsarray[i].toObject())["Param3D_C"].toObject();
-                   newjpar.read(mmToJson(jsobj));
-                   newjpariso.JPar = newjpar;
+                    jpar j; j.read(part["Param3D_C"]); newjpariso.JPar = j;
                 }
-                else if ((jsarray[i].toObject())["Param4D_C"].isObject())
+                else if (part.contains("Param4D_C") && part["Param4D_C"].is_object())
                 {
-                   jsobj =  (jsarray[i].toObject())["Param4D_C"].toObject();
-                   newjpar.read(mmToJson(jsobj));
-                   newjpariso.JPar = newjpar;
+                    jpar j; j.read(part["Param4D_C"]); newjpariso.JPar = j;
                 }
-                else if ((jsarray[i].toObject())["Iso3D"].isObject())
+                else if (part.contains("Iso3D") && part["Iso3D"].is_object())
                 {
-                   jsobj =  (jsarray[i].toObject())["Iso3D"].toObject();
-                   newjiso.read(mmToJson(jsobj));
-                   newjpariso.JIso = newjiso;
+                    jiso j; j.read(part["Iso3D"]); newjpariso.JIso = j;
                 }
             }
-            newjpariso.Name = (array[i].toObject())["Name"].toString().toStdString();
-            a = QString::fromStdString(newjpariso.Name);
+            newjpariso.Name = entry.name;
+            lst.append(QString::fromStdString(newjpariso.Name));
             MathmodRef->collection.JParIso.append(newjpariso);
-            lst.append(a);
+        }
+        else if (entry.isIso)
+        {
+            jiso newjiso;
+            newjiso.read(script["Iso3D"]);
+            MathmodRef->collection.JIso.append(newjiso);
+            lst.append(modelNameOf(script["Iso3D"]));
+        }
+        else if (entry.isParametric)
+        {
+            // The GUI's key order: Param3D, Param4D, Param3D_C, Param4D_C.
+            static const char *keys[] = {"Param3D", "Param4D",
+                                         "Param3D_C", "Param4D_C"};
+            for (const char *key : keys)
+            {
+                if (script.contains(key) && script[key].is_object())
+                {
+                    jpar newjpar;
+                    newjpar.read(script[key]);
+                    MathmodRef->collection.JPar.append(newjpar);
+                    lst.append(modelNameOf(script[key]));
+                    break;
+                }
+            }
         }
     }
     lst.insert(0, "Examples (" + QString::number(lst.count()) + ")");
@@ -2960,7 +2952,10 @@ bool DrawingOptions::LoadCollectionFileDirect(const QString &path)
         return false;
     ClearCollectionState();
     MathmodRef->RootObjet.ReadJsonFile(path, JSONMathModels);
-    PopulateCollectionFromJson(JSONMathModels);
+    // The engine-side reader owns the entry set/kinds/names (GUI-convergence).
+    if (!MathmodRef->scriptCollection.loadFromFile(path.toStdString()))
+        return false;
+    PopulateCollection(MathmodRef->scriptCollection);
     AddListModels(true);
     return true;
 }

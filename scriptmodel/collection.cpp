@@ -80,15 +80,21 @@ bool Collection::loadFromJson(const nlohmann::json& root)
         if (ce.isIso)                       ce.name = firstName(entry["Iso3D"]);
         else if (ce.isPariso)
         {
-            for (const nlohmann::json& part : entry["ParIso"])
-                if (part.is_object())
+            // The GUI lists ParIso entries under the ENTRY-level "Name";
+            // sub-part names are only the fallback.
+            ce.name = firstName(entry);
+            if (ce.name.empty())
+                for (const nlohmann::json& part : entry["ParIso"])
                 {
+                    if (!part.is_object())
+                        continue;
                     ce.name = firstName(part.contains("Param3D") ? part["Param3D"]
                               : part.contains("Param3D_C") ? part["Param3D_C"]
                               : part.contains("Param4D_C") ? part["Param4D_C"]
                               : part.contains("Iso3D") ? part["Iso3D"]
                               : part);
-                    if (!ce.name.empty()) break;
+                    if (!ce.name.empty())
+                        break;
                 }
         }
         else if (entry.contains("Param3D")   && entry["Param3D"].is_object())

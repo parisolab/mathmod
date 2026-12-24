@@ -222,6 +222,37 @@ bounded `batchScanImplicit` sphere-trace path: clean image, and ~38x faster
 Also added `--dump-scene` to print the parsed scene (camera, bounds, glass,
 lights) for parity debugging.
 
+## GUI convergence (first slice) — the GUI loads through the core — DONE
+
+The GUI's collection load no longer re-derives the file's structure:
+`Mathmod` now owns a `scriptmodel::Collection scriptCollection` (the
+engine-side reader), and BOTH load paths (`LoadCollectionFileDirect` and
+`LoadNewFileModels`) parse through it. `PopulateCollectionFromJson`
+(QJsonObject re-walk + `mmToJson` round-trips) is REPLACED by
+`PopulateCollection(const scriptmodel::Collection&)`: it maps the core's
+typed entries (`isIso`/`isParametric`/`isPariso`, names, kinds) onto the
+widget view-model structs (`jiso`/`jpar`/`jpariso`) in file order —
+the "which entries exist / what are they called" knowledge now lives in
+exactly one place. The RT material-name lookup
+(`"RayTrace"."Material": "name"`) goes through
+`scriptCollection.findMaterial(...)` — the SAME semantics the native
+viewer uses — with a small recursive `qobjFromNlohmann` bridge for
+`applyRayTracerMaterial`. `ClearCollectionState` resets the core
+collection too. `Collection`'s ParIso naming now prefers the entry-level
+`"Name"` (the GUI list's convention), sub-part names as fallback.
+
+Still Qt-side (deliberately, for now): `ReadJsonFile`/`JSONMathModels`
+(the save/tree flows and `LoadCollectionModels`' texture/pigment/material
+widget lists), and the index-based material dropdown (GUI state). The
+file is parsed once by Qt and once by the core during the transition;
+collapsing that is a save-flow refactor.
+
+**Verified:** real `mathmodcollection.js` loads through the converged
+path headlessly (421 models; `select_model` + mesh `run` fine);
+Tetrahedral and Red_Glass_Pyramid RT renders byte-identical
+(`8174a2bb…` / `9d1d34c2…`); native RGP byte-identical; both builds
+clean.
+
 ## Step 3c — the engine-side collection reader — DONE
 
 `scriptmodel/collection.{h,cpp}` reads a MathMod collection file (the

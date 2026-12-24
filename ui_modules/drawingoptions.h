@@ -72,6 +72,7 @@ struct SliderStruct
     QGroupBox *SliderGroupeBox;
 };
 
+namespace scriptmodel { class Collection; }
 class DrawingOptions : public QMainWindow
 {
     Q_OBJECT
@@ -279,7 +280,9 @@ public slots:
      * @brief Fill MathmodRef->collection and the model combo box from a
      * parsed collection JSON (the "MathModels" array).
      */
-    void PopulateCollectionFromJson(QJsonObject &models);
+        // GUI-convergence: the model list is populated FROM the engine-side
+    // scriptmodel::Collection (the core reader that owns the file).
+    void PopulateCollection(const scriptmodel::Collection &core);
     void on_actionLoad_json_script_triggered();
     void on_red_ParIso_valueChanged(int);
     void on_green_ParIso_valueChanged(int);
