@@ -80,9 +80,13 @@ bool Collection::loadFromJson(const nlohmann::json& root)
         if (ce.isIso)                       ce.name = firstName(entry["Iso3D"]);
         else if (ce.isPariso)
         {
-            // The GUI lists ParIso entries under the ENTRY-level "Name";
-            // sub-part names are only the fallback.
-            ce.name = firstName(entry);
+            // The GUI lists ParIso entries under the ENTRY-level "Name" —
+            // a STRING here (the GUI form; model nodes use arrays), with
+            // sub-part names only as fallback.
+            if (entry.contains("Name") && entry["Name"].is_string())
+                ce.name = entry["Name"].get<std::string>();
+            else
+                ce.name = firstName(entry);
             if (ce.name.empty())
                 for (const nlohmann::json& part : entry["ParIso"])
                 {

@@ -565,6 +565,23 @@ ErrorMessage  ParMasterThread::parse_expression()
     if(functnotnull)
     {
         FunctSize = HowManyVariables(Funct, 2);
+        // The allocation done by InitMasterParsers() (via
+        // AllocateParsersForMasterThread) sized Fct/Fct_C and the
+        // UsedFunct tables with the PREVIOUS parse's FunctSize — zero on
+        // a fresh master thread. Writing Fct[i] / UsedFunct2[i*FunctSize+j]
+        // beyond that corrupted the heap (bad_alloc / SIGSEGV on
+        // function-heavy models, e.g. Trefoil_Knot_Sweep; the Qt viewer
+        // only survived by heap slack). Nothing links to these arrays yet
+        // (the channel parsers link further down), so resize them here,
+        // at the CURRENT FunctSize.
+        delete[] Fct;
+        Fct = new MPParser[FunctSize];
+        delete[] Fct_C;
+        Fct_C = new MPParserC[FunctSize];
+        delete[] UsedFunct;
+        UsedFunct = new bool[4*uint(componentsNumber)*FunctSize];
+        delete[] UsedFunct2;
+        UsedFunct2 = new bool[FunctSize*FunctSize];
         if(!param3d_C && !param4d_C)
         {
             for(uint i=0; i<FunctSize; i++)

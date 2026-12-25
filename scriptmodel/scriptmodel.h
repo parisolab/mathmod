@@ -58,6 +58,8 @@
 class Iso3D;
 class Par3D;
 class MasterThread;
+class IsoMasterThread;
+class ParMasterThread;
 
 namespace scriptmodel {
 
@@ -75,6 +77,7 @@ public:
     bool valid() const { return m_valid; }
     const std::string& error() const { return m_error; }
     bool isIso() const { return m_isIso; }
+    bool isPariso() const { return m_isPariso; }
     bool isComplex() const { return m_isComplex; }
     // The parser variable list for this model kind: "x,y,z,t" (implicit)
     // or "u,v,t" / "u,v,t,Z" (parametric, complex).
@@ -110,6 +113,24 @@ public:
     // modified when samples land.
     bool sampleParametricBounds(rtscene::Bounds& out, std::string& error,
                                 int NS = 48) const;
+
+    // Fill an implicit MESHER's master-thread input strings from the
+    // script's Iso3D node — the setup the GUI's field loader performs
+    // (arrays ';'-joined with whitespace stripped, componentsNumber =
+    // the Fxyz count, Const/Funct flagged when present). The caller then
+    // runs IsoMasterThread::ParserIso() + the mesher. Iso3D models only
+    // (parametric mesher inputs are a follow-up).
+    bool fillIsoMesherInputs(IsoMasterThread& mt, std::string& error) const;
+
+    // The parametric twin: fills a ParMasterThread's inputs from the
+    // script's Param3D/Param3D_C/Param4D/Param4D_C node (Fx/Fy/Fz [+Fw],
+    // Umin..Vmax, Const/Funct, the 4D/complex flags). The caller then
+    // runs parse_expression() + the mesher.
+    bool fillParMesherInputs(ParMasterThread& mt, std::string& error) const;
+
+    // Freeze the model's sliders into a mesher master thread (the GUI
+    // freezes them at their default Position the same way).
+    void fillMesherSliders(MasterThread& mt) const;
 
     // ---- scene assembly (master-thread mode) ------------------------------
     // The old mathmodbridge::buildScene: surfaces (from the pariso master

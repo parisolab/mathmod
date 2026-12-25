@@ -222,6 +222,80 @@ bounded `batchScanImplicit` sphere-trace path: clean image, and ~38x faster
 Also added `--dump-scene` to print the parsed scene (camera, bounds, glass,
 lights) for parity debugging.
 
+## Step 4 (first slice) — the native implicit MESHER — DONE
+
+`mm_native --mesh [out.obj] [--grid N]` meshes Iso3D models through the
+SAME pariso mesher the Qt viewer uses — headlessly, no Qt:
+
+- `ScriptModel::fillIsoMesherInputs(IsoMasterThread&, error)` fills the
+  mesher's master-thread inputs from the script's Iso3D node — exactly
+  what the GUI's field loader does (arrays `';'`-joined with whitespace
+  stripped per `ObjArrayToString`, `componentsNumber` = Fxyz count,
+  `Const`/`Funct` flagged when present, domains only when present).
+- The viewer then runs `ParserIso()` (constants, functions, imports,
+  domain evaluation — all of pariso's own machinery), `ThreadParsersCopy`
+  and `run()` (field + isosurface extraction) and writes an OBJ:
+  positions/normals from the GL viewer's 10-float vertex layout
+  (`r,g,b,a | nx,ny,nz | x,y,z` — established empirically; v0 of the
+  Tetrahedral satisfies its implicit equation to 0.02).
+- Native build grows `pariso/parisoobject.cpp` +
+  `pariso/isosurface/Iso3D.cpp` (pariso is fully Qt-free — `MmThread`
+  replaced the QThread inheritance long ago).
+
+Verified: Tetrahedral 57,480 verts / 344,832 tris (point-cloud preview
+shows the exact three-lobed surface the RT renders); Red_Glass_Pyramid
+meshes (38 MB OBJ); const-only, funct-only and const+funct scripts mesh
+(the `bump` function measurably adds triangulation: 53,832 vs 37,320
+verts); RT render byte-identical; Qt app builds clean. NOTE: scripts
+with the invalid `Funct` name syntax (`"bump(x,y,z)=..."` instead of
+`"bump=..."`) fail at the mesher parse — pariso, the GUI and the native
+all register the name verbatim, so this is parity, not a regression.
+
+**Parametric mesher inputs — DONE:** `ScriptModel::fillParMesherInputs`
+fills a `ParMasterThread` from the Param3D/Param3D_C/Param4D/Param4D_C
+node (Fx/Fy/Fz [+Fw], Umin..Vmax, Const/Funct, the kind flags — ASSIGNED,
+because the `Par3D` constructor leaves `param4D` at -1, a truthy value
+that would send the parsers down the 4D path). The mesher's sliders are
+frozen from the script's `Sliders` defaults (`fillMesherSliders`) —
+domain expressions like `"3/10+umin/100"` reference them and the parsers
+reject unknown names.
+
+**TWO LATENT PARISO BUGS FOUND AND FIXED (they affect the Qt app too):**
+1. *Stale function-parser sizing* — `parse_expression()` / `ParserIso()`
+   allocate `Fct`/`Fct_C` and the `UsedFunct`/`UsedFunct2` tables inside
+   `InitMasterParsers()`/`initparser()` using the PREVIOUS parse's
+   `FunctSize` (zero on a fresh master thread), then compute the CURRENT
+   `FunctSize` and write `Fct[i]` beyond the allocation — heap corruption.
+   On a fresh process this is deterministic SIGSEGV/bad_alloc for
+   function-heavy models (Trefoil_Knot_Sweep: 33 functions, 3/3 crashes;
+   Planar_Enneper: 3 functions, ~1-in-5 — heap slack usually hid it,
+   which is why the shipped GUI "worked"). Both parse entries now resize
+   the function-dependent arrays at the current `FunctSize` before first
+   use (nothing links to them yet at that point).
+2. *Misread mesher output layout* (native-side, but the trap is in
+   pariso's naming): in `ObjectProperties`, `VertxNumber` is the TRUE
+   vertex count, `PolyNumber` is the START OFFSET of the isosurface
+   polygons inside the flat index list, `NbPolygnNbVertexPtMin` is the
+   POLYGON count and `PolyIndices_localPtMin[p]` the polygon sizes — the
+   GUI's `FramesSave` is the reference. The native OBJ writer now emits
+   exactly that: implicit faces as n-gons from the offset+sizes,
+   parametric faces as the u-major GRID QUADS (the polygon list is not
+   the surface for parametrics; single-component grids — multi-component
+   parametrics are a follow-up).
+
+**Verified:** Trefoil 3/3 stable (was 3/3 crashing), Planar_Enneper 5/5
+(was ~1-in-5 crashing), Blobby/Tetrahedral/cf_test mesh with correct
+V≈F polygon counts; Trefoil OBJ faces validated (99x99 quads, indices in
+range); the Qt app (which shares these pariso files) meshes the
+function-heavy models deterministically now and its RT renders stay
+byte-identical (`8174a2bb…` / `9d1d34c2…`).
+
+Known follow-ups (step 4 remainder): script `Grid` values (native uses
+`--grid`, default 150), multi-component parametric face grids, per-vertex
+COLORS in the OBJ (the layout carries them; the texture programs are the
+GUI's), CND conditions, and an on-screen mesh viewport (the OBJ is the
+deliverable for now).
+
 ## GUI convergence (first slice) — the GUI loads through the core — DONE
 
 The GUI's collection load no longer re-derives the file's structure:
@@ -257,15 +331,34 @@ bridge (the bridge moved out of mathmod.cpp into the shared module).
 `LoadNewFileModels` resets the core before loading so a non-collection
 file lists nothing, exactly as the old QJsonObject walk did.
 
-Still Qt-side (deliberately, for now): `ReadJsonFile`/`JSONMathModels`
-(the save/tree flows) and the index-based material dropdown (GUI state).
-The file is parsed once by Qt and once by the core during the transition;
-collapsing that is a save-flow refactor.
+**Third slice — the Qt collection parse is GONE.** There is no save
+flow in the GUI (the collection is read-only), so `JSONMathModels` had
+no legitimate second consumer: `JSON_choice_activated` (the model-
+selection handler — the deep QJsonObject-driven field-load pipeline) now
+iterates the CORE's entries and converts ONE matched entry via
+`collectionview::qobjFromNlohmann` for the field loaders below (branch
+conditions keep their exact evaluation order, preserving the
+`param3d_C`/`param4D`/... flag side effects). With that, the
+`JSONMathModels` member, both `ReadJsonFile` collection loads and
+`LoadCollectionModels`' `Jcollection` output are deleted — the
+collection file is now parsed EXACTLY ONCE, by the engine-side reader
+(`Collection::loadFromString` for the resource load).
 
-**Verified (second slice):** startup + file-load paths headless (421-model
-default and 2-model test collection: select + mesh run fine);
-Tetrahedral/Red_Glass_Pyramid RT renders byte-identical
-(`8174a2bb…` / `9d1d34c2…`); builds clean.
+A regression this surfaced (and fixed): `Collection`'s ParIso naming
+only handled ARRAY-form `Name`; ParIso entries carry a STRING
+entry-level `"Name"` (e.g. `"Pariso_01"` — the GUI list's title), so
+titles had fallen back to sub-part names. Both forms are handled now.
+
+Still Qt-side (deliberately): the index-based material dropdown (GUI
+state) and the property-panel field loaders themselves (they consume the
+converted entry — converting THEM to nlohmann is the remaining deep
+refactor, if ever worth it).
+
+**Verified (third slice):** all three model-kind branches headless —
+Iso (`Tetrahedral`), Parametric (`Planar_Enneper`), ParIso
+(`Pariso_01`) — select + mesh fine; `Blobby_Torus` now unambiguously
+selects the Param3D entry; Tetrahedral/Red_Glass_Pyramid RT renders
+byte-identical (`8174a2bb…` / `9d1d34c2…`); builds clean.
 
 **Verified:** real `mathmodcollection.js` loads through the converged
 path headlessly (421 models; `select_model` + mesh `run` fine);

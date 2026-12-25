@@ -365,6 +365,128 @@ double ScriptModel::evalScalar(const std::string& expr, bool& ok) const
 }
 
 //============================================================================
+// Mesher inputs (pariso master-thread setup)
+//============================================================================
+
+// The mesher needs the model's SLIDERS frozen at their default position
+// (the GUI freezes them the same way): domain expressions like
+// "3/10+umin/100" reference them, and the parsers reject unknown names.
+void ScriptModel::fillMesherSliders(MasterThread& mt) const
+{
+    for (const Constant& sl : m_sliders)
+    {
+        mt.SliderNames.push_back(sl.name);
+        mt.SliderValues.push_back(sl.value);
+    }
+    mt.Nb_Sliders = uint(mt.SliderNames.size());
+}
+
+// The GUI's ObjArrayToString: ';'-joined, whitespace/newlines/tabs
+// stripped, no trailing separator.
+static std::string joinedArray(const nlohmann::json& node, const char* key)
+{
+    std::string out;
+    const nlohmann::json& arr = jarr(node, key);
+    for (size_t i = 0; i < arr.size(); ++i)
+    {
+        std::string s;
+        if (arr[i].is_string()) s = arr[i].get<std::string>();
+        else if (arr[i].is_number()) s = std::to_string(arr[i].get<double>());
+        for (char c : s)
+            if (c != '\n' && c != '\t' && c != ' ') out += c;
+        if (i + 1 < arr.size()) out += ";";
+    }
+    return out;
+}
+
+bool ScriptModel::fillIsoMesherInputs(IsoMasterThread& mt,
+                                      std::string& error) const
+{
+    if (!m_valid) { error = m_error; return false; }
+    if (!m_isIso)
+    { error = "mesher inputs: only Iso3D models are supported (yet)";
+      return false; }
+    const nlohmann::json& iso = jobj(m_script, "Iso3D");
+
+    const std::string fx = joinedArray(iso, "Fxyz");
+    if (fx.empty())
+    { error = "mesher inputs: the model has no Fxyz"; return false; }
+    mt.ImplicitFunction = fx;
+    mt.componentsNumber = uint(jarr(iso, "Fxyz").size());
+
+    // Domains: only override the mesher defaults when the script has them.
+    const std::string xs = joinedArray(iso, "Xmax"), xi = joinedArray(iso, "Xmin");
+    const std::string ys = joinedArray(iso, "Ymax"), yi = joinedArray(iso, "Ymin");
+    const std::string zs = joinedArray(iso, "Zmax"), zi = joinedArray(iso, "Zmin");
+    if (!xs.empty()) mt.XlimitSup = xs;
+    if (!xi.empty()) mt.XlimitInf = xi;
+    if (!ys.empty()) mt.YlimitSup = ys;
+    if (!yi.empty()) mt.YlimitInf = yi;
+    if (!zs.empty()) mt.ZlimitSup = zs;
+    if (!zi.empty()) mt.ZlimitInf = zi;
+
+    const std::string cst = joinedArray(iso, "Const");
+    if (!cst.empty()) { mt.Const = cst; mt.constnotnull = true; }
+    const std::string fn = joinedArray(iso, "Funct");
+    if (!fn.empty()) { mt.Funct = fn; mt.functnotnull = true; }
+    fillMesherSliders(mt);
+    return true;
+}
+
+bool ScriptModel::fillParMesherInputs(ParMasterThread& mt,
+                                      std::string& error) const
+{
+    if (!m_valid) { error = m_error; return false; }
+    // The parametric model node (4D/complex variants included).
+    static const nlohmann::json kEmptyNode = nlohmann::json::object();
+    const nlohmann::json* node = &kEmptyNode;
+    std::string key;
+    for (const char* k : {"Param3D", "Param3D_C", "Param4D", "Param4D_C"})
+        if (m_script.is_object() && m_script.contains(k)
+            && m_script[k].is_object())
+        { node = &m_script[k]; key = k; break; }
+    if (node == &kEmptyNode)
+    { error = "mesher inputs: the model has no Param3D/Param4D node";
+      return false; }
+
+    const std::string fx = joinedArray(*node, "Fx");
+    if (fx.empty())
+    { error = "mesher inputs: the model has no Fx"; return false; }
+    mt.expression_X = fx;
+    mt.componentsNumber = uint(jarr(*node, "Fx").size());
+    mt.expression_Y = joinedArray(*node, "Fy");
+    mt.expression_YSize = int(jarr(*node, "Fy").size());
+    mt.expression_Z = joinedArray(*node, "Fz");
+    mt.expression_ZSize = int(jarr(*node, "Fz").size());
+    // 4D W (optional).
+    const std::string fw = joinedArray(*node, "Fw");
+    if (!fw.empty()) mt.expression_W = fw;
+
+    // Domains (only override the mesher defaults when present).
+    const std::string u0 = joinedArray(*node, "Umin"), u1 = joinedArray(*node, "Umax");
+    const std::string v0 = joinedArray(*node, "Vmin"), v1 = joinedArray(*node, "Vmax");
+    if (!u0.empty()) mt.inf_u = u0;
+    if (!u1.empty()) mt.sup_u = u1;
+    if (!v0.empty()) mt.inf_v = v0;
+    if (!v1.empty()) mt.sup_v = v1;
+
+    // Kind flags — ASSIGNED (not only set-true): the Par3D constructor
+    // leaves param4D at -1 (truthy!), which would send the parsers down
+    // the 4D/W path with an empty expression_W. The GUI resets all three
+    // before loading; mirror that.
+    mt.param3d_C = (key == "Param3D_C");
+    mt.param4d_C = (key == "Param4D_C");
+    mt.param4D   = (key == "Param4D");
+
+    const std::string cst = joinedArray(*node, "Const");
+    if (!cst.empty()) { mt.Const = cst; mt.constnotnull = true; }
+    const std::string fn = joinedArray(*node, "Funct");
+    if (!fn.empty()) { mt.Funct = fn; mt.functnotnull = true; }
+    fillMesherSliders(mt);
+    return true;
+}
+
+//============================================================================
 // Parametric bounds sampling (frontends without mesh bounds)
 //============================================================================
 

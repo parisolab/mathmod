@@ -50,7 +50,7 @@ public:
     QString docabsolutepath = "";
     QString version = "13.0";
     qreal scripteditorfontsize=14;
-    QJsonObject JConfig, Collection, InitParameters;
+    QJsonObject JConfig, InitParameters;
     QPalette mypalette, mypalette2, darkpalette;
     int Specular[4]={50,50,50,100};
     int Ambient[4]={50,50,50,100};
@@ -65,9 +65,9 @@ public slots:
     void maxisogri_valueChanged(int);
     void maxpargri_valueChanged(int);
     void LoadConfig(int argc, char *argv[]);
-    // GUI-convergence: also fills the engine-side scriptmodel::Collection
-    // (the core reader's copy of the same file).
-    ListeModelTexture LoadCollectionModels(QJsonObject &, jcollection &,
+    // GUI-convergence: reads the collection ONCE, through the engine-side
+    // scriptmodel::Collection (the old Qt QJsonDocument parse is gone).
+    ListeModelTexture LoadCollectionModels(jcollection &,
                                            scriptmodel::Collection &core);
     bool isFloat(std::string);
 };

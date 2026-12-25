@@ -127,38 +127,18 @@ void Parametersoptions::maxpargri_valueChanged(int value)
 }
 
 ListeModelTexture
-Parametersoptions::LoadCollectionModels(QJsonObject &Jcollection,
-                                        jcollection &pariso,
+Parametersoptions::LoadCollectionModels(jcollection &pariso,
                                         scriptmodel::Collection &core)
 {
-    // The Qt copy (save/tree flows consume JSONMathModels) — file choice:
-    // the user's configured collection, else the built-in resource.
+    // GUI-convergence: the collection is read ONCE, by the engine-side
+    // reader (the old Qt QJsonDocument parse had no remaining consumer).
+    // File choice: the user's configured collection, else the built-in
+    // resource.
     QString chosen;
-    if(JsCollectionFile !="")
-    {
-        QFile fconllect(JsCollectionFile);
-        if (fconllect.exists())
-        {
-            ReadJsonFile(JsCollectionFile, Collection);
-            chosen = JsCollectionFile;
-        }
-        else
-        {
-            ReadJsonFile(":/mathmodcollection.js", Collection);
-            chosen = ":/mathmodcollection.js";
-        }
-    }
+    if (JsCollectionFile != "" && QFile::exists(JsCollectionFile))
+        chosen = JsCollectionFile;
     else
-    {
-        ReadJsonFile(":/mathmodcollection.js", Collection);
         chosen = ":/mathmodcollection.js";
-    }
-
-    Jcollection = Collection;
-
-    // GUI-convergence: the SAME file through the engine-side reader — the
-    // core owns the entry set/kinds/names and the aux lists; the widget
-    // structs below are mapped FROM it (collectionview::populateModels).
     {
         QFile f(chosen);
         if (f.open(QIODevice::ReadOnly))

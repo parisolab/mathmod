@@ -2494,7 +2494,6 @@ void DrawingOptions::BuildAllVect()
 
 int DrawingOptions::JSON_choice_activated(const QString &arg1)
 {
-    QJsonArray array = JSONMathModels["MathModels"].toArray();
     QJsonObject QObj, QObj1;
     QJsonObject QTextureObj, QPigmentObj;
     bool loadtext, loadpigm;
@@ -2506,14 +2505,21 @@ int DrawingOptions::JSON_choice_activated(const QString &arg1)
             MathmodRef->ParObjet->param4D=
             MathmodRef->ParObjet->masterthread->param4D=
             MathmodRef->ParObjet->masterthread->param4d_C=false;
-    for (int i = 0; i < array.size(); i++)
+    // GUI-convergence: the entries come from the ENGINE-side collection
+    // (same file order, same first-match semantics as the old QJson walk).
+    // Each entry is converted once for the QJsonObject-driven field loaders
+    // below; the branch conditions keep their exact evaluation order, so
+    // the param3d_C/param4D/... flag side effects are preserved.
+    for (const scriptmodel::CollectionEntry &entry :
+             MathmodRef->scriptCollection.models)
     {
-        if ((QObj1 = array[i].toObject())["ParIso"].isArray() &&
+        QObj1 = collectionview::qobjFromNlohmann(entry.script);
+        if (QObj1["ParIso"].isArray() &&
                 (QObj1)["Name"].toString() == arg1)
         {
-            if (!VerifiedJsonModel(mmToJson((array[i].toObject()))))
+            if (!VerifiedJsonModel(entry.script))
                 return (0);
-            ShowSliders(array[i].toObject());
+            ShowSliders(QObj1);
             QJsonArray listeObj = QObj1["ParIso"].toArray();
             QJsonArray listeIsoObj;
             QJsonArray listeParObj;
@@ -2581,14 +2587,14 @@ int DrawingOptions::JSON_choice_activated(const QString &arg1)
             MathmodRef->LocalScene.componentsinfos.ParisoNbComponents = 1;
             MathmodRef->LocalScene.componentsinfos.ParisoCurrentComponentIndex = 0;
             ui.parisogroupbox->hide();
-            if ((QObj1 = array[i].toObject())["Iso3D"].isObject() &&
-                    (QObj = (array[i].toObject())["Iso3D"].toObject())["Name"]
+            if ((QObj1 = QObj1)["Iso3D"].isObject() &&
+                    (QObj = QObj1["Iso3D"].toObject())["Name"]
                     .toArray()[0]
                     .toString() == arg1)
             {
-                if (!VerifiedJsonModel(mmToJson((array[i].toObject()))))
+                if (!VerifiedJsonModel(entry.script))
                     return (0);
-                ShowSliders(array[i].toObject());
+                ShowSliders(QObj1);
                 // Colors
                 if ((loadtext = MathmodRef->IsoObjet->masterthread->rgbtnotnull = QObj1["Texture"].isObject()))
                     QTextureObj = QObj1["Texture"].toObject();
@@ -2598,11 +2604,11 @@ int DrawingOptions::JSON_choice_activated(const QString &arg1)
                 LoadMandatoryAndOptionnalFields(QObj, ISO_TYPE, loadtext, QTextureObj,
                                                 loadpigm, QPigmentObj);
                 QJsonDocument document;
-                document.setObject(array[i].toObject());
+                document.setObject(QObj1);
                 MathmodRef->RootObjet.CurrentTreestruct.text =
                     QString(document.toJson());
                 // Update the current parametric struct
-                MathmodRef->RootObjet.CurrentJsonObject = array[i].toObject();
+                MathmodRef->RootObjet.CurrentJsonObject = QObj1;
                 loadOperations(MathmodRef->RootObjet.CurrentJsonObject);
 
                 CurrentFormulaType = 2;
@@ -2610,19 +2616,19 @@ int DrawingOptions::JSON_choice_activated(const QString &arg1)
                 MathmodRef->ProcessNewIsoSurface();
                 return (2);
             }
-            else if (((array[i].toObject())["Param3D"].isObject() &&
-                     (QObj = (array[i].toObject())["Param3D"].toObject())["Name"]
+            else if ((QObj1["Param3D"].isObject() &&
+                     (QObj = QObj1["Param3D"].toObject())["Name"]
                      .toArray()[0]
                      .toString() == arg1)  ||
 
-                     ( (MathmodRef->ParObjet->masterthread->param3d_C =  (array[i].toObject())["Param3D_C"].isObject() ) &&
-                     (QObj = (array[i].toObject())["Param3D_C"].toObject())["Name"]
+                     ( (MathmodRef->ParObjet->masterthread->param3d_C =  QObj1["Param3D_C"].isObject() ) &&
+                     (QObj = QObj1["Param3D_C"].toObject())["Name"]
                      .toArray()[0]
                      .toString() == arg1))
             {
-                if (!VerifiedJsonModel(mmToJson((array[i].toObject()))))
+                if (!VerifiedJsonModel(entry.script))
                     return (0);
-                ShowSliders(array[i].toObject());
+                ShowSliders(QObj1);
                 // Colors
                 if ((loadtext =
                             MathmodRef->ParObjet->masterthread->rgbtnotnull =
@@ -2636,29 +2642,29 @@ int DrawingOptions::JSON_choice_activated(const QString &arg1)
                 LoadMandatoryAndOptionnalFields(QObj, PAR_TYPE, loadtext, QTextureObj,
                                                 loadpigm, QPigmentObj);
                 QJsonDocument document;
-                document.setObject(array[i].toObject());
+                document.setObject(QObj1);
                 MathmodRef->RootObjet.CurrentTreestruct.text =
                     QString(document.toJson());
-                MathmodRef->RootObjet.CurrentJsonObject = array[i].toObject();
+                MathmodRef->RootObjet.CurrentJsonObject = QObj1;
                 loadOperations(MathmodRef->RootObjet.CurrentJsonObject);
                 CurrentFormulaType = 1;
                 /// process the new surface
                 MathmodRef->ParametricSurfaceProcess(1);
                 return (1);
             }
-            else if (((( MathmodRef->ParObjet->masterthread->param4D = MathmodRef->ParObjet->param4D =  (array[i].toObject())["Param4D"].isObject())) &&
-                     (QObj = (array[i].toObject())["Param4D"].toObject())["Name"]
+            else if (((( MathmodRef->ParObjet->masterthread->param4D = MathmodRef->ParObjet->param4D =  QObj1["Param4D"].isObject())) &&
+                     (QObj = QObj1["Param4D"].toObject())["Name"]
                      .toArray()[0]
                      .toString() == arg1)  ||
 
-                     ((MathmodRef->ParObjet->masterthread->param4d_C = (array[i].toObject())["Param4D_C"].isObject()) &&
-                                          (QObj = (array[i].toObject())["Param4D_C"].toObject())["Name"]
+                     ((MathmodRef->ParObjet->masterthread->param4d_C = QObj1["Param4D_C"].isObject()) &&
+                                          (QObj = QObj1["Param4D_C"].toObject())["Name"]
                                           .toArray()[0]
                                           .toString() == arg1))
             {
-                if (!VerifiedJsonModel(mmToJson((array[i].toObject()))))
+                if (!VerifiedJsonModel(entry.script))
                     return (0);
-                ShowSliders(array[i].toObject());
+                ShowSliders(QObj1);
                 // Colors
                 if ((loadtext =
                             MathmodRef->ParObjet->masterthread->rgbtnotnull =
@@ -2672,10 +2678,10 @@ int DrawingOptions::JSON_choice_activated(const QString &arg1)
                 LoadMandatoryAndOptionnalFields(QObj, PAR_4D_TYPE, loadtext,
                                                 QTextureObj, loadpigm, QPigmentObj);
                 QJsonDocument document;
-                document.setObject(array[i].toObject());
+                document.setObject(QObj1);
                 MathmodRef->RootObjet.CurrentTreestruct.text =
                     QString(document.toJson());
-                MathmodRef->RootObjet.CurrentJsonObject = array[i].toObject();
+                MathmodRef->RootObjet.CurrentJsonObject = QObj1;
                 loadOperations(MathmodRef->RootObjet.CurrentJsonObject);
                 CurrentFormulaType = 3;
                 /// process the new surface
@@ -2841,7 +2847,6 @@ void DrawingOptions::LoadNewFileModels(bool upd)
                             nullptr, tr("Load Json Script"), "", tr("Json (*.js)"));
     if (upd)
         ClearCollectionState();
-    MathmodRef->RootObjet.ReadJsonFile(mathmodcollection, JSONMathModels);
     // Reset first: a failed core load (single-model script — no
     // "MathModels" array) must list nothing, exactly as the old
     // QJsonObject walk did with an empty array.
@@ -2883,7 +2888,6 @@ bool DrawingOptions::LoadCollectionFileDirect(const QString &path)
     if (!QFile::exists(path))
         return false;
     ClearCollectionState();
-    MathmodRef->RootObjet.ReadJsonFile(path, JSONMathModels);
     // The engine-side reader owns the entry set/kinds/names (GUI-convergence).
     if (!MathmodRef->scriptCollection.loadFromFile(path.toStdString()))
         return false;
@@ -5143,8 +5147,7 @@ void DrawingOptions::UpdateGui()
 
     UpdateGuiMaxgrid();
     ListeModelTexture LstModelTexture = (Parameters->LoadCollectionModels(
-            JSONMathModels, MathmodRef->collection,
-            MathmodRef->scriptCollection));
+            MathmodRef->collection, MathmodRef->scriptCollection));
     // Load the script containing isosurface and parametric formulas:
     ui.choice->insertItems(0, LstModelTexture.listeModels);
     ui.comboBoxTexture->insertItems(0, LstModelTexture.listeTextures);

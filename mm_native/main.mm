@@ -12,6 +12,8 @@
 //   build:  clang++ -std=c++17 -fobjc-arc -O2 mm_native/main.mm \
 //             rtscene/rscene.cpp scriptmodel/scriptmodel.cpp \
 //             scriptmodel/collection.cpp pariso/commun.cpp \
+//             pariso/parisoobject.cpp pariso/isosurface/Iso3D.cpp \
+//             pariso/parametric/Model3D.cpp pariso/parametric/ND/Matrix4D.cpp \
 //             raytracer/raytracer.cpp mathmodparser/mmp_parse.cc \
 //             mathmodparser/mmp_vm.cc \
 //             -I. -framework AppKit -framework CoreGraphics \
@@ -19,6 +21,7 @@
 //   run:    mm_native/mm_native --script mymodel.json      (window + orbit)
 //           mm_native/mm_native --script mymodel.json --render out.png
 //           mm_native/mm_native --collection mycollection.js --model Name
+//           mm_native/mm_native --script m.js --mesh out.obj [--grid 150]
 //           mm_native/mm_native                            (built-in demo)
 
 #import <AppKit/AppKit.h>
@@ -26,6 +29,8 @@
 #include "rtscene/rscene.h"
 #include "scriptmodel/scriptmodel.h"
 #include "scriptmodel/collection.h"
+#include "pariso/isosurface/Iso3D.h"   // implicit mesher (pariso, Qt-free)
+#include "pariso/parametric/Model3D.h" // parametric mesher
 #include "json_parser/nlohmann/json.hpp"
 
 #include <atomic>
@@ -60,6 +65,8 @@ struct ScriptScene
     // into the tracer before the surfaces, exactly like the Qt app's
     // master-thread mode does.
     scriptmodel::ScriptModel sm;
+    // The raw script JSON (the mesher path re-reads its Iso3D node).
+    json script;
     // Scene bounding volume (model space) + derived framing sphere.
     rtscene::Bounds bounds;
     Vec3 center{0, 0, 0};
@@ -176,6 +183,7 @@ static std::string stripPrefix(const std::string& s)
 
 static bool loadScriptJson(const json& J, ScriptScene& out, std::string& err)
 {
+    out.script = J;
     // ---- shared options (step 2: the same parse as the Qt bridge) --------
     rtscene::parseScriptOptions(J, out.opts);
     // ---- model facade (step 3b): Const/Funct/Import registration --------
@@ -618,10 +626,140 @@ static ScriptScene demoScene()
     return sc;
 }
 
+//============================================================================
+// Implicit mesh export (--mesh): the same pariso mesher the Qt viewer
+// uses, driven headlessly. Iso3D models: ScriptModel fills the mesher's
+// master-thread inputs, pariso parses + meshes, we write an OBJ. The GL
+// viewer's vertex layout is 10 floats: r,g,b,a | nx,ny,nz | x,y,z.
+//============================================================================
+
+// The OBJ writer, shared by both mesher paths (the GL viewer's vertex
+// layout: r,g,b,a | nx,ny,nz | x,y,z).
+static bool writeMeshObj(const std::string& path, unsigned grid,
+                         const ObjectProperties& ls, bool parametric)
+{
+    if (!ls.VertxNumber || !ls.PolyNumber || !ls.ArrayNorVer_localPt)
+        return false;
+    FILE* f = fopen(path.c_str(), "w");
+    if (!f) return false;
+    fprintf(f, "# MathMod native mesh export (grid %u)\n", grid);
+    const float* a = ls.ArrayNorVer_localPt;
+    for (unsigned i = 0; i < ls.VertxNumber; ++i)
+        fprintf(f, "v %.6f %.6f %.6f\n", a[i*10+7], a[i*10+8], a[i*10+9]);
+    for (unsigned i = 0; i < ls.VertxNumber; ++i)
+        fprintf(f, "vn %.5f %.5f %.5f\n", a[i*10+4], a[i*10+5], a[i*10+6]);
+    // Faces. Two formats, exactly like the GUI's FramesSave:
+    //  - PARAMETRIC: the vertices are the u-major grid (ugrid x vgrid per
+    //    component, in order), so the faces are the grid quads — the
+    //    polygon list is NOT the surface for parametrics.
+    //  - IMPLICIT: PolyNumber is the START OFFSET of the isosurface
+    //    polygons inside the flat index list (the first part holds other
+    //    passes' output), the polygon count is NbPolygnNbVertexPtMin and
+    //    each polygon's size lives in PolyIndices_localPtMin. Polygons
+    //    may have more than 3 vertices (CND clipping) — OBJ n-gons carry.
+    if (parametric && ls.VertxNumber == grid * grid)
+    {
+        for (unsigned i = 0; i + 1 < grid; ++i)
+            for (unsigned j = 0; j + 1 < grid; ++j)
+                fprintf(f, "f %u %u %u %u\n",
+                        i*grid + j + 1, (i+1)*grid + j + 1,
+                        (i+1)*grid + (j+1) + 1, i*grid + (j+1) + 1);
+    }
+    else
+    {
+        unsigned startpl = ls.PolyNumber;
+        for (unsigned p = 0; p < ls.NbPolygnNbVertexPtMin; ++p)
+        {
+            const unsigned polysize = ls.PolyIndices_localPtMin[p];
+            fprintf(f, "f");
+            for (unsigned j = 0; j < polysize; ++j)
+            {
+                const unsigned idx = ls.PolyIndices_localPt[startpl++] + 1;
+                fprintf(f, " %u//%u", idx, idx);   // normals follow verts 1:1
+            }
+            fprintf(f, "\n");
+        }
+    }
+    fclose(f);
+    fprintf(stderr, "[mm_native] mesh: %u vertices, %u polygons -> %s\n",
+            ls.VertxNumber, ls.NbPolygnNbVertexPtMin, path.c_str());
+    return true;
+}
+
+static int runMeshExport(const ScriptScene& sc, const std::string& path,
+                         unsigned grid)
+{
+    std::string err;
+    if (!sc.sm.valid())
+    { fprintf(stderr, "[mm_native] %s\n", sc.sm.error().c_str()); return 1; }
+
+    int pt[5] = {4, 4, 4, 8, 8};   // the GUI's CalculFactor defaults
+    unsigned threads = std::thread::hardware_concurrency();
+    if (threads < 2) threads = 2;
+
+    // One mesher object per kind; both feed the same OBJ writer through
+    // an ObjectProperties filled by pariso's run(). The mesher objects are
+    // heap-allocated and destroyed AFTER the write (belt-and-braces: the
+    // output buffers are owned by `ls`, but nothing downstream should
+    // outlive the object that produced them).
+    ObjectProperties ls;
+    Iso3D* isoObj = nullptr;
+    Par3D* parObj = nullptr;
+    if (sc.sm.isIso())
+    {
+        isoObj = new Iso3D(threads, grid, pt);
+        IsoMasterThread* imt = isoObj->masterthread;
+        if (!sc.sm.fillIsoMesherInputs(*imt, err))
+        { fprintf(stderr, "[mm_native] %s\n", err.c_str()); return 1; }
+        const ErrorMessage e = imt->ParserIso();
+        if (e.iErrorIndex >= 0)
+        {
+            fprintf(stderr, "[mm_native] mesher parse error %d: %s\n",
+                    e.iErrorIndex, e.strError.c_str());
+            return 1;
+        }
+        isoObj->ThreadParsersCopy();
+        isoObj->localScene = &ls;
+        isoObj->run();   // -> BuildIso -> IsoBuild
+    }
+    else if (!sc.sm.isPariso())
+    {
+        parObj = new Par3D(threads, grid, pt);
+        ParMasterThread* pmt = parObj->masterthread;
+        if (!sc.sm.fillParMesherInputs(*pmt, err))
+        { fprintf(stderr, "[mm_native] %s\n", err.c_str()); return 1; }
+        const ErrorMessage e = pmt->parse_expression();
+        if (e.iErrorIndex >= 0)
+        {
+            fprintf(stderr, "[mm_native] mesher parse error %d: %s\n",
+                    e.iErrorIndex, e.strError.c_str());
+            return 1;
+        }
+        parObj->ThreadParsersCopy();
+        parObj->localScene = &ls;
+        parObj->run();   // -> ParamBuild
+    }
+    else
+    {
+        fprintf(stderr, "[mm_native] --mesh: ParIso models are not supported "
+                        "(yet)\n");
+        return 1;
+    }
+
+    const bool ok = writeMeshObj(path, grid, ls, !sc.sm.isIso());
+    delete isoObj;
+    delete parObj;
+    if (!ok)
+    { fprintf(stderr, "[mm_native] mesher produced no surface\n"); return 1; }
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     std::string scriptPath, collectionPath, modelName, outPath = "/tmp/mm_native.png";
+    std::string meshPath;
     int modelIndex = 0;   // --index: which same-named collection entry
+    unsigned meshGrid = 150;
     bool headless = false;
     int W = 800, H = 600;
     bool dumpScene = false;
@@ -632,6 +770,10 @@ int main(int argc, char** argv)
         else if (a == "--collection" && i + 1 < argc) collectionPath = argv[++i];
         else if (a == "--model" && i + 1 < argc) modelName = argv[++i];
         else if (a == "--index" && i + 1 < argc) modelIndex = std::atoi(argv[++i]);
+        else if (a == "--mesh")
+            meshPath = (i + 1 < argc && argv[i + 1][0] != '-')
+                       ? argv[++i] : std::string("/tmp/mm_native_mesh.obj");
+        else if (a == "--grid" && i + 1 < argc) meshGrid = unsigned(std::atoi(argv[++i]));
         else if (a == "--render" && i + 1 < argc) { outPath = argv[++i]; headless = true; }
         else if (a == "--width" && i + 1 < argc) W = std::max(64, std::atoi(argv[++i]));
         else if (a == "--height" && i + 1 < argc) H = std::max(64, std::atoi(argv[++i]));
@@ -700,6 +842,9 @@ int main(int argc, char** argv)
             sc.surfaces.size(), sc.opts.lights.size(), int(sc.opts.floor.on),
             int(sc.surfaces.empty() ? false : sc.surfaces[0].sphereTrace),
             sourceLabel.c_str());
+
+    if (!meshPath.empty())
+        return runMeshExport(sc, meshPath, meshGrid);
 
     fprintf(stderr, "[mm_native] rendering %dx%d (no Qt involved)...\n", W, H);
     if (dumpScene)

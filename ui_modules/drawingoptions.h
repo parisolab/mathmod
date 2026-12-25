@@ -93,7 +93,6 @@ public:
     SelectOptions select;
     int infos=1;  // in-viewer info overlay shown by default; toggled by the Infos action
     Ui::DrawingOptions ui;
-    QJsonObject JSONMathModels;
     SliderStruct *SliderArray;
     ScriptErrorType scriptErrorType;
     int evalErrorType;

@@ -857,6 +857,16 @@ ErrorMessage IsoMasterThread::ParserIso()
     if(functnotnull)
     {
         FunctSize = HowManyVariables(Funct, 2);
+        // Same fix as the parametric parse (see ParMasterThread::
+        // parse_expression): initparser() sized Fct and the UsedFunct
+        // tables with the PREVIOUS model's FunctSize (zero on a fresh
+        // master thread) — resize at the CURRENT size before first use.
+        delete[] Fct;
+        Fct = new MPParser[FunctSize];
+        delete[] UsedFunct;
+        UsedFunct = new bool[componentsNumber*FunctSize];
+        delete[] UsedFunct2;
+        UsedFunct2 = new bool[FunctSize*FunctSize];
         for(uint i=0; i<FunctSize; i++)
         {
             for(uint j=0; j<ConstSize; j++)
