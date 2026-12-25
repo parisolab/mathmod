@@ -174,6 +174,15 @@ public:
     // yet (gradient-stop format; documented gap).
     void fillMesherTexture(MasterThread& mt) const;
 
+    // The ENTRY-level "Pigment" (gradient-stop colors): flattens
+    // Colors[].Color.Vrgba into VRGBT_STR (the GUI's LoadPigment — the
+    // VRgbt parse is gated on VRgbtSize % 5 == 0), carries Gradient /
+    // Noise verbatim (stripped), and sets VRgbtSize — which sizes the
+    // VRgbtParser array in AllocateMasterParsers. Call AFTER
+    // fillMesherTexture: the pigment's Noise overrides the texture's,
+    // matching the GUI's ShowJsonModel order.
+    void fillMesherPigment(MasterThread& mt) const;
+
     // ---- scene assembly (master-thread mode) ------------------------------
     // The old mathmodbridge::buildScene: surfaces (from the pariso master
     // thread) + rtscene options/materials/bounds + camera + lights.

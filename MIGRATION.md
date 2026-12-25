@@ -332,17 +332,88 @@ kinds before `run()`. Parametric CND parity: Shell **13310 ≡ 13310**,
 Double Helical curve **28824 ≡ 28824** (exact); Super Formula meshes the
 identical surface (bbox X[-0.990,0.909] Y[-0.963,0.963] Z[-0.984,0.984]
 — bit-identical to the GUI, proving the same domain and slider `S`) but
-its vertex count differs by ~1.5% (16398 vs 16648) — a CND clip-boundary
-cell epsilon, documented, not chased.
+its vertex count differed by ~1.5% (16398 vs 16648).
 
-Known gaps after this round: PIGMENTS (gradient-stop format — `LoadPigment`
-flattens Colors[].Color.Vrgba into VRGBT_STR/GRADIENT_STR; not yet
-ported), the Super Formula clip-boundary epsilon, the on-screen mesh
-viewport, and the GUI-side adoption of the core fills (the GUI's
-LoadMandatoryAndOptionnalFields remains widget/tree plumbing; its ENGINE
-knowledge — fields, CND, textures, grids, sliders, imports, Vect — now
-has single-source-of-truth counterparts in ScriptModel for any frontend
-to use).
+**RESOLVED — the GUI's displayed number comes from churned state, not
+the native's.** Instrumented CNDCalculation (temporary fprintfs in the
+SHARED pariso code, captured on both frontends) showed the GUI runs
+CNDCalculation THREE times for one displayed result, all over the same
+12544-vertex base mesh (NbVertexTmp=12544 in every call — so NOT
+re-clipping a clipped mesh; each call rebuilds fresh). But the CND
+classification CHANGES between calls: call 1 gives evalTrue=4772 /
+finalTris=30423 — bit-identical to the native's single deterministic
+pass; calls 2-3 give evalTrue=5116 / finalTris=30798 (and the
+componentsinfos.ParisoCondition flag vector accumulates 1->2->1 across
+them). The native's one-pass result IS the GUI's clean first pass; the
+GUI's displayed 16648 comes from a later pass whose evaluation inputs
+churned (flag accumulation + changed evaluation inputs — most plausibly
+slider re-initialisation on field reload, since the CND itself and the
+mesh are identical). A GUI-side state-management follow-up (reset
+LocalScene/component state — flags and slider values — before each fresh
+calculation) would make the GUI's displayed figure match its own first
+pass; the native needs no change and is the deterministic reference.
+
+**Pigments — DONE (same round):** `ScriptModel::fillMesherPigment`
+ports the GUI's `LoadPigment`: flattens `Colors[].Color.Vrgba` into
+`VRGBT_STR` (trailing `;` included — `HowManyVariables` tolerates it;
+the VRgbt parse is gated on `VRgbtSize % 5 == 0`), carries Gradient /
+Noise verbatim (stripped), and sets `VRgbtSize` (which sizes the
+VRgbtParser array in AllocateMasterParsers). Called AFTER
+fillMesherTexture so the pigment's Noise overrides the texture's —
+the same order as the GUI's ShowJsonModel. The entry-level Pigment
+exists on exactly two models (DuplinCyclides, pseudo_Duplin); both mesh
+with counts IDENTICAL to the GUI (DuplinCyclides @64: 17288 ≡ 17288;
+pseudo_Duplin @64: 17472/17473 ≡ 17472/17473).
+
+A documented pariso quirk (SHARED by both frontends — verified by GUI
+screenshot): for these two models the pigment gradient values fall
+outside the V-stop bracket range, so CalculateColorsPoints writes no
+interpolated color and the vertices keep the default tint — the GUI
+renders them uniformly tinted as well. The strings/parsers/pipeline are
+wired identically; the visible-color outcome is pariso's shared
+bracket logic, not frontend glue.
+
+## The on-screen native mesh viewport — DONE
+
+The last roadmap item. `--view [out.png]` rasterizes the mesher output;
+without a path it opens the interactive orbit window (drag to orbit,
+background re-render — OrbitView's new mesh mode).
+
+- **`MeshData` + `buildMeshData`** — vertices (position/normal/color from
+  the 10-float layout), faces, bounds center/radius.
+- **`extractMeshFaces`** — the face topology is now a SINGLE source of
+  truth shared by the OBJ writer and the viewport (parametric: ParametricGrid
+  quads + fallback; implicit: the PolyNumber-offset polygon list, n-gons
+  included). The OBJ output stayed byte-identical after the refactor
+  (verified: Tetra + Super Formula diffs clean).
+- **`renderMeshToImage`** — software rasterizer: perspective projection
+  (the same Camera as the RT path), fan-triangulated n-gons, z-buffer,
+  GOURAUD shading (per-pixel interpolated vertex normals + vertex
+  colours), two-sided key/fill Lambert + Blinn-Phong specular against a
+  fixed world two-light rig. The mesher's vertex colors show through —
+  including the CND clip coloring (Super Formula renders green/magenta
+  clipped vs kept regions), which makes the viewport a genuine inspection
+  tool, not just a picture.
+- **`runMesher` refactor** — the mesher run is now shared by `--mesh`
+  (OBJ) and `--view` (rasterize); the mesher objects stay alive until the
+  caller is done reading `ls` (same lifetime rule as before).
+- **`showOrbitWindow`** — the window block extracted from main(); both
+  the RT path and the mesh viewport use it (RT window path re-verified
+  alive; RGP RT render byte-identical).
+
+Verified: Tetra / Super Formula / Trefoil_Knot_Sweep `--view` PNGs render
+correctly (smooth shading, CND colors, parametric quads); both window
+modes launch and stay alive.
+
+Known gaps after this round: the GUI-side adoption of the core fills
+(the GUI's LoadMandatoryAndOptionnalFields remains widget/tree plumbing;
+its ENGINE knowledge — fields, CND, textures, pigments, grids, sliders,
+imports, Vect — now has single-source-of-truth counterparts in ScriptModel
+for any frontend to use), the GUI's cumulative re-clip bug on repeated CND
+calculations (native is the more correct frontend — see the Super Formula
+resolution above), and wiring the viewport's lights to the scene's light rig (the current
+fixed two-light studio is deliberate — the viewport frames the mesh, not
+the scene).
 
 ## Step 4 (first slice) — the native implicit MESHER — DONE
 

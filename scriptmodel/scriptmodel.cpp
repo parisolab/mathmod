@@ -489,6 +489,46 @@ void ScriptModel::fillMesherTexture(MasterThread& mt) const
     }
 }
 
+void ScriptModel::fillMesherPigment(MasterThread& mt) const
+{
+    const nlohmann::json& pig = jobj(m_script, "Pigment");
+    if (!pig.is_object())
+        return;
+
+    // The GUI's flattening: every Vrgba entry becomes "expr;" (the
+    // trailing separator included — HowManyVariables tolerates it), then
+    // ALL whitespace is stripped; VRgbtSize counts the entries.
+    std::string flat;
+    uint count = 0;
+    for (const nlohmann::json& c : jarr(pig, "Colors"))
+        for (const nlohmann::json& v : jarr(jobj(c, "Color"), "Vrgba"))
+        {
+            std::string s;
+            if (v.is_string()) s = v.get<std::string>();
+            for (char ch : s)
+                if (ch != ' ' && ch != '\n' && ch != '\t') flat += ch;
+            flat += ";";
+            ++count;
+        }
+    if (count > 0)
+    {
+        mt.VRGBT_STR = flat;
+        mt.VRgbtSize = count;
+    }
+    auto strippedString = [](const nlohmann::json& o, const char* key)
+    {
+        std::string out;
+        if (o.contains(key) && o[key].is_string())
+            for (char ch : o[key].get<std::string>())
+                if (ch != ' ' && ch != '\n' && ch != '\t') out += ch;
+        return out;
+    };
+    mt.GRADIENT_STR = strippedString(pig, "Gradient");
+    // The GUI assigns the (possibly empty) stripped Noise string here,
+    // overriding whatever fillMesherTexture set from the entry Texture.
+    mt.NOISE_STR = strippedString(pig, "Noise");
+}
+
 unsigned ScriptModel::mesherGridHint(unsigned fallback) const
 {
     // The model node's "Grid" (whichever kind node is present).
@@ -592,6 +632,7 @@ bool ScriptModel::fillIsoMesherInputs(IsoMasterThread& mt,
     fillMesherImports(mt);
     fillMesherVect(iso, mt);
     fillMesherTexture(mt);
+    fillMesherPigment(mt);
     fillMesherSliders(mt);
     return true;
 }
@@ -651,6 +692,7 @@ bool ScriptModel::fillParMesherInputs(ParMasterThread& mt,
     fillMesherImports(mt);
     fillMesherVect(*node, mt);
     fillMesherTexture(mt);
+    fillMesherPigment(mt);
     fillMesherSliders(mt);
     return true;
 }

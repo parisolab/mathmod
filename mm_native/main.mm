@@ -22,6 +22,7 @@
 //           mm_native/mm_native --script mymodel.json --render out.png
 //           mm_native/mm_native --collection mycollection.js --model Name
 //           mm_native/mm_native --script m.js --mesh out.obj [--grid 150]
+//           mm_native/mm_native --script m.js --view [out.png] [--grid 150]
 //           mm_native/mm_native                            (built-in demo)
 
 #import <AppKit/AppKit.h>
@@ -473,6 +474,207 @@ struct RenderJob
 };
 static RenderJob g_job;
 
+//============================================================================
+// Mesh viewport (--view): software rasterizer for mesher output — the
+// native viewer's on-screen (or PNG) look at the tessellated surfaces.
+// Flat-shaded per face (average vertex normal + vertex colour), z-buffered,
+// two-sided Lambert against a fixed world key light.
+//============================================================================
+
+struct MeshData
+{
+    std::vector<Vec3> pos, norms;
+    std::vector<Rgba> cols;
+    std::vector<std::vector<unsigned>> faces;   // 0-based index lists (>=3)
+    Vec3 center{0, 0, 0};
+    double radius = 1.0;
+};
+
+// Face topology from ObjectProperties — the SINGLE source of truth shared
+// by the OBJ writer and the viewport (same rules as the GUI's FramesSave:
+// parametric = grid quads from ParametricGrid; implicit = the polygon list
+// at the PolyNumber offset, polygons may have >3 vertices after CND).
+static std::vector<std::vector<unsigned>> extractMeshFaces(
+    const ObjectProperties& ls, bool parametric, unsigned grid)
+{
+    std::vector<std::vector<unsigned>> faces;
+    if (parametric)
+    {
+        const std::vector<uint>& pg = ls.componentsinfos.ParametricGrid;
+        unsigned index = 0;
+        bool drew = false;
+        for (size_t p = 0; p + 1 < pg.size(); p += 2)
+        {
+            const unsigned ugrid = pg[p], vgrid = pg[p+1];
+            if (ugrid < 2 || vgrid < 2) continue;
+            drew = true;
+            for (unsigned i = 0; i + 1 < ugrid; ++i)
+                for (unsigned j = 0; j + 1 < vgrid; ++j)
+                    faces.push_back({ i*vgrid + j + index,
+                                      (i+1)*vgrid + j + index,
+                                      (i+1)*vgrid + (j+1) + index,
+                                      i*vgrid + (j+1) + index });
+            index += ugrid * vgrid;
+        }
+        if (!drew && ls.VertxNumber == grid * grid)
+            for (unsigned i = 0; i + 1 < grid; ++i)
+                for (unsigned j = 0; j + 1 < grid; ++j)
+                    faces.push_back({ i*grid + j, (i+1)*grid + j,
+                                      (i+1)*grid + (j+1), i*grid + (j+1) });
+    }
+    else
+    {
+        unsigned startpl = ls.PolyNumber;
+        for (unsigned p = 0; p < ls.NbPolygnNbVertexPtMin; ++p)
+        {
+            const unsigned polysize = ls.PolyIndices_localPtMin[p];
+            std::vector<unsigned> poly;
+            poly.reserve(polysize);
+            for (unsigned j = 0; j < polysize; ++j)
+                poly.push_back(ls.PolyIndices_localPt[startpl++]);
+            faces.push_back(std::move(poly));
+        }
+    }
+    return faces;
+}
+
+static bool buildMeshData(const ObjectProperties& ls, bool parametric,
+                          unsigned grid, MeshData& out)
+{
+    if (!ls.VertxNumber || !ls.ArrayNorVer_localPt)
+        return false;
+    out.faces = extractMeshFaces(ls, parametric, grid);
+    if (out.faces.empty())
+        return false;
+    const float* a = ls.ArrayNorVer_localPt;
+    out.pos.resize(ls.VertxNumber);
+    out.norms.resize(ls.VertxNumber);
+    out.cols.resize(ls.VertxNumber);
+    double mnx=1e300, mny=1e300, mnz=1e300, mxx=-1e300, mxy=-1e300, mxz=-1e300;
+    for (unsigned i = 0; i < ls.VertxNumber; ++i)
+    {
+        out.pos[i]   = Vec3(a[i*10+7], a[i*10+8], a[i*10+9]);
+        out.norms[i] = Vec3(a[i*10+4], a[i*10+5], a[i*10+6]);
+        out.cols[i]  = Rgba{a[i*10+0], a[i*10+1], a[i*10+2], 1.0};
+        mnx = std::min(mnx, out.pos[i].x); mxx = std::max(mxx, out.pos[i].x);
+        mny = std::min(mny, out.pos[i].y); mxy = std::max(mxy, out.pos[i].y);
+        mnz = std::min(mnz, out.pos[i].z); mxz = std::max(mxz, out.pos[i].z);
+    }
+    out.center = Vec3((mnx+mxx)/2, (mny+mxy)/2, (mnz+mxz)/2);
+    const Vec3 diag(mxx-mnx, mxy-mny, mxz-mnz);
+    out.radius = std::max(1e-6, diag.length() / 2.0);
+    return true;
+}
+
+static MmImage renderMeshToImage(const MeshData& m, const Camera& cam,
+                                 int W, int H)
+{
+    MmImage img;
+    img.width = W; img.height = H;
+    img.pixels.assign(size_t(W) * H, 0xFF1A1C23u);   // viewer-dark background
+    std::vector<float> zb(size_t(W) * H, 1e30f);
+
+    const Vec3 fwd = (cam.target - cam.position).normalized();
+    const Vec3 right = fwd.cross(cam.up).normalized();
+    const Vec3 upv = right.cross(fwd);
+    const double scale = 1.0 / std::tan((cam.fovDegrees * 0.5) * kPi / 180.0);
+    const double halfH = H * 0.5, halfW = W * 0.5;
+
+    // Two-light rig (world space): key + fill, Blinn-Phong specular,
+    // ambient floor — the viewport's studio.
+    const Vec3 Lk = Vec3(-0.45, 0.55, 0.75).normalized();
+    const Vec3 Lf = Vec3(0.55, -0.35, 0.45).normalized();
+
+    std::vector<Vec3> sp(m.pos.size());
+    std::vector<char> valid(m.pos.size(), 0);
+    for (size_t i = 0; i < m.pos.size(); ++i)
+    {
+        const Vec3 d = m.pos[i] - cam.position;
+        const double zc = d.dot(fwd);
+        if (zc <= 0.05) continue;
+        const double xc = d.dot(right), yc = d.dot(upv);
+        sp[i] = Vec3(halfW + (xc / zc) * scale * halfH,
+                     halfH - (yc / zc) * scale * halfH, zc);
+        valid[i] = 1;
+    }
+
+    for (const auto& f : m.faces)
+        for (size_t t = 1; t + 1 < f.size(); ++t)   // fan-triangulate n-gons
+        {
+            const unsigned ia = f[0], ib = f[t], ic = f[t + 1];
+            if (!valid[ia] || !valid[ib] || !valid[ic]) continue;
+
+            // Gouraud setup: per-vertex normals/colours + the face's view
+            // direction (two-sided: the interpolated normal is flipped
+            // toward the camera per pixel).
+            const Vec3& na = m.norms[ia]; const Vec3& nb = m.norms[ib];
+            const Vec3& nc = m.norms[ic];
+            const Rgba& ca = m.cols[ia]; const Rgba& cb = m.cols[ib];
+            const Rgba& cc = m.cols[ic];
+            const Vec3 facePt = (m.pos[ia] + m.pos[ib] + m.pos[ic]) * (1.0/3.0);
+            const Vec3 vd = (cam.position - facePt).normalized();
+            const Vec3 Hk = (Lk + vd).normalized();   // key half-vector
+
+            const double x0 = std::min({sp[ia].x, sp[ib].x, sp[ic].x});
+            const double x1 = std::max({sp[ia].x, sp[ib].x, sp[ic].x});
+            const double y0 = std::min({sp[ia].y, sp[ib].y, sp[ic].y});
+            const double y1 = std::max({sp[ia].y, sp[ib].y, sp[ic].y});
+            const int px0 = std::max(0, int(std::floor(x0)));
+            const int px1 = std::min(W - 1, int(std::ceil(x1)));
+            const int py0 = std::max(0, int(std::floor(y0)));
+            const int py1 = std::min(H - 1, int(std::ceil(y1)));
+
+            const double ex = sp[ib].x - sp[ia].x, ey = sp[ib].y - sp[ia].y;
+            const double fx = sp[ic].x - sp[ia].x, fy = sp[ic].y - sp[ia].y;
+            const double area = ex * fy - ey * fx;
+            if (std::abs(area) < 1e-12) continue;
+            const float za = (float)sp[ia].z, zbv = (float)sp[ib].z,
+                        zcv = (float)sp[ic].z;
+
+            for (int py = py0; py <= py1; ++py)
+            {
+                unsigned* row = img.scanLine(py);
+                float* zrow = zb.data() + size_t(py) * size_t(W);
+                const double oy = py + 0.5 - sp[ia].y;
+                for (int px = px0; px <= px1; ++px)
+                {
+                    const double ox = px + 0.5 - sp[ia].x;
+                    const double wB = (ox * fy - oy * fx) / area;
+                    const double wC = (ex * oy - ey * ox) / area;
+                    const double wA = 1.0 - wB - wC;
+                    const bool inside = (area > 0)
+                        ? (wA >= 0 && wB >= 0 && wC >= 0)
+                        : (wA <= 0 && wB <= 0 && wC <= 0);
+                    if (!inside) continue;
+                    const float depth = (float)(wA * za + wB * zbv + wC * zcv);
+                    if (depth >= zrow[px] - 1e-6f) continue;
+                    zrow[px] = depth;
+
+                    // Gouraud: interpolate the normal + vertex colours,
+                    // then key/fill Lambert + Blinn-Phong specular.
+                    Vec3 n = na * wA + nb * wB + nc * wC;
+                    const double nl = n.length();
+                    if (nl < 1e-12) continue;
+                    n = n * (1.0 / nl);
+                    if (n.dot(vd) < 0) n = n - n * 2.0;   // two-sided
+                    const double kd = 0.22
+                        + 0.62 * std::max(0.0, n.dot(Lk))
+                        + 0.18 * std::max(0.0, n.dot(Lf));
+                    const double spec = 0.22 * std::pow(
+                        std::max(0.0, n.dot(Hk)), 24.0);
+                    const double r = (ca.r * wA + cb.r * wB + cc.r * wC) * kd + spec;
+                    const double g = (ca.g * wA + cb.g * wB + cc.g * wC) * kd + spec;
+                    const double b = (ca.b * wA + cb.b * wB + cc.b * wC) * kd + spec;
+                    auto clamp255 = [](double v)
+                    { return unsigned(std::min(1.0, std::max(0.0, v)) * 255.0); };
+                    row[px] = 0xFF000000u
+                        | (clamp255(r) << 16) | (clamp255(g) << 8) | clamp255(b);
+                }
+            }
+        }
+    return img;
+}
+
 @interface OrbitView : NSView
 @end
 
@@ -480,6 +682,7 @@ static RenderJob g_job;
 {
     NSImage* _img;
     ScriptScene _scene;
+    std::shared_ptr<const MeshData> _mesh;   // non-null: mesh viewport mode
     double _yaw, _pitch, _dist;
     Vec3 _center;
     NSPoint _last;
@@ -489,12 +692,13 @@ static RenderJob g_job;
 
 - (instancetype)initWithScene:(const ScriptScene&)sc image:(NSImage*)img
                          yaw:(double)y pitch:(double)p dist:(double)d center:(const Vec3&)c
+                         mesh:(std::shared_ptr<const MeshData>)mesh
 {
     self = [super initWithFrame:NSMakeRect(0, 0, img ? img.size.width : 800,
                                                   img ? img.size.height : 600)];
     if (self)
     {
-        _img = img; _scene = sc;
+        _img = img; _scene = sc; _mesh = std::move(mesh);
         _yaw = y; _pitch = p; _dist = d; _center = c;
         _dragging = false; _lastSeen = 0;
     }
@@ -534,8 +738,9 @@ static RenderJob g_job;
     const long req = ++g_job.pending;
     const int W = (int)self.bounds.size.width;
     const int H = (int)self.bounds.size.height;
-    std::thread([sc, W, H, req]() {
-        MmImage img = renderScript(sc, W, H);
+    std::thread([sc, cam, W, H, req, mesh = _mesh]() {
+        MmImage img = mesh ? renderMeshToImage(*mesh, cam, W, H)
+                           : renderScript(sc, W, H);
         { std::lock_guard<std::mutex> lk(g_job.mtx); g_job.image = img; }
         g_job.done = req;
     }).detach();
@@ -661,59 +866,76 @@ static bool writeMeshObj(const std::string& path, unsigned grid,
     //    passes' output), the polygon count is NbPolygnNbVertexPtMin and
     //    each polygon's size lives in PolyIndices_localPtMin. Polygons
     //    may have more than 3 vertices (CND clipping) — OBJ n-gons carry.
+    // Faces — the SAME topology as the viewport (extractMeshFaces is the
+    // single source of truth); the OBJ formats stay exactly as before:
+    // parametric = bare quads; implicit = n-gons with normals 1:1.
+    const std::vector<std::vector<unsigned>> faces =
+        extractMeshFaces(ls, parametric, grid);
     if (parametric)
-    {
-        // Multi-component aware: ParamBuild fills componentsinfos.
-        // ParametricGrid with (ugrid, vgrid) per component (u-major
-        // vertices, last row/column duplicated for the wrap) — the
-        // FramesSave quad loop verbatim. Fallback: the single --grid.
-        const std::vector<uint>& pg = ls.componentsinfos.ParametricGrid;
-        unsigned index = 0;
-        bool drew = false;
-        for (size_t p = 0; p + 1 < pg.size(); p += 2)
-        {
-            const unsigned ugrid = pg[p], vgrid = pg[p+1];
-            if (ugrid < 2 || vgrid < 2) continue;
-            drew = true;
-            for (unsigned i = 0; i + 1 < ugrid; ++i)
-                for (unsigned j = 0; j + 1 < vgrid; ++j)
-                    fprintf(f, "f %u %u %u %u\n",
-                            i*vgrid + j + index + 1,
-                            (i+1)*vgrid + j + index + 1,
-                            (i+1)*vgrid + (j+1) + index + 1,
-                            i*vgrid + (j+1) + index + 1);
-            index += ugrid * vgrid;
-        }
-        if (!drew && ls.VertxNumber == grid * grid)
-            for (unsigned i = 0; i + 1 < grid; ++i)
-                for (unsigned j = 0; j + 1 < grid; ++j)
-                    fprintf(f, "f %u %u %u %u\n",
-                            i*grid + j + 1, (i+1)*grid + j + 1,
-                            (i+1)*grid + (j+1) + 1, i*grid + (j+1) + 1);
-    }
+        for (const auto& q : faces)
+            fprintf(f, "f %u %u %u %u\n", q[0]+1, q[1]+1, q[2]+1, q[3]+1);
     else
-    {
-        unsigned startpl = ls.PolyNumber;
-        for (unsigned p = 0; p < ls.NbPolygnNbVertexPtMin; ++p)
+        for (const auto& poly : faces)
         {
-            const unsigned polysize = ls.PolyIndices_localPtMin[p];
             fprintf(f, "f");
-            for (unsigned j = 0; j < polysize; ++j)
-            {
-                const unsigned idx = ls.PolyIndices_localPt[startpl++] + 1;
-                fprintf(f, " %u//%u", idx, idx);   // normals follow verts 1:1
-            }
+            for (const unsigned idx : poly)
+                fprintf(f, " %u//%u", idx + 1, idx + 1);
             fprintf(f, "\n");
         }
-    }
     fclose(f);
     fprintf(stderr, "[mm_native] mesh: %u vertices, %u polygons -> %s\n",
             ls.VertxNumber, ls.NbPolygnNbVertexPtMin, path.c_str());
     return true;
 }
 
-static int runMeshExport(const ScriptScene& sc, const std::string& path,
-                         unsigned grid)
+// The interactive orbit window (shared by the RT path and the mesh
+// viewport): initial image + drag-to-orbit background re-render.
+static void showOrbitWindow(const ScriptScene& sc, const MmImage& mm,
+                            double yaw, double pitch, double dist,
+                            const Vec3& center, const std::string& title,
+                            std::shared_ptr<const MeshData> mesh,
+                            int W, int H)
+{
+    @autoreleasepool {
+        NSApplication* app = [NSApplication sharedApplication];
+        [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+        MMDelegate* delegate = [[MMDelegate alloc] init];
+        [app setDelegate:delegate];
+
+        NSImage* img = imageFromMm(mm);
+        OrbitView* view = [[OrbitView alloc] initWithScene:sc image:img
+                                                      yaw:yaw pitch:pitch
+                                                     dist:dist center:center
+                                                     mesh:std::move(mesh)];
+        [view setFrame:NSMakeRect(0, 0, W, H)];
+        delegate.view = view;
+
+        NSWindow* win = [[NSWindow alloc]
+            initWithContentRect:NSMakeRect(0, 0, W, H)
+                      styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+                                 | NSWindowStyleMaskResizable)
+                        backing:NSBackingStoreBuffered defer:NO];
+        [win setTitle:[NSString stringWithUTF8String:title.c_str()]];
+        [win setContentView:view];
+        [win center];
+        [win makeKeyAndOrderFront:nil];
+        [app activateIgnoringOtherApps:YES];
+
+        [NSTimer scheduledTimerWithTimeInterval:0.1 target:view
+                                       selector:@selector(pollRender)
+                                       userInfo:nil repeats:YES];
+        [app run];
+    }
+}
+
+struct MesherRun { Iso3D* iso = nullptr; Par3D* par = nullptr; };
+
+// Runs the mesher (ScriptModel fills, pariso parses + meshes) and fills
+// `ls`. The mesher objects are returned alive — the caller deletes them
+// AFTER it is done reading ls (the output buffers are owned by ls, but
+// nothing downstream should outlive the object that produced them).
+static int runMesher(const ScriptScene& sc, unsigned grid,
+                     ObjectProperties& ls, bool& parametric, MesherRun& run)
 {
     std::string err;
     if (!sc.sm.valid())
@@ -723,27 +945,21 @@ static int runMeshExport(const ScriptScene& sc, const std::string& path,
     unsigned threads = std::thread::hardware_concurrency();
     if (threads < 2) threads = 2;
 
-    // One mesher object per kind; both feed the same OBJ writer through
-    // an ObjectProperties filled by pariso's run(). The mesher objects are
-    // heap-allocated and destroyed AFTER the write (belt-and-braces: the
-    // output buffers are owned by `ls`, but nothing downstream should
-    // outlive the object that produced them).
-    ObjectProperties ls;
-    Iso3D* isoObj = nullptr;
-    Par3D* parObj = nullptr;
+    parametric = !sc.sm.isIso();
     if (sc.sm.isIso())
     {
-        // Implicit mesher: ONE resolution — the script's "Grid" max (the
-        // headless frontends do not resync worker grids for the
-        // per-component path; see ScriptModel::mesherGridHint).
+        // Implicit mesher: build at the script's "Grid" max (keeps
+        // XYZgrid/GridVal consistent); the per-component limits come from
+        // the gridnotnull vector (see ScriptModel::fillMesherGrid).
         const unsigned isoGrid = sc.sm.mesherGridHint(grid);
-        isoObj = new Iso3D(threads, isoGrid, pt);
+        Iso3D* isoObj = new Iso3D(threads, isoGrid, pt);
         IsoMasterThread* imt = isoObj->masterthread;
         if (!sc.sm.fillIsoMesherInputs(*imt, err))
-        { fprintf(stderr, "[mm_native] %s\n", err.c_str()); return 1; }
+        { delete isoObj; fprintf(stderr, "[mm_native] %s\n", err.c_str()); return 1; }
         const ErrorMessage e = imt->ParserIso();
         if (e.iErrorIndex >= 0)
         {
+            delete isoObj;
             fprintf(stderr, "[mm_native] mesher parse error %d: %s\n",
                     e.iErrorIndex, e.strError.c_str());
             return 1;
@@ -755,16 +971,18 @@ static int runMeshExport(const ScriptScene& sc, const std::string& path,
         ls.componentsinfos.ParisoCondition = sc.sm.mesherCndEmpty();
         isoObj->localScene = &ls;
         isoObj->run();   // -> BuildIso -> IsoBuild
+        run.iso = isoObj;
     }
     else if (!sc.sm.isPariso())
     {
-        parObj = new Par3D(threads, grid, pt);
+        Par3D* parObj = new Par3D(threads, grid, pt);
         ParMasterThread* pmt = parObj->masterthread;
         if (!sc.sm.fillParMesherInputs(*pmt, err))
-        { fprintf(stderr, "[mm_native] %s\n", err.c_str()); return 1; }
+        { delete parObj; fprintf(stderr, "[mm_native] %s\n", err.c_str()); return 1; }
         const ErrorMessage e = pmt->parse_expression();
         if (e.iErrorIndex >= 0)
         {
+            delete parObj;
             fprintf(stderr, "[mm_native] mesher parse error %d: %s\n",
                     e.iErrorIndex, e.strError.c_str());
             return 1;
@@ -774,19 +992,81 @@ static int runMeshExport(const ScriptScene& sc, const std::string& path,
         ls.componentsinfos.ParisoCondition = sc.sm.mesherCndEmpty();
         parObj->localScene = &ls;
         parObj->run();   // -> ParamBuild
+        run.par = parObj;
     }
     else
     {
-        fprintf(stderr, "[mm_native] --mesh: ParIso models are not supported "
+        fprintf(stderr, "[mm_native] mesher: ParIso models are not supported "
                         "(yet)\n");
         return 1;
     }
+    return 0;
+}
 
-    const bool ok = writeMeshObj(path, grid, ls, !sc.sm.isIso());
-    delete isoObj;
-    delete parObj;
+static int runMeshExport(const ScriptScene& sc, const std::string& path,
+                         unsigned grid)
+{
+    ObjectProperties ls;
+    bool parametric = false;
+    MesherRun run;
+    const int rc = runMesher(sc, grid, ls, parametric, run);
+    if (rc) return rc;
+    const bool ok = writeMeshObj(path, grid, ls, parametric);
+    delete run.iso;
+    delete run.par;
     if (!ok)
     { fprintf(stderr, "[mm_native] mesher produced no surface\n"); return 1; }
+    return 0;
+}
+
+// --view: rasterize the mesher output. With a path: a PNG (same plumbing
+// as --render). Without: the interactive orbit window (OrbitView's mesh
+// mode re-rasterizes on every drag).
+static int runMeshView(const ScriptScene& sc, const std::string& outPath,
+                       unsigned grid, int W, int H,
+                       const std::string& sourceLabel)
+{
+    ObjectProperties ls;
+    bool parametric = false;
+    MesherRun run;
+    const int rc = runMesher(sc, grid, ls, parametric, run);
+    if (rc) return rc;
+
+    MeshData mesh;
+    const bool ok = buildMeshData(ls, parametric, grid, mesh);
+    delete run.iso;
+    delete run.par;
+    if (!ok)
+    { fprintf(stderr, "[mm_native] mesher produced no surface\n"); return 1; }
+
+    // Frame the mesh like the RT path frames a camera-less scene.
+    const double fov = 45.0;
+    const double dist = mesh.radius / std::sin((fov * 0.5) * kPi / 180.0) * 1.05;
+    const double yaw = -1.05, pitch = 0.42;
+    Camera cam;
+    cam.up = Vec3(0, 0, 1);          // MathMod is Z-up
+    cam.fovDegrees = fov;
+    cam.target = mesh.center;
+    cam.position = mesh.center + Vec3(std::cos(pitch) * std::cos(yaw),
+                                      std::cos(pitch) * std::sin(yaw),
+                                      std::sin(pitch)) * dist;
+
+    MmImage img = renderMeshToImage(mesh, cam, W, H);
+    if (!outPath.empty())
+    {
+        if (renderToFile(img, outPath))
+        {
+            fprintf(stderr, "[mm_native] saved %s (mesh viewport)\n",
+                    outPath.c_str());
+            return 0;
+        }
+        fprintf(stderr, "[mm_native] mesh render failed\n");
+        return 1;
+    }
+
+    auto shared = std::make_shared<MeshData>(std::move(mesh));
+    showOrbitWindow(ScriptScene(), img, yaw, pitch, dist, shared->center,
+                    sourceLabel + " — mesh viewport", shared, W, H);
     return 0;
 }
 
@@ -799,6 +1079,7 @@ int main(int argc, char** argv)
     bool headless = false;
     int W = 800, H = 600;
     bool dumpScene = false;
+    bool viewMode = false;
     for (int i = 1; i < argc; ++i)
     {
         std::string a = argv[i];
@@ -811,6 +1092,14 @@ int main(int argc, char** argv)
                        ? argv[++i] : std::string("/tmp/mm_native_mesh.obj");
         else if (a == "--grid" && i + 1 < argc) meshGrid = unsigned(std::atoi(argv[++i]));
         else if (a == "--render" && i + 1 < argc) { outPath = argv[++i]; headless = true; }
+        else if (a == "--view")
+        {
+            // --view [out.png]: with a path, a headless PNG of the mesh
+            // (same plumbing as --render); without, the orbit window.
+            viewMode = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-')
+            { outPath = argv[++i]; headless = true; }
+        }
         else if (a == "--width" && i + 1 < argc) W = std::max(64, std::atoi(argv[++i]));
         else if (a == "--height" && i + 1 < argc) H = std::max(64, std::atoi(argv[++i]));
         else if (a == "--dump-scene") dumpScene = true;
@@ -882,6 +1171,10 @@ int main(int argc, char** argv)
     if (!meshPath.empty())
         return runMeshExport(sc, meshPath, meshGrid);
 
+    if (viewMode)
+        return runMeshView(sc, headless ? outPath : std::string(),
+                           meshGrid, W, H, sourceLabel);
+
     fprintf(stderr, "[mm_native] rendering %dx%d (no Qt involved)...\n", W, H);
     if (dumpScene)
     {
@@ -948,37 +1241,9 @@ int main(int argc, char** argv)
         dist = sc.radius / std::sin((fov * 0.5) * kPi / 180.0) * 1.05;
     }
 
-    @autoreleasepool {
-        NSApplication* app = [NSApplication sharedApplication];
-        [app setActivationPolicy:NSApplicationActivationPolicyRegular];
-        MMDelegate* delegate = [[MMDelegate alloc] init];
-        [app setDelegate:delegate];
-
-        NSImage* img = imageFromMm(mm);
-        OrbitView* view = [[OrbitView alloc] initWithScene:sc image:img
-                                                      yaw:yaw pitch:pitch
-                                                     dist:dist center:sc.center];
-        [view setFrame:NSMakeRect(0, 0, W, H)];
-        delegate.view = view;
-
-        NSWindow* win = [[NSWindow alloc]
-            initWithContentRect:NSMakeRect(0, 0, W, H)
-                      styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
-                                 | NSWindowStyleMaskResizable)
-                        backing:NSBackingStoreBuffered defer:NO];
-        std::string title = sourceLabel == "built-in demo"
-            ? std::string("MathMod native viewer (demo)")
-            : std::string("MathMod native viewer — ") + sourceLabel;
-        [win setTitle:[NSString stringWithUTF8String:title.c_str()]];
-        [win setContentView:view];
-        [win center];
-        [win makeKeyAndOrderFront:nil];
-        [app activateIgnoringOtherApps:YES];
-
-        [NSTimer scheduledTimerWithTimeInterval:0.1 target:view
-                                       selector:@selector(pollRender)
-                                       userInfo:nil repeats:YES];
-        [app run];
-    }
+    const std::string title = sourceLabel == "built-in demo"
+        ? std::string("MathMod native viewer (demo)")
+        : std::string("MathMod native viewer — ") + sourceLabel;
+    showOrbitWindow(sc, mm, yaw, pitch, dist, sc.center, title, nullptr, W, H);
     return 0;
 }
