@@ -131,6 +131,48 @@ public:
     // Freeze the model's sliders into a mesher master thread (the GUI
     // freezes them at their default Position the same way).
     void fillMesherSliders(MasterThread& mt) const;
+    // Fill the per-component mesh grid from the script's "Grid" (implicit:
+    // one value per component; parametric: (u,v) pairs).
+    void fillMesherGrid(const nlohmann::json& node, MasterThread& mt) const;
+
+    // The script's "Grid" resolution hint for frontends that build ONE
+    // mesher at a single resolution: the maximum listed value (the mesher
+    // objects size their worker grids from the constructor, and the
+    // per-component grid path needs worker sync the headless frontends do
+    // not perform). `fallback` when the script has no Grid.
+    unsigned mesherGridHint(unsigned fallback) const;
+    // Carry the model's resolved "Import" built-ins into the master thread.
+    void fillMesherImports(MasterThread& mt) const;
+
+    // The model's CND conditions (IMPLICIT only: mt.Condition + cndnotnull
+    // are IsoMasterThread members; the per-component "condition empty"
+    // flags go to `cndEmpty` — the GUI fills
+    // componentsinfos.ParisoCondition with exactly those).
+    void fillMesherCnd(const nlohmann::json& node, IsoMasterThread& mt,
+                       std::vector<bool>& cndEmpty) const;
+
+    // The parametric twin (expression_CND + the same per-component
+    // "condition empty" flags).
+    void fillMesherParCnd(const nlohmann::json& node, ParMasterThread& mt,
+                          std::vector<bool>& cndEmpty) const;
+
+    // The per-component CND "condition empty" flags captured by
+    // fillIsoMesherInputs (frontends assign them to
+    // componentsinfos.ParisoCondition before running the mesher).
+    const std::vector<bool>& mesherCndEmpty() const { return m_cndEmpty; }
+
+    // The model's "Vect": the psh()/get() stack-slot count the
+    // vectorized evaluations need (vectnotnull -> nbvariables ->
+    // AllocateStackMemory). Without it, models whose functions use
+    // psh/get evaluate to nothing (empty field -> "no surface").
+    void fillMesherVect(const nlohmann::json& node, MasterThread& mt) const;
+
+    // The ENTRY-level "Texture" (Colors + Noise) — the mesher's
+    // vertex-color channels (RgbtParser knows the mesher variables:
+    // ColorFunctParameters). The GUI feeds the same strings from the
+    // entry-level Texture object (LoadTexture). Pigments are not covered
+    // yet (gradient-stop format; documented gap).
+    void fillMesherTexture(MasterThread& mt) const;
 
     // ---- scene assembly (master-thread mode) ------------------------------
     // The old mathmodbridge::buildScene: surfaces (from the pariso master
@@ -170,6 +212,7 @@ private:
     std::vector<Constant> m_sliders;   // sliders frozen at their value
     std::vector<Funct>    m_functs;    // user-defined internal functions
     std::vector<Import>   m_imports;   // resolved "Import" built-ins
+    mutable std::vector<bool> m_cndEmpty;  // CND "empty" flags (fill output)
 };
 
 } // namespace scriptmodel

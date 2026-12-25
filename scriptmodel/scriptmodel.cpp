@@ -399,6 +399,158 @@ static std::string joinedArray(const nlohmann::json& node, const char* key)
     return out;
 }
 
+void ScriptModel::fillMesherCnd(const nlohmann::json& node, IsoMasterThread& mt,
+                                std::vector<bool>& cndEmpty) const
+{
+    // The GUI's ISO_CND case: the joined Cnd expressions become
+    // mt.Condition (cndnotnull gates the parse), and each component's
+    // "condition is empty after stripping" flag goes to
+    // componentsinfos.ParisoCondition (CNDCalculation skips clipping for
+    // those components).
+    const nlohmann::json& arr = jarr(node, "Cnd");
+    if (arr.size() == 0)
+        return;
+    mt.Condition = joinedArray(node, "Cnd");
+    mt.cndnotnull = true;
+    for (const nlohmann::json& v : arr)
+    {
+        std::string s;
+        if (v.is_string()) s = v.get<std::string>();
+        std::string stripped;
+        for (char c : s)
+            if (c != ' ' && c != '\n' && c != '\t') stripped += c;
+        cndEmpty.push_back(stripped.empty());
+    }
+}
+
+void ScriptModel::fillMesherParCnd(const nlohmann::json& node,
+                                   ParMasterThread& mt,
+                                   std::vector<bool>& cndEmpty) const
+{
+    // The GUI's PAR_CND case: the joined Cnd expressions become
+    // mt.expression_CND (cndnotnull gates HowManyParamSurface type 8 +
+    // the ParamBuild clipping path), and each component's "condition
+    // empty after stripping" flag goes to componentsinfos.ParisoCondition.
+    const nlohmann::json& arr = jarr(node, "Cnd");
+    if (arr.size() == 0)
+        return;
+    mt.expression_CND = joinedArray(node, "Cnd");
+    mt.cndnotnull = true;
+    for (const nlohmann::json& v : arr)
+    {
+        std::string s;
+        if (v.is_string()) s = v.get<std::string>();
+        std::string stripped;
+        for (char c : s)
+            if (c != ' ' && c != '\n' && c != '\t') stripped += c;
+        cndEmpty.push_back(stripped.empty());
+    }
+}
+
+void ScriptModel::fillMesherVect(const nlohmann::json& node, MasterThread& mt) const
+{
+    // The GUI's ISO_VECT/PAR_VECT cases: the joined values become
+    // mt.Vect, and vect[0] becomes nbvariables (the psh()/get() slot
+    // count AllocateStackMemory reserves per parser). Without it, models
+    // whose functions use psh/get (13 in the default collection, e.g.
+    // MandelbrotIsoSpheres) evaluate to nothing.
+    const nlohmann::json& arr = jarr(node, "Vect");
+    if (arr.size() == 0)
+        return;
+    mt.vectnotnull = true;
+    for (const nlohmann::json& v : arr)
+    {
+        unsigned g = 0;
+        if (v.is_number()) g = unsigned(v.get<double>());
+        else if (v.is_string())
+            g = unsigned(std::strtoul(v.get<std::string>().c_str(), nullptr, 10));
+        mt.vect.push_back(g);
+    }
+    mt.Vect = joinedArray(node, "Vect");
+}
+
+void ScriptModel::fillMesherTexture(MasterThread& mt) const
+{
+    // The entry-level "Texture" — Colors (the vertex-color channels) and
+    // Noise. Same strings the GUI's LoadTexture feeds the master thread
+    // from the entry-level Texture object.
+    const nlohmann::json& tex = jobj(m_script, "Texture");
+    if (!tex.is_object())
+        return;
+    const std::string colors = joinedArray(tex, "Colors");
+    if (!colors.empty())
+        mt.RGBT_STR = colors;
+    if (tex.contains("Noise") && tex["Noise"].is_string())
+    {
+        std::string n;
+        for (char c : tex["Noise"].get<std::string>())
+            if (c != ' ' && c != '\n' && c != '\t') n += c;
+        mt.NOISE_STR = n;
+    }
+}
+
+unsigned ScriptModel::mesherGridHint(unsigned fallback) const
+{
+    // The model node's "Grid" (whichever kind node is present).
+    static const nlohmann::json kEmptyNode = nlohmann::json::object();
+    const nlohmann::json* node = &kEmptyNode;
+    for (const char* key : {"Iso3D", "Param3D", "Param3D_C", "Param4D",
+                            "Param4D_C"})
+        if (m_script.is_object() && m_script.contains(key)
+            && m_script[key].is_object())
+        { node = &m_script[key]; break; }
+    if (node == &kEmptyNode)
+        return fallback;
+    unsigned best = 0;
+    for (const nlohmann::json& v : jarr(*node, "Grid"))
+    {
+        unsigned g = 0;
+        if (v.is_number()) g = unsigned(v.get<double>());
+        else if (v.is_string())
+            g = unsigned(std::strtoul(v.get<std::string>().c_str(), nullptr, 10));
+        if (g > best) best = g;
+    }
+    return best ? best : fallback;
+}
+
+// The script's per-component "Grid" (the GUI fills mt->grid from it:
+// implicit = one value per component, parametric = (u,v) pairs; the
+// mesher then uses grid[c] instead of the constructor grid). Numbers or
+// numeric strings; an empty/absent list leaves the caller's grid.
+void ScriptModel::fillMesherGrid(const nlohmann::json& node, MasterThread& mt) const
+{
+    const nlohmann::json& arr = jarr(node, "Grid");
+    if (arr.size() == 0)
+        return;
+    mt.gridnotnull = true;
+    for (const nlohmann::json& v : arr)
+    {
+        unsigned g = 0;
+        if (v.is_number()) g = unsigned(v.get<double>());
+        else if (v.is_string())
+            g = unsigned(std::strtoul(v.get<std::string>().c_str(), nullptr, 10));
+        mt.grid.push_back(g);
+    }
+    mt.Grid = joinedArray(node, "Grid");
+}
+
+// The model's resolved "Import" built-ins (pariso's InternalFunctions —
+// MandelFractal, NoiseW, ...): the GUI resolves the list once into the
+// master thread; the JSON mode resolves it in fillFromJson, so carry the
+// same definitions over (InitMasterParsers/initparser link them into the
+// noise/gradient parsers, and the surface parsers link them too).
+void ScriptModel::fillMesherImports(MasterThread& mt) const
+{
+    for (const Import& im : m_imports)
+    {
+        InternalFuncDefinition def;
+        def.name = im.name;
+        def.ptr = im.fn;
+        def.param = im.param;
+        mt.ImportedInternalFunctions.push_back(def);
+    }
+}
+
 bool ScriptModel::fillIsoMesherInputs(IsoMasterThread& mt,
                                       std::string& error) const
 {
@@ -429,6 +581,17 @@ bool ScriptModel::fillIsoMesherInputs(IsoMasterThread& mt,
     if (!cst.empty()) { mt.Const = cst; mt.constnotnull = true; }
     const std::string fn = joinedArray(iso, "Funct");
     if (!fn.empty()) { mt.Funct = fn; mt.functnotnull = true; }
+    // Per-component grid: frontends build the mesher at mesherGridHint()
+    // (the script's max Grid — constructor grid == max keeps XYZgrid and
+    // GridVal consistent), and the gridnotnull vector lets ParseExpression
+    // apply the PER-COMPONENT limits (buffers are sized at the max via
+    // initgrid(); ThreadParsersCopy syncs the workers to it).
+    fillMesherGrid(iso, mt);
+    m_cndEmpty.clear();
+    fillMesherCnd(iso, mt, m_cndEmpty);
+    fillMesherImports(mt);
+    fillMesherVect(iso, mt);
+    fillMesherTexture(mt);
     fillMesherSliders(mt);
     return true;
 }
@@ -482,6 +645,12 @@ bool ScriptModel::fillParMesherInputs(ParMasterThread& mt,
     if (!cst.empty()) { mt.Const = cst; mt.constnotnull = true; }
     const std::string fn = joinedArray(*node, "Funct");
     if (!fn.empty()) { mt.Funct = fn; mt.functnotnull = true; }
+    fillMesherGrid(*node, mt);
+    m_cndEmpty.clear();
+    fillMesherParCnd(*node, mt, m_cndEmpty);
+    fillMesherImports(mt);
+    fillMesherVect(*node, mt);
+    fillMesherTexture(mt);
     fillMesherSliders(mt);
     return true;
 }

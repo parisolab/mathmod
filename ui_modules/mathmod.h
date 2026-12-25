@@ -38,6 +38,7 @@
 #include <stdlib.h>
 #include "../scriptmodel/collection.h"
 #include "../json_parser/parisodef.h"
+#include "collectionview.h"   // jcollection (Qt view-model)
 #include "../ui_modules/ParisoMathObject.h"
 #include <QOpenGLFunctions>
 #include <QLabel>

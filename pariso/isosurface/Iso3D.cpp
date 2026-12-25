@@ -867,6 +867,23 @@ ErrorMessage IsoMasterThread::ParserIso()
         UsedFunct = new bool[componentsNumber*FunctSize];
         delete[] UsedFunct2;
         UsedFunct2 = new bool[FunctSize*FunctSize];
+        // InitMasterParsers() primed the PREVIOUS generation's Fct
+        // parsers with pi/ThreadId/the imported built-ins (at the OLD
+        // FunctSize); the fresh array above starts empty — re-apply the
+        // same priming so function bodies can call the imports (e.g.
+        // MandelbrotIsoSpheres calls MandelFractal from inside a Funct)
+        // and use pi, exactly like the reused-master-thread path always
+        // did (which only worked while the old size happened to cover
+        // the current functions — heap luck).
+        for(uint i=0; i<FunctSize; i++)
+        {
+            Fct[i].AddConstant("pi", PI);
+            Fct[i].AddConstant("ThreadId", ThreadIndex);
+            for (uint m=0; m<ImportedInternalFunctions.size(); m++)
+                Fct[i].AddFunction(ImportedInternalFunctions[m].name,
+                                   ImportedInternalFunctions[m].ptr,
+                                   ImportedInternalFunctions[m].param);
+        }
         for(uint i=0; i<FunctSize; i++)
         {
             for(uint j=0; j<ConstSize; j++)

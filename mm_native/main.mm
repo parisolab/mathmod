@@ -648,6 +648,10 @@ static bool writeMeshObj(const std::string& path, unsigned grid,
         fprintf(f, "v %.6f %.6f %.6f\n", a[i*10+7], a[i*10+8], a[i*10+9]);
     for (unsigned i = 0; i < ls.VertxNumber; ++i)
         fprintf(f, "vn %.5f %.5f %.5f\n", a[i*10+4], a[i*10+5], a[i*10+6]);
+    // Per-vertex colors (the layout's r,g,b — the mesher's texture
+    // programs fill them; without one they carry the component's default).
+    for (unsigned i = 0; i < ls.VertxNumber; ++i)
+        fprintf(f, "vc %.4f %.4f %.4f\n", a[i*10+0], a[i*10+1], a[i*10+2]);
     // Faces. Two formats, exactly like the GUI's FramesSave:
     //  - PARAMETRIC: the vertices are the u-major grid (ugrid x vgrid per
     //    component, in order), so the faces are the grid quads — the
@@ -657,13 +661,35 @@ static bool writeMeshObj(const std::string& path, unsigned grid,
     //    passes' output), the polygon count is NbPolygnNbVertexPtMin and
     //    each polygon's size lives in PolyIndices_localPtMin. Polygons
     //    may have more than 3 vertices (CND clipping) — OBJ n-gons carry.
-    if (parametric && ls.VertxNumber == grid * grid)
+    if (parametric)
     {
-        for (unsigned i = 0; i + 1 < grid; ++i)
-            for (unsigned j = 0; j + 1 < grid; ++j)
-                fprintf(f, "f %u %u %u %u\n",
-                        i*grid + j + 1, (i+1)*grid + j + 1,
-                        (i+1)*grid + (j+1) + 1, i*grid + (j+1) + 1);
+        // Multi-component aware: ParamBuild fills componentsinfos.
+        // ParametricGrid with (ugrid, vgrid) per component (u-major
+        // vertices, last row/column duplicated for the wrap) — the
+        // FramesSave quad loop verbatim. Fallback: the single --grid.
+        const std::vector<uint>& pg = ls.componentsinfos.ParametricGrid;
+        unsigned index = 0;
+        bool drew = false;
+        for (size_t p = 0; p + 1 < pg.size(); p += 2)
+        {
+            const unsigned ugrid = pg[p], vgrid = pg[p+1];
+            if (ugrid < 2 || vgrid < 2) continue;
+            drew = true;
+            for (unsigned i = 0; i + 1 < ugrid; ++i)
+                for (unsigned j = 0; j + 1 < vgrid; ++j)
+                    fprintf(f, "f %u %u %u %u\n",
+                            i*vgrid + j + index + 1,
+                            (i+1)*vgrid + j + index + 1,
+                            (i+1)*vgrid + (j+1) + index + 1,
+                            i*vgrid + (j+1) + index + 1);
+            index += ugrid * vgrid;
+        }
+        if (!drew && ls.VertxNumber == grid * grid)
+            for (unsigned i = 0; i + 1 < grid; ++i)
+                for (unsigned j = 0; j + 1 < grid; ++j)
+                    fprintf(f, "f %u %u %u %u\n",
+                            i*grid + j + 1, (i+1)*grid + j + 1,
+                            (i+1)*grid + (j+1) + 1, i*grid + (j+1) + 1);
     }
     else
     {
@@ -707,7 +733,11 @@ static int runMeshExport(const ScriptScene& sc, const std::string& path,
     Par3D* parObj = nullptr;
     if (sc.sm.isIso())
     {
-        isoObj = new Iso3D(threads, grid, pt);
+        // Implicit mesher: ONE resolution — the script's "Grid" max (the
+        // headless frontends do not resync worker grids for the
+        // per-component path; see ScriptModel::mesherGridHint).
+        const unsigned isoGrid = sc.sm.mesherGridHint(grid);
+        isoObj = new Iso3D(threads, isoGrid, pt);
         IsoMasterThread* imt = isoObj->masterthread;
         if (!sc.sm.fillIsoMesherInputs(*imt, err))
         { fprintf(stderr, "[mm_native] %s\n", err.c_str()); return 1; }
@@ -719,6 +749,10 @@ static int runMeshExport(const ScriptScene& sc, const std::string& path,
             return 1;
         }
         isoObj->ThreadParsersCopy();
+        // CND: the per-component "condition empty" flags (the GUI fills
+        // componentsinfos.ParisoCondition the same way; CNDCalculation
+        // skips clipping for those components).
+        ls.componentsinfos.ParisoCondition = sc.sm.mesherCndEmpty();
         isoObj->localScene = &ls;
         isoObj->run();   // -> BuildIso -> IsoBuild
     }
@@ -736,6 +770,8 @@ static int runMeshExport(const ScriptScene& sc, const std::string& path,
             return 1;
         }
         parObj->ThreadParsersCopy();
+        // CND: same per-component flags as the implicit path.
+        ls.componentsinfos.ParisoCondition = sc.sm.mesherCndEmpty();
         parObj->localScene = &ls;
         parObj->run();   // -> ParamBuild
     }

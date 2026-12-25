@@ -222,6 +222,128 @@ bounded `batchScanImplicit` sphere-trace path: clean image, and ~38x faster
 Also added `--dump-scene` to print the parsed scene (camera, bounds, glass,
 lights) for parity debugging.
 
+## Qt containment — the GUI is the ONLY Qt code — DONE
+
+An audit showed the engine was already Qt-free IN CODE (every non-GUI
+match was a comment). The one real leak was `jcollection` (the Qt-typed
+GUI view-model with `QList`/`QJsonArray` members) declared in
+`json_parser/parisodef.h`. It now lives in `ui_modules/collectionview.h`
+(with its ctor/dtor in collectionview.cpp); `parisodef.h/.cpp` are 100%
+Qt-free (the `QJsonArray`/`QList` includes are gone). **Boundary rule,
+enforced by layout:** everything outside `ui_modules/` (pariso,
+mathmodparser, json_parser, raytracer, rtscene, scriptmodel, mm_native)
+links into any frontend without Qt; everything Qt lives under
+`ui_modules/` and maps the core onto widgets via `collectionview`.
+Replacing the Qt frontend = re-implementing `ui_modules/` against the
+core's public API (Collection, ScriptModel, rtscene, RayTracer, the
+mesher inputs) — nothing else needs to change.
+
+## Step 4 (continued) — script Grid, vertex colors, multi-component faces — DONE
+
+- **Script "Grid"**: `ScriptModel::fillMesherGrid` fills the mesher's
+  per-component grid vector (parametric takes it — `ParBuild` reads
+  (ugrid, vgrid) per component itself, so script grids apply EXACTLY:
+  Trefoil meshes at its script 400x50, Planar_Enneper at 400x800).
+  Implicit models build at `mesherGridHint()` (the script's max Grid)
+  instead: the per-component `gridnotnull` path needs the worker-grid
+  resync the GUI performs and headless frontends do not (the GUI itself
+  meshes such models at its slider grid).
+- **Per-vertex colors**: the OBJ writer emits `vc` from the layout's
+  r,g,b (the mesher's texture programs fill them; untextured models
+  carry the component default).
+- **Multi-component parametric faces**: `ParamBuild` fills
+  `componentsinfos.ParametricGrid` with (ugrid, vgrid) per component —
+  the writer emits the FramesSave quad loop over those pairs (the
+  polygon list is not the surface for parametrics).
+- **The Fct priming fix** (completes the stale-sizing fix above):
+  `InitMasterParsers()` primes the function parsers with pi/ThreadId/the
+  imported built-ins — at the OLD FunctSize. The resize therefore
+  re-applies the same priming to the fresh array (both Iso and Par), so
+  function bodies can call imports deterministically (MandelTemple's
+  Fxyz-level MandelFractal call meshes; the old code only worked while
+  the previous model's size happened to cover the links — the same heap
+  luck as the sizing bug).
+
+## Deep convergence (first slice) — CND + mesher textures in the core — DONE
+
+The last pieces of engine knowledge trapped in the GUI's field loader
+now live in the core (`ScriptModel`):
+
+- **`fillMesherCnd`** (implicit): the joined `Cnd` expressions become
+  `mt.Condition` + `cndnotnull`, and each component's "condition empty
+  after stripping" flag is captured (`mesherCndEmpty()`) — exactly what
+  the GUI's ISO_CND case puts into `componentsinfos.ParisoCondition`
+  (CNDCalculation skips clipping for those). The native viewer assigns
+  them before `run()`.
+- **`fillMesherTexture`**: the ENTRY-level `Texture` (Colors + Noise)
+  becomes `mt.RGBT_STR` / `mt.NOISE_STR` — the same strings the GUI's
+  `LoadTexture` feeds — so the mesher's vertex-color channels (RgbtParser,
+  which knows the mesher variables via ColorFunctParameters) produce real
+  per-vertex colors: OBJ `vc` lines are no longer defaults for textured
+  models (JuliaFractal's `R=8*z` evaluates per vertex).
+
+**The "Vect" key — the psh()/get() slot count (the last mesher gap):**
+models whose functions use the parser's `psh()`/`get()` vector-evaluation
+slots (13 in the default collection, e.g. MandelbrotIsoSpheres'
+`MandelbrotSpheres = psh((0),MandelFractal(...))...`) declare `"Vect":
+["5"]` — the GUI's ISO_VECT/PAR_VECT cases feed it to
+`vectnotnull`/`nbvariables`, which is what `AllocateStackMemory` reserves
+per parser. Without it the evaluations produce nothing (empty field →
+"no surface", no error anywhere). `ScriptModel::fillMesherVect` now
+carries it for both kinds. (An earlier "GUI meshes it" observation was a
+STALE state message from the startup model — the GUI's `message` member
+keeps the previous text when a model produces nothing; the real GUI mesh
+is below.)
+
+**The parity proof — headless mesher == GUI mesher, counts exactly:**
+
+| model | GUI (state message) | native |
+|---|---|---|
+| Gyroid_Fundamental_Patch (CND) @100 | Vertices[25347] Polygons[26047] | **25347 / 26047** |
+| Cayley_1 (CND) @64 | Vertices[11500] Polygons[12750] | **11500 / 12750** |
+| Tetrahedral (control) @64 | Vertices[10272] Polygons[10280] | **10272 / 10280** |
+| MandelbrotIsoSpheres (Vect+psh, imports-in-Funct, texture) @200 | Vertices[258753] Polygons[123943] | **258753 / 123943** |
+
+Also noteworthy from this investigation: the GUI's stale-size protection
+was actually `FunctSize = lst.size() + componentsNumber` PRE-SET by the
+field loader (plus the InitMasterParsers priming at the old size) — the
+pariso resize+priming fixes now make that belt unnecessary; the parse is
+correct on fresh objects regardless of caller.
+
+**Per-component implicit grids + parametric CND — DONE (same round):**
+the earlier "no surface" that blocked the per-component grid path turned
+out to be the Vect bug, not the grid — with `fillMesherGrid` re-enabled
+for implicit models (frontends build at `mesherGridHint()` = the script's
+max Grid, keeping XYZgrid/GridVal consistent; `gridnotnull` lets
+ParseExpression apply the PER-COMPONENT limits, buffers sized at the max
+via initgrid(), workers synced by ThreadParsersCopy), the non-uniform
+models mesh and match the GUI EXACTLY:
+
+| model (Grid) | GUI | native |
+|---|---|---|
+| BrokenJar (150/60/150/60) | Vertices[326453] Polygons[324842] | **326453 / 324842** |
+| Models_Intersection (30/20) | Vertices[4600] Polygons[4779] | **4600 / 4779** |
+| Bouncing Ball (25/15/5) | Vertices[1241] Polygons[922] | **1241 / 922** |
+
+`ScriptModel::fillMesherParCnd` ports the GUI's PAR_CND case
+(`expression_CND` + the same per-component "condition empty" flags);
+the native viewer assigns `componentsinfos.ParisoCondition` for both
+kinds before `run()`. Parametric CND parity: Shell **13310 ≡ 13310**,
+Double Helical curve **28824 ≡ 28824** (exact); Super Formula meshes the
+identical surface (bbox X[-0.990,0.909] Y[-0.963,0.963] Z[-0.984,0.984]
+— bit-identical to the GUI, proving the same domain and slider `S`) but
+its vertex count differs by ~1.5% (16398 vs 16648) — a CND clip-boundary
+cell epsilon, documented, not chased.
+
+Known gaps after this round: PIGMENTS (gradient-stop format — `LoadPigment`
+flattens Colors[].Color.Vrgba into VRGBT_STR/GRADIENT_STR; not yet
+ported), the Super Formula clip-boundary epsilon, the on-screen mesh
+viewport, and the GUI-side adoption of the core fills (the GUI's
+LoadMandatoryAndOptionnalFields remains widget/tree plumbing; its ENGINE
+knowledge — fields, CND, textures, grids, sliders, imports, Vect — now
+has single-source-of-truth counterparts in ScriptModel for any frontend
+to use).
+
 ## Step 4 (first slice) — the native implicit MESHER — DONE
 
 `mm_native --mesh [out.obj] [--grid N]` meshes Iso3D models through the

@@ -23,6 +23,7 @@
 
 #include "../scriptmodel/collection.h"
 #include "../json_parser/parisodef.h"
+#include "collectionview.h"   // jcollection (Qt view-model)
 #include <QFileDialog>
 #include <QJsonObject>
 #include <QMainWindow>

@@ -21,6 +21,9 @@
 
 #include "collectionview.h"
 
+jcollection::jcollection() {}
+jcollection::~jcollection() {}
+
 namespace collectionview {
 
 using namespace scriptmodel;

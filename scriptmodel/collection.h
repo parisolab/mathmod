@@ -32,10 +32,9 @@
 //
 // This is the ENGINE-side representation: plain nlohmann data any frontend
 // can use (mm_native lists/loads models from it; ScriptModel consumes the
-// entries). The GUI's jcollection (json_parser/parisodef.h) stays Qt-typed
-// ON PURPOSE — its QJsonArray members feed the widget loaders directly —
-// and remains the GUI's view-model; this struct is its engine counterpart,
-// not a replacement of it.
+// entries). The GUI additionally keeps a Qt view-model (jcollection, in
+// ui_modules/collectionview.h — the GUI modules are the ONLY Qt code in
+// the tree); this struct is its engine counterpart, not a replacement.
 // ===========================================================================
 
 #include "json_parser/nlohmann/json.hpp"

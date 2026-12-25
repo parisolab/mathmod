@@ -23,8 +23,6 @@
 #include <string>
 #include <vector>
 
-#include <QJsonArray>
-#include <QList>
 
 #include "jiso.h"
 #include "jpar.h"
@@ -43,22 +41,9 @@ public:
     int index;
 };
 
-// GUI-side collection (the model/texture/pigment/material lists managed by
-// the script editor). The jcollection struct itself is Qt-typed ON PURPOSE:
-// its QJsonArray members feed the GUI's texture/material loaders directly.
-// The engine-facing structs above (jiso/jpar/jpariso) are Qt-free.
-class jcollection
-{
-public:
-    jcollection();
-    ~jcollection();
-
-    QList<jpar> JPar;
-    QList<jiso> JIso;
-    QList<jpariso> JParIso;
-    QJsonArray JTextures;
-    QJsonArray JPigments;
-    QJsonArray JMaterials;
-};
-
+// NOTE (Qt-containment): the Qt-typed GUI view-model (jcollection — the
+// model/texture/pigment/material lists the widgets manage) LIVES IN THE
+// GUI: ui_modules/collectionview.h. This header is 100% Qt-free, so the
+// whole engine side (parser, pariso, raytracer, rtscene, scriptmodel,
+// collection) can be linked into any frontend without Qt.
 #endif // PARISODEF_H

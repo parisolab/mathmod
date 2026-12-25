@@ -31,7 +31,9 @@
 // Also hosts the nlohmann -> QJson bridge the material/texture flows use.
 // ===========================================================================
 
-#include "../json_parser/parisodef.h"    // jcollection (Qt view-model)
+#include "../json_parser/parisodef.h"    // jpar/jiso/jpariso (Qt-free readers)
+#include <QJsonArray>
+#include <QList>
 #include "../scriptmodel/collection.h"   // engine-side reader
 #include "../json_parser/nlohmann/json.hpp"
 
@@ -39,6 +41,30 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QStringList>
+
+// ===========================================================================
+// jcollection — the Qt GUI VIEW-MODEL for a loaded collection (the model /
+// texture / pigment / material lists the widgets manage). It lives HERE,
+// in the GUI modules: json_parser/parisodef.h (the engine-side readers
+// jiso/jpar/jpariso) is deliberately 100% Qt-free, so every frontend can
+// link the engine without Qt. The widget-facing QJsonArray members feed
+// the texture/material loaders directly; populateModels() maps the
+// engine-side scriptmodel::Collection onto these structs.
+// ===========================================================================
+
+class jcollection
+{
+public:
+    jcollection();
+    ~jcollection();
+
+    QList<jpar> JPar;
+    QList<jiso> JIso;
+    QList<jpariso> JParIso;
+    QJsonArray JTextures;
+    QJsonArray JPigments;
+    QJsonArray JMaterials;
+};
 
 namespace collectionview {
 
