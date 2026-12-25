@@ -137,6 +137,21 @@ bool Collection::loadFromFile(const std::string& path)
     return loadFromJson(root);
 }
 
+bool Collection::loadFromString(const std::string& text)
+{
+    nlohmann::json root;
+    try
+    {
+        root = nlohmann::json::parse(text);
+    }
+    catch (const std::exception& e)
+    {
+        m_error = std::string("collection: JSON error: ") + e.what();
+        return false;
+    }
+    return loadFromJson(root);
+}
+
 const CollectionEntry* Collection::findModel(const std::string& name) const
 {
     for (const CollectionEntry& e : models)

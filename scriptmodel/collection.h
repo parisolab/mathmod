@@ -72,6 +72,8 @@ public:
     bool loadFromJson(const nlohmann::json& root);
     // Read + parse a collection file.
     bool loadFromFile(const std::string& path);
+    // Parse collection JSON from a string (Qt-resource loads etc.).
+    bool loadFromString(const std::string& text);
 
     const std::string& error() const { return m_error; }
 

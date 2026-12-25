@@ -21,6 +21,7 @@
 #ifndef PARAMETERSOPTIONS_H
 #define PARAMETERSOPTIONS_H
 
+#include "../scriptmodel/collection.h"
 #include "../json_parser/parisodef.h"
 #include <QFileDialog>
 #include <QJsonObject>
@@ -64,7 +65,10 @@ public slots:
     void maxisogri_valueChanged(int);
     void maxpargri_valueChanged(int);
     void LoadConfig(int argc, char *argv[]);
-    ListeModelTexture LoadCollectionModels(QJsonObject &, jcollection &);
+    // GUI-convergence: also fills the engine-side scriptmodel::Collection
+    // (the core reader's copy of the same file).
+    ListeModelTexture LoadCollectionModels(QJsonObject &, jcollection &,
+                                           scriptmodel::Collection &core);
     bool isFloat(std::string);
 };
 

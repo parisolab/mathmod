@@ -17,6 +17,7 @@
  *   Free Software Foundation, Inc.,                                       *
  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA            *
  ***************************************************************************/
+#include "collectionview.h"
 #include "parametersoptions.h"
 #include "../mathmodparser/mmp_bridge.h"
 #include <QtGui>
@@ -127,152 +128,62 @@ void Parametersoptions::maxpargri_valueChanged(int value)
 
 ListeModelTexture
 Parametersoptions::LoadCollectionModels(QJsonObject &Jcollection,
-                                        jcollection &pariso)
+                                        jcollection &pariso,
+                                        scriptmodel::Collection &core)
 {
+    // The Qt copy (save/tree flows consume JSONMathModels) — file choice:
+    // the user's configured collection, else the built-in resource.
+    QString chosen;
     if(JsCollectionFile !="")
     {
         QFile fconllect(JsCollectionFile);
         if (fconllect.exists())
+        {
             ReadJsonFile(JsCollectionFile, Collection);
-        else
-            ReadJsonFile(":/mathmodcollection.js", Collection);
+            chosen = JsCollectionFile;
         }
+        else
+        {
+            ReadJsonFile(":/mathmodcollection.js", Collection);
+            chosen = ":/mathmodcollection.js";
+        }
+    }
     else
+    {
         ReadJsonFile(":/mathmodcollection.js", Collection);
+        chosen = ":/mathmodcollection.js";
+    }
 
     Jcollection = Collection;
-    QJsonArray array = Collection["MathModels"].toArray();
+
+    // GUI-convergence: the SAME file through the engine-side reader — the
+    // core owns the entry set/kinds/names and the aux lists; the widget
+    // structs below are mapped FROM it (collectionview::populateModels).
+    {
+        QFile f(chosen);
+        if (f.open(QIODevice::ReadOnly))
+            core.loadFromString(f.readAll().toStdString());
+    }
+
+    // Model list (sorted, as the startup flow always has been).
     QStringList lst;
-    QJsonArray array2 = pariso.JTextures = Collection["TexturesList"].toArray();
-    QJsonArray array3 = pariso.JPigments = Collection["PigmentsList"].toArray();
-    QJsonArray array4 = pariso.JMaterials = Collection["MaterialList"].toArray();
+    collectionview::populateModels(pariso, core, lst);
+    lst.sort();
+    lst.insert(0, "Examples (" + QString::number(lst.count()) + ")");
+
+    // Texture / pigment / material lists: the core's verbatim arrays
+    // (Qt view-model via the bridge) + their combo names.
+    pariso.JTextures  = collectionview::qarrayFromNlohmann(core.textures);
+    pariso.JPigments  = collectionview::qarrayFromNlohmann(core.pigments);
+    pariso.JMaterials = collectionview::qarrayFromNlohmann(core.materials);
     QStringList lst_2, lst_3, lst_4;
-    QString a;
-    QJsonObject jsobj;
-    QJsonArray  jsarray;
-    // Textures List:
-    for (int i = 0; i < array2.size(); i++)
-    {
-        if ((array2[i].toObject())["Texture"].isObject())
-        {
-            jsobj = (array2[i].toObject())["Texture"].toObject();
-            a = (jsobj)["Name"].toString();
-            lst_2.append(a);
-        }
-    }
+    collectionview::fillAuxLists(core, lst_2, lst_3, lst_4);
     lst_2.insert(0, "Textures List (" + QString::number(lst_2.count()) + ")");
-    // Pigments List:
-    for (int i = 0; i < array3.size(); i++)
-    {
-        if ((array3[i].toObject())["Pigment"].isObject())
-        {
-            jsobj = (array3[i].toObject())["Pigment"].toObject();
-            a = (jsobj)["Name"].toString();
-            lst_3.append(a);
-        }
-    }
     lst_3.insert(0, "PigmentsList (" + QString::number(lst_3.count()) + ")");
     // Materials List (POV-Ray style ray-tracer presets): index 0 is the
     // functional "None" entry (keep the model's own colors).
-    for (int i = 0; i < array4.size(); i++)
-    {
-        if ((array4[i].toObject())["Material"].isObject())
-        {
-            jsobj = (array4[i].toObject())["Material"].toObject();
-            a = (jsobj)["Name"].toString();
-            lst_4.append(a);
-        }
-    }
     lst_4.insert(0, QStringLiteral("None (model colors)"));
 
-    for (int i = 0; i < array.size(); i++)
-    {
-        if ((array[i].toObject())["Iso3D"].isObject())
-        {
-            jiso newjiso;
-            jsobj = (array[i].toObject())["Iso3D"].toObject();
-            newjiso.read(mmToJson(jsobj));
-            pariso.JIso.append(newjiso);
-            a = (jsobj)["Name"].toArray()[0].toString();
-            lst.append(a);
-        }
-        else if ((array[i].toObject())["Param3D"].isObject())
-        {
-            jpar newjpar;
-            jsobj = ((array[i].toObject())["Param3D"].toObject());
-            newjpar.read(mmToJson(jsobj));
-            pariso.JPar.append(newjpar);
-            a = (jsobj)["Name"].toArray()[0].toString();
-            lst.append(a);
-        }
-        else if ((array[i].toObject())["Param4D"].isObject())
-        {
-            jpar newjpar;
-            jsobj = ((array[i].toObject())["Param4D"].toObject());
-            newjpar.read(mmToJson(jsobj));
-            pariso.JPar.append(newjpar);
-            a = (jsobj)["Name"].toArray()[0].toString();
-            lst.append(a);
-        }
-        else if ((array[i].toObject())["Param3D_C"].isObject())
-        {
-            jpar newjpar;
-            jsobj = ((array[i].toObject())["Param3D_C"].toObject());
-            newjpar.read(mmToJson(jsobj));
-            pariso.JPar.append(newjpar);
-            a = (jsobj)["Name"].toArray()[0].toString();
-            lst.append(a);
-        }
-        else if ((array[i].toObject())["Param4D_C"].isObject())
-        {
-            jpar newjpar;
-            jsobj = ((array[i].toObject())["Param4D_C"].toObject());
-            newjpar.read(mmToJson(jsobj));
-            pariso.JPar.append(newjpar);
-            a = (jsobj)["Name"].toArray()[0].toString();
-            lst.append(a);
-        }
-        else if ((array[i].toObject())["ParIso"].isArray())
-        {
-            jpariso newjpariso;
-            jpar newjpar;
-            jiso newjiso;
-            jsarray = ((array[i].toObject())["ParIso"].toArray());
-            for(int i=0; i<jsarray.size(); i++)
-            {
-                if ((jsarray[i].toObject())["Param3D"].isObject())
-                {
-                   jsobj =  (jsarray[i].toObject())["Param3D"].toObject();
-                   newjpar.read(mmToJson(jsobj));
-                   newjpariso.JPar = newjpar;
-                }
-                else if ((jsarray[i].toObject())["Param3D_C"].isObject())
-                {
-                   jsobj =  (jsarray[i].toObject())["Param3D_C"].toObject();
-                   newjpar.read(mmToJson(jsobj));
-                   newjpariso.JPar = newjpar;
-                }
-                else if ((jsarray[i].toObject())["Param4D_C"].isObject())
-                {
-                   jsobj =  (jsarray[i].toObject())["Param4D_C"].toObject();
-                   newjpar.read(mmToJson(jsobj));
-                   newjpariso.JPar = newjpar;
-                }
-                else if ((jsarray[i].toObject())["Iso3D"].isObject())
-                {
-                   jsobj =  (jsarray[i].toObject())["Iso3D"].toObject();
-                   newjiso.read(mmToJson(jsobj));
-                   newjpariso.JIso = newjiso;
-                }
-            }
-            newjpariso.Name = (array[i].toObject())["Name"].toString().toStdString();
-            a = QString::fromStdString(newjpariso.Name);
-            pariso.JParIso.append(newjpariso);
-            lst.append(a);
-        }
-    }
-    lst.sort();
-    lst.insert(0, "Examples (" + QString::number(lst.count()) + ")");
     ListeModelTexture str;
     str.listeModels = lst;
     str.listeTextures = lst_2;

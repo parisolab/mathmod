@@ -17,6 +17,7 @@
  *   Free Software Foundation, Inc.,                                       *
  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA            *
  ***************************************************************************/
+#include "collectionview.h"
 #include "drawingoptions.h"
 #include "../scriptmodel/collection.h"
 #include "pariso/commun.h"
@@ -2841,8 +2842,10 @@ void DrawingOptions::LoadNewFileModels(bool upd)
     if (upd)
         ClearCollectionState();
     MathmodRef->RootObjet.ReadJsonFile(mathmodcollection, JSONMathModels);
-    // Core load may fail for non-collection files (single-model scripts):
-    // the lists then stay as the old code left them (no MathModels array).
+    // Reset first: a failed core load (single-model script — no
+    // "MathModels" array) must list nothing, exactly as the old
+    // QJsonObject walk did with an empty array.
+    MathmodRef->scriptCollection = scriptmodel::Collection();
     MathmodRef->scriptCollection.loadFromFile(mathmodcollection.toStdString());
     PopulateCollection(MathmodRef->scriptCollection);
     AddListModels(upd);
@@ -2861,85 +2864,14 @@ void DrawingOptions::ClearCollectionState()
     MathmodRef->scriptCollection = scriptmodel::Collection();
 }
 
-// GUI-convergence: populate the widget-side lists (JIso/JPar/JParIso and
-// the model combo) FROM the engine-side scriptmodel::Collection — the core
-// reader that owns the file's entry set, kinds and names. The GUI no longer
-// re-derives WHICH entries exist or what they are called; it maps core
-// entries onto its view-model structs (jiso/jpar/jpariso feed the property
-// panels) in file order, exactly as before.
-static QString modelNameOf(const nlohmann::json &node)
-{
-    if (node.is_object() && node.contains("Name") && node["Name"].is_array()
-        && node["Name"].size() > 0)
-    {
-        const nlohmann::json &v = node["Name"][0];
-        if (v.is_string()) return QString::fromStdString(v.get<std::string>());
-        if (v.is_number()) return QString::number(v.get<double>());
-    }
-    return QString();
-}
-
+// GUI-convergence: the widget-side lists are populated FROM the engine-side
+// scriptmodel::Collection by the shared mapping (collectionview) — the same
+// one the startup flow uses. This wrapper adds the file-load flow's list
+// header and the combo insertion (the startup flow sorts + inserts its own).
 void DrawingOptions::PopulateCollection(const scriptmodel::Collection &core)
 {
     QStringList lst;
-    for (const scriptmodel::CollectionEntry &entry : core.models)
-    {
-        const nlohmann::json &script = entry.script;
-        if (entry.isPariso)
-        {
-            // The GUI's part set: Param3D / Param3D_C / Param4D_C / Iso3D
-            // (no Param4D), the entry-level "Name" titles the list.
-            jpariso newjpariso;
-            for (const nlohmann::json &part : script["ParIso"])
-            {
-                if (!part.is_object())
-                    continue;
-                if (part.contains("Param3D") && part["Param3D"].is_object())
-                {
-                    jpar j; j.read(part["Param3D"]); newjpariso.JPar = j;
-                }
-                else if (part.contains("Param3D_C") && part["Param3D_C"].is_object())
-                {
-                    jpar j; j.read(part["Param3D_C"]); newjpariso.JPar = j;
-                }
-                else if (part.contains("Param4D_C") && part["Param4D_C"].is_object())
-                {
-                    jpar j; j.read(part["Param4D_C"]); newjpariso.JPar = j;
-                }
-                else if (part.contains("Iso3D") && part["Iso3D"].is_object())
-                {
-                    jiso j; j.read(part["Iso3D"]); newjpariso.JIso = j;
-                }
-            }
-            newjpariso.Name = entry.name;
-            lst.append(QString::fromStdString(newjpariso.Name));
-            MathmodRef->collection.JParIso.append(newjpariso);
-        }
-        else if (entry.isIso)
-        {
-            jiso newjiso;
-            newjiso.read(script["Iso3D"]);
-            MathmodRef->collection.JIso.append(newjiso);
-            lst.append(modelNameOf(script["Iso3D"]));
-        }
-        else if (entry.isParametric)
-        {
-            // The GUI's key order: Param3D, Param4D, Param3D_C, Param4D_C.
-            static const char *keys[] = {"Param3D", "Param4D",
-                                         "Param3D_C", "Param4D_C"};
-            for (const char *key : keys)
-            {
-                if (script.contains(key) && script[key].is_object())
-                {
-                    jpar newjpar;
-                    newjpar.read(script[key]);
-                    MathmodRef->collection.JPar.append(newjpar);
-                    lst.append(modelNameOf(script[key]));
-                    break;
-                }
-            }
-        }
-    }
+    collectionview::populateModels(MathmodRef->collection, core, lst);
     lst.insert(0, "Examples (" + QString::number(lst.count()) + ")");
     // Load the script containing isosurface and parametric formulas:
     ui.choice->clear();
@@ -5211,7 +5143,8 @@ void DrawingOptions::UpdateGui()
 
     UpdateGuiMaxgrid();
     ListeModelTexture LstModelTexture = (Parameters->LoadCollectionModels(
-            JSONMathModels, MathmodRef->collection));
+            JSONMathModels, MathmodRef->collection,
+            MathmodRef->scriptCollection));
     // Load the script containing isosurface and parametric formulas:
     ui.choice->insertItems(0, LstModelTexture.listeModels);
     ui.comboBoxTexture->insertItems(0, LstModelTexture.listeTextures);

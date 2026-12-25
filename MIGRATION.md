@@ -241,11 +241,31 @@ viewer uses — with a small recursive `qobjFromNlohmann` bridge for
 collection too. `Collection`'s ParIso naming now prefers the entry-level
 `"Name"` (the GUI list's convention), sub-part names as fallback.
 
+**Second slice — the startup flow converged too:**
+`Parametersoptions::LoadCollectionModels` (the app-startup loader) no
+longer carries its own copy of the model walk (it was the THIRD one):
+it now loads the same file (user-configured `JsCollectionFile`, else the
+`::/mathmodcollection.js` resource, via the new
+`Collection::loadFromString`) into the core and maps the widget structs
+through the SHARED `collectionview::populateModels` — a new Qt-glue
+module (`ui_modules/collectionview.{h,cpp}`) that is THE single
+"core entries -> widget structs" implementation, used by both the
+startup and file-load flows. The texture/pigment/material widget lists
+(`JTextures`/`JPigments`/`JMaterials` + combo names) are built from the
+core's verbatim arrays through the `collectionview` nlohmann->QJson
+bridge (the bridge moved out of mathmod.cpp into the shared module).
+`LoadNewFileModels` resets the core before loading so a non-collection
+file lists nothing, exactly as the old QJsonObject walk did.
+
 Still Qt-side (deliberately, for now): `ReadJsonFile`/`JSONMathModels`
-(the save/tree flows and `LoadCollectionModels`' texture/pigment/material
-widget lists), and the index-based material dropdown (GUI state). The
-file is parsed once by Qt and once by the core during the transition;
+(the save/tree flows) and the index-based material dropdown (GUI state).
+The file is parsed once by Qt and once by the core during the transition;
 collapsing that is a save-flow refactor.
+
+**Verified (second slice):** startup + file-load paths headless (421-model
+default and 2-model test collection: select + mesh run fine);
+Tetrahedral/Red_Glass_Pyramid RT renders byte-identical
+(`8174a2bb…` / `9d1d34c2…`); builds clean.
 
 **Verified:** real `mathmodcollection.js` loads through the converged
 path headlessly (421 models; `select_model` + mesh `run` fine);
